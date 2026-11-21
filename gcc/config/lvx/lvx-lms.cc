@@ -16454,10 +16454,41 @@ lvx_lms_pipeline_loops (void)
 	continue;
 
       /* §7tricies.153: the per-function companion to -mlms-only-loop, for
-	 bisecting a wrong answer down to the function that produces it.  */
-      if (lvx_lms_only_fn && lvx_lms_only_fn[0]
-	  && !strstr (current_function_name (), lvx_lms_only_fn))
-	continue;
+	 bisecting a wrong answer down to the function that produces it.
+
+	 A COMMA-SEPARATED LIST, NOT ONE SUBSTRING.  §7tricies.243.  A single
+	 substring bisects a suite whose names share a prefix and nothing
+	 else: TSVC2's s123 dies only when some OTHER s1* function is also
+	 pipelined, and "s123 together with the s13..s17 group" cannot be
+	 written at all with one pattern -- so the search stalled at a
+	 30-function set it could not halve.  Any of the listed substrings
+	 matching is enough, which makes an arbitrary union expressible and
+	 the bisection ordinary.  */
+      if (lvx_lms_only_fn && lvx_lms_only_fn[0])
+	{
+	  const char *fname = current_function_name ();
+	  const char *p = lvx_lms_only_fn;
+	  bool hit = false;
+
+	  while (*p && !hit)
+	    {
+	      const char *comma = strchr (p, ',');
+	      size_t len = comma ? (size_t) (comma - p) : strlen (p);
+
+	      if (len > 0)
+		{
+		  char *pat = XNEWVEC (char, len + 1);
+
+		  memcpy (pat, p, len);
+		  pat[len] = '\0';
+		  hit = strstr (fname, pat) != NULL;
+		  XDELETEVEC (pat);
+		}
+	      p = comma ? comma + 1 : p + len;
+	    }
+	  if (!hit)
+	    continue;
+	}
 
       body = get_loop_body (loop);
       for (unsigned i = 0; i < loop->num_nodes; i++)
