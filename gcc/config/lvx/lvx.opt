@@ -322,7 +322,7 @@ Size what a PREHEADER COPY would be worth, by pretending name 0 of a use-headed 
 
 mlms-only-fn=
 Target RejectNegative Joined Var(lvx_lms_only_fn) Optimization
--mlms-only-fn=NAME	Pipeline only loops in the function whose name contains NAME, to bisect which function a wrong answer comes from; empty considers them all.  Measurement only.  7tricies.153.
+-mlms-only-fn=NAMES	Pipeline only loops in the functions whose name contains one of NAMES, a comma-separated list of substrings, to bisect which function a wrong answer comes from; empty considers them all.  A list rather than one pattern because a fault can need two functions pipelined at once, and their names need not share a prefix.  Measurement only.  7tricies.153, 7tricies.243.
 
 mlms-claim-floor=
 Target RejectNegative Joined UInteger Var(lvx_lms_claim_floor) Init(1) Optimization
