@@ -5866,6 +5866,123 @@ block_jumps_and_fallthru (basic_block cur_bb, basic_block target_bb)
   return n_insns;
 }
 
+/* Move BB so that it immediately follows AFTER in the insn stream.  AFTER
+   must end in a simple jump followed by its barrier, and nothing may fall
+   through into BB, so that the move changes no control flow.  BB's single
+   successor DEST is reached by a jump afterwards: if BB fell through into
+   DEST it is given one.  Return true if BB was moved.
+
+   cond_exec_find_if_block needs this after loop unrolling, which can leave an
+   unrolled copy's hammock convertible in every respect but its layout: the
+   block holding the conditional code is laid out elsewhere in the function,
+   past an unrelated block ending in a barrier, and reached from the TEST
+   block through an empty block that only jumps.  If the conversion fails
+   after a move, the program is unchanged in meaning and only its layout
+   differs, which the block reordering pass recomputes anyway.  */
+
+static bool
+cond_exec_move_block_after (basic_block bb, basic_block after,
+			    basic_block dest)
+{
+  if (dest == EXIT_BLOCK_PTR_FOR_FN (cfun)
+      || !single_pred_p (bb)
+      || (single_pred_edge (bb)->flags & EDGE_FALLTHRU)
+      || !single_succ_p (bb)
+      || single_succ (bb) != dest
+      || !JUMP_P (BB_END (after))
+      || !simplejump_p (BB_END (after))
+      || BB_PARTITION (after) != BB_PARTITION (bb)
+      || BB_PARTITION (bb) != BB_PARTITION (dest))
+    return false;
+
+  edge out = single_succ_edge (bb);
+  if (out->flags & EDGE_COMPLEX)
+    return false;
+
+  /* BB goes after AFTER's barrier.  */
+  rtx_insn *pos = NEXT_INSN (BB_END (after));
+  if (!pos || !BARRIER_P (pos))
+    return false;
+
+  /* If BB ends in a jump, the barrier after that jump moves with it.  */
+  rtx_insn *last = BB_END (bb);
+  if (JUMP_P (last))
+    {
+      if (!simplejump_p (last))
+	return false;
+      rtx_insn *b = NEXT_INSN (last);
+      if (!b || !BARRIER_P (b))
+	return false;
+      last = b;
+    }
+  else if (!(out->flags & EDGE_FALLTHRU))
+    return false;
+
+  if (dump_file)
+    fprintf (dump_file, "Moving block %d after block %d\n",
+	     bb->index, after->index);
+
+  reorder_insns_nobb (BB_HEAD (bb), last, pos);
+  unlink_block (bb);
+  link_block (bb, after);
+
+  if ((out->flags & EDGE_FALLTHRU) && bb->next_bb != dest)
+    {
+      basic_block jump_bb = force_nonfallthru (out);
+      gcc_assert (!jump_bb);
+    }
+
+  df_set_bb_dirty (bb);
+  return true;
+}
+
+/* Move ELSE_BB of an IF-THEN-ELSE diamond so that it immediately follows
+   THEN_BB, which is the layout cond_exec_process_if_block and merge_if_block
+   require; this is the enhancement the comment in cond_exec_find_if_block
+   asks for.  THEN_BB must reach JOIN_BB by a jump.  Return true if ELSE_BB
+   was moved.  */
+
+static bool
+cond_exec_move_else_block (basic_block then_bb, basic_block else_bb,
+			   basic_block join_bb)
+{
+  if (!single_succ_p (then_bb)
+      || (single_succ_edge (then_bb)->flags & EDGE_FALLTHRU))
+    return false;
+  return cond_exec_move_block_after (else_bb, then_bb, join_bb);
+}
+
+/* THEN_BB is an empty block that only jumps to another block, which holds
+   the conditional code and then reaches JOIN_BB, the other successor of the
+   TEST block.  Move that block after THEN_BB and merge the two, so that
+   THEN_BB holds the conditional code itself.  Return true on success.  */
+
+static bool
+cond_exec_absorb_forwarded_then (basic_block then_bb, basic_block join_bb)
+{
+  if (!single_succ_p (then_bb)
+      || count_bb_insns (then_bb) != 0
+      || !JUMP_P (BB_END (then_bb))
+      || !simplejump_p (BB_END (then_bb)))
+    return false;
+
+  basic_block body_bb = single_succ (then_bb);
+  if (body_bb == join_bb
+      || body_bb == EXIT_BLOCK_PTR_FOR_FN (cfun)
+      || !single_succ_p (body_bb)
+      || single_succ (body_bb) != join_bb)
+    return false;
+
+  if (!cond_exec_move_block_after (body_bb, then_bb, join_bb))
+    return false;
+
+  if (!can_merge_blocks_p (then_bb, body_bb))
+    return false;
+  merge_blocks (then_bb, body_bb);
+  df_set_bb_dirty (then_bb);
+  return true;
+}
+
 /* Determine if a given basic block heads a simple IF-THEN or IF-THEN-ELSE
    block.  If so, we'll try to convert the insns to not require the branch.
    Return TRUE if we were successful at converting the block.  */
@@ -5958,6 +6075,20 @@ cond_exec_find_if_block (ce_if_block *ce_info)
     {
       if (cur_edge->flags & EDGE_COMPLEX)
 	return false;
+    }
+
+  /* An empty THEN block that only jumps to the conditional code, which is
+     laid out elsewhere: bring that code into the THEN block.  The merged
+     block's dataflow is stale until the next df_analyze, and the target's
+     conversion hooks read its liveness, so convert it on the next pass, as
+     if_convert does for every block it has changed.  */
+  if (ce_info->num_multiple_test_blocks == 0
+      && single_succ_p (then_bb)
+      && single_succ (then_bb) != else_bb
+      && cond_exec_absorb_forwarded_then (then_bb, else_bb))
+    {
+      cond_exec_changed_p = true;
+      return false;
     }
 
   /* The THEN block of an IF-THEN combo must have zero or one successors.  */
@@ -6061,16 +6192,27 @@ cond_exec_find_if_block (ce_if_block *ce_info)
      fallthru edge from IF to THEN.  Likewise for the && and || blocks, since
      we checked the FALLTHRU flag, those are already adjacent to the last IF
      block.  */
-  /* ??? As an enhancement, move the ELSE block.  Have to deal with
-     BLOCK notes, if by no other means than backing out the merge if they
-     exist.  Sticky enough I don't want to think about it now.  */
+  /* If the ELSE block is laid out elsewhere, move it after the THEN block
+     when nothing falls through across the move, and convert the diamond on
+     the next pass, with the moved block's dataflow recomputed; see
+     cond_exec_move_else_block.  */
   next = then_bb;
   if (else_bb && (next = next->next_bb) != else_bb)
-    return false;
+    {
+      if (cond_exec_move_else_block (then_bb, else_bb, join_bb))
+	cond_exec_changed_p = true;
+      return false;
+    }
   if ((next = next->next_bb) != join_bb
       && join_bb != EXIT_BLOCK_PTR_FOR_FN (cfun))
     {
-      if (else_bb)
+      /* A JOIN block that is not adjacent is reached by a jump at the end
+	 of the last conditional block, which merge_if_block keeps.  */
+      if (else_bb
+	  || (single_succ_p (then_bb)
+	      && !(single_succ_edge (then_bb)->flags & EDGE_FALLTHRU)
+	      && JUMP_P (BB_END (then_bb))
+	      && simplejump_p (BB_END (then_bb))))
 	join_bb = NULL;
       else
 	return false;
