@@ -159,6 +159,7 @@ extern void lvx_expand_masked_move (rtx target, rtx select1, rtx select2,
 
 extern void lvx_expand_256_blend (rtx dst, rtx op1, rtx op2, rtx mask);
 extern void lvx_expand_blendz (rtx dst, rtx src, rtx mask);
+extern const char *lvx_taild_lanecount (unsigned HOST_WIDE_INT);
 extern void lvx_expand_vcond_mask (rtx dst, rtx t, rtx f, rtx mask);
 extern void lvx_record_packcmp (rtx mask, rtx cmp);
 
