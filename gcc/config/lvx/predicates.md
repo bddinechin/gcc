@@ -317,3 +317,26 @@
   (ior (match_operand 0 "register_operand")
        (match_operand 0 "const_zero_operand")))
 
+
+;; A PARALLEL of consecutive lane numbers starting at 0 (the low half of a
+;; vector) or at its own length (the high half): the vec_select operand of the
+;; half-width widening multiplies, built by lvx_vsel_parallel.
+(define_predicate "lvx_vsel_lo_operand"
+  (match_code "parallel")
+{
+  int n = XVECLEN (op, 0);
+  for (int i = 0; i < n; i++)
+    if (!CONST_INT_P (XVECEXP (op, 0, i)) || INTVAL (XVECEXP (op, 0, i)) != i)
+      return false;
+  return n > 0;
+})
+
+(define_predicate "lvx_vsel_hi_operand"
+  (match_code "parallel")
+{
+  int n = XVECLEN (op, 0);
+  for (int i = 0; i < n; i++)
+    if (!CONST_INT_P (XVECEXP (op, 0, i)) || INTVAL (XVECEXP (op, 0, i)) != n + i)
+      return false;
+  return n > 0;
+})
