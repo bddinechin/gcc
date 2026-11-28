@@ -3915,6 +3915,15 @@ lvx_lms_capture_exit_live (const auto_vec<rtx_insn *> &seq,
 	    if (bitmap_bit_p (lin, r))
 	      SET_HARD_REG_BIT (xl[i], r);
 	}
+      if (dump_file && lvx_lms_probe && JUMP_P (seq[i]))
+	{
+	  fprintf (dump_file, ";; lvx cms:   XLIVE body %u uid=%d bb=%d:",
+		   i, INSN_UID (seq[i]), jbb->index);
+	  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+	    if (TEST_HARD_REG_BIT (xl[i], r))
+	      fprintf (dump_file, " r%d", r);
+	  fprintf (dump_file, "\n");
+	}
     }
 }
 
@@ -4301,6 +4310,11 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	      e2.is_def = false;
 	      e2.delayed = false;
 	      lr[open[r]]->effects.safe_push (e2);
+	      if (dump_file && lvx_lms_probe)
+		fprintf (dump_file, ";; lvx cms:   XIND body %u r%d -> lr%d"
+			 " (regno %u nregs %d effects %u)\n", i, r, open[r],
+			 lr[open[r]]->regno, lr[open[r]]->nregs,
+			 lr[open[r]]->effects.length ());
 	      /* And this is what EXIT_LIVE now means: a range with an
 		 indirect use is one whose value leaves the loop.  */
 	      lr[open[r]]->exit_live = true;
@@ -4520,6 +4534,19 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  lr[last]->effects.safe_push (d);
 	}
       lr[last]->use_first = true;
+      /* THE FLAGS MOVE WITH THE EFFECTS.  The use-headed part is emptied
+	 below, and an empty part is skipped by everything after this -- the
+	 union walk that ORs exit_live into the root included.  So an exit
+	 that read the register BEFORE its definition in the body -- the
+	 induction variable of `for (i...) if (x & (1 << i)) break; i++;'
+	 read by the exit's return -- had its indirect use recorded on this
+	 part and then lost: the root said exit_live=0 while LIVEOUT said
+	 otherwise (the probe's XL-DISAGREE), the range was renamed with two
+	 names and no copy back, and every exit taken from the kernel copy
+	 that holds the other name returned the previous iteration's value.
+	 searchexit.c in validation/cms is the pin.  */
+      lr[last]->exit_live |= lr[first]->exit_live;
+      lr[last]->noname |= lr[first]->noname;
       lr[first]->effects.truncate (0);
     }
 
