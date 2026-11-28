@@ -153,6 +153,21 @@
 
 ;; CBRANCH
 
+;; The narrow integer modes: a packed lane mask, almost always.  See
+;; lvx_expand_narrow_cbranch for what the recorded wide register buys.
+(define_expand "cbranch<mode>4"
+  [(set (pc)
+        (if_then_else (match_operator 0 "comparison_operator"
+                       [(match_operand:QIHI 1 "register_operand")
+                        (match_operand:QIHI 2 "nonmemory_operand")])
+                      (label_ref (match_operand 3 ""))
+                      (pc)))]
+  ""
+  {
+    lvx_expand_narrow_cbranch (operands, <MODE>mode);
+    DONE;
+  })
+
 (define_expand "cbranch<mode>4"
   [(set (pc)
         (if_then_else (match_operator 0 "comparison_operator"

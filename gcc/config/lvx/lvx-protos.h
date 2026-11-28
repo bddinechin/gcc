@@ -165,6 +165,10 @@ extern rtx lvx_vsel_parallel (machine_mode, bool);
 extern void lvx_expand_reduction (enum rtx_code, rtx, rtx);
 extern void lvx_expand_vcond_mask (rtx dst, rtx t, rtx f, rtx mask);
 extern void lvx_record_packcmp (rtx mask, rtx cmp);
+extern void lvx_emit_packed_mask (rtx, rtx);
+extern void lvx_record_mask_wide (rtx, rtx);
+extern rtx lvx_mask_wide (rtx);
+extern void lvx_expand_narrow_cbranch (rtx *, machine_mode);
 
 extern void lvx_expand_vector_insert (rtx target, rtx source, rtx where);
 
