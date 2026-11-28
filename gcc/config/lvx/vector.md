@@ -3417,7 +3417,7 @@
   }
   [(set_attr "type" "alu")
    (set_attr "issue" "lite2")
-   (set_attr "length"          "32")]
+   (set_attr "length"          "8")]
 )
 
 (define_expand "ssneg<mode>2"
@@ -3437,7 +3437,7 @@
   }
   [(set_attr "type" "alu")
    (set_attr "issue" "lite2")
-   (set_attr "length"          "32")]
+   (set_attr "length"          "8")]
 )
 
 (define_expand "abs<mode>2"
@@ -3458,7 +3458,7 @@
   }
   [(set_attr "type" "alu")
    (set_attr "issue" "lite2")
-   (set_attr "length"          "32")]
+   (set_attr "length"          "8")]
 )
 
 (define_expand "ssabs<mode>2"
@@ -3478,7 +3478,7 @@
   }
   [(set_attr "type" "alu")
    (set_attr "issue" "lite2")
-   (set_attr "length"          "32")]
+   (set_attr "length"          "8")]
 )
 
 (define_insn_and_split "clrsb<mode>2"

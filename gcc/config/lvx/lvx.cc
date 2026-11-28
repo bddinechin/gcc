@@ -6057,6 +6057,33 @@ lvx_hwloop_optimize (hwloop_info loop)
 	  int flags = backs[bk]->flags & ~EDGE_FALLTHRU;
 	  remove_edge (backs[bk]);
 	  make_edge (src, hwloop_body, flags);
+
+	  /* AND THE JUMP'S LABEL FOLLOWS ITS EDGE.  The doloop_end that ends
+	     the back edge's source still names the header's label in its
+	     pattern, and that label is now the head of a block with one
+	     fall-through predecessor and no CFG edge from any jump -- which
+	     is exactly what cleanup_cfg's "remove code labels no longer used"
+	     deletes, the pipeliner's own cleanup_cfg (0) included.  The
+	     jump then names a label that is not in the insn chain: harmless
+	     to the assembly, since a mapped doloop_end prints no branch, but
+	     dwarf2cfi walks every jump's target to start its traces and
+	     ICEs on one it cannot find (maybe_record_trace_start, pr71550.c
+	     at -O3 -g).  Keep RTL and CFG saying the same thing: the jump
+	     goes where its edge goes, the body's head.  Should the mapping
+	     later fail and lvx_hwloop_fail rewrite the doloop_end into a
+	     decrement and a real branch, the body is the right target too:
+	     the loopdo it skips is the header's, and a hardware loop that
+	     was not mapped has none.  */
+	  rtx_insn *back_jump = BB_END (src);
+	  if (JUMP_P (back_jump)
+	      && JUMP_LABEL (back_jump) != NULL_RTX
+	      && JUMP_LABEL (back_jump) == BB_HEAD (hwloop_header))
+	    {
+	      rtx body_label = block_label (hwloop_body);
+	      bool ok = redirect_jump (as_a <rtx_jump_insn *> (back_jump),
+				       body_label, 0);
+	      gcc_assert (ok);
+	    }
 	}
     }
   else if (entry_bb != ENTRY_BLOCK_PTR_FOR_FN (cfun))
@@ -10245,8 +10272,16 @@ lvx_sched_dfa_new_cycle (FILE *, int, rtx_insn *insn, int last_clock,
 			  && !lvx_bcu_prefix_shared_p (kind, lanetodo, key))
 			 ? LVX_SYLLABLE_SIZE : 0;
 
-      if (lvx_sched2->bundle_size + get_attr_length (insn) + prefix_bytes
-	  > LVX_SCHED2_BUNDLE_SIZE)
+      /* An insn that does not fit an EMPTY bundle must still issue, alone:
+	 refusing it here only makes the scheduler open another empty cycle
+	 and ask again, forever -- the clock had reached 34 million on
+	 20000412-6.c at -O3, where a guarded 256-bit negate declared a
+	 32-byte length against this 32-byte budget.  The length attribute
+	 is the one to fix in that case; this keeps the mistake a bundle too
+	 long rather than a compiler that never returns.  */
+      if (lvx_sched2->bundle_size > 0
+	  && (lvx_sched2->bundle_size + get_attr_length (insn) + prefix_bytes
+	      > LVX_SCHED2_BUNDLE_SIZE))
 	return 1;
 
       if (bcu_used == BCU_USED_YES)
