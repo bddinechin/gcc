@@ -10491,7 +10491,27 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 					      (unsigned) nodes[k].exit_insn))
 	    continue;
 
-	  /* The last instance of the heading definition on this path.  */
+	  /* THE INSTANCE THIS EXIT READS IS FIXED BY PROGRAM ORDER, NOT BY THE
+	     SCHEDULE.  The jump that exits in iteration X reads the register
+	     as the body left it at the jump's own position in iteration X:
+	     the heading definition's instance X when the definition precedes
+	     the jump in the body, and instance X - 1 when it follows it --
+	     the use-first shape, where the exit reads what the previous
+	     iteration wrote.  Taking instead the LAST instance scheduled
+	     before the exit's date, as this did, is right only while nothing
+	     later in iteration order has been hoisted above the jump, and a
+	     two-stage kernel hoists exactly that: the harness's own digit
+	     loop, `while (u) { buf[--i] = ...; u /= 10; }', has `--i' of
+	     iteration X + 1 scheduled above iteration X's test of u, so the
+	     exit copied back an i one too small and the printed number
+	     gained a digit (validation's vconst at -O3, 013325234 for
+	     13325234; before the previous fix it was one too large and lost
+	     one).  The date-ordered search stays as the fallback for a path
+	     on which the wanted instance does not appear, which the dump
+	     reports.  */
+	  int want = ((int) dins < nodes[k].exit_insn
+		      ? nodes[k].exit_iter : nodes[k].exit_iter - 1);
+	  int latest = -1;
 	  for (unsigned z = 0; z < slots.length (); z++)
 	    {
 	      int nd = slots[z].node;
@@ -10510,8 +10530,17 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 			      || (slots[z].iter == nodes[k].exit_iter
 				  && slots[z].insn > nodes[k].exit_insn)))))
 		continue;
-	      if (slots[z].iter > best)
-		best = slots[z].iter;
+	      if (slots[z].iter > latest)
+		latest = slots[z].iter;
+	      if (slots[z].iter == want)
+		best = want;
+	    }
+	  if (best < 0 && want >= 0 && latest >= 0)
+	    {
+	      lvx_lms_dump (";; lvx cms:   LOINST node%u r%u wants instance %d"
+			    " of insn %u, path has up to %d: using the"
+			    " latest\n", k, q->regno, want, dins, latest);
+	      best = latest;
 	    }
 	  if (best < 0)
 	    {
