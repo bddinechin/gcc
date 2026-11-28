@@ -161,6 +161,7 @@ extern void lvx_expand_256_blend (rtx dst, rtx op1, rtx op2, rtx mask);
 extern void lvx_expand_blendz (rtx dst, rtx src, rtx mask);
 extern const char *lvx_taild_lanecount (unsigned HOST_WIDE_INT);
 extern bool lvx_reduction_p (enum rtx_code, machine_mode);
+extern rtx lvx_vsel_parallel (machine_mode, bool);
 extern void lvx_expand_reduction (enum rtx_code, rtx, rtx);
 extern void lvx_expand_vcond_mask (rtx dst, rtx t, rtx f, rtx mask);
 extern void lvx_record_packcmp (rtx mask, rtx cmp);

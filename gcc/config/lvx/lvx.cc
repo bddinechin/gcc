@@ -4081,6 +4081,18 @@ lvx_expand_vector_init (rtx target, rtx source)
 }
 
 
+/* The PARALLEL selecting the low (HI false) or high half of a MODE vector's
+   lanes, for the half-width widening multiply patterns in builtin.md.  */
+rtx
+lvx_vsel_parallel (machine_mode mode, bool hi)
+{
+  unsigned n = GET_MODE_NUNITS (mode) / 2;
+  rtvec v = rtvec_alloc (n);
+  for (unsigned i = 0; i < n; i++)
+    RTVEC_ELT (v, i) = GEN_INT (hi ? n + i : i);
+  return gen_rtx_PARALLEL (VOIDmode, v);
+}
+
 /* The optab a reduction's lane-wise fold uses for CODE.  */
 static optab
 lvx_reduction_optab (enum rtx_code code)

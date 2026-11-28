@@ -437,6 +437,147 @@
    (set_attr "issue" "lite2")
    (set_attr "length" "8")]
 )
+;; -------------------------------------------------------------------------
+;; One 64-bit half of a 128-bit source, widened and multiplied into a 128-bit
+;; result: the vectorizer's vec_widen_<su>mult_{lo,hi} and <su>dot_prod.
+;;
+;; lvx_mul<widenx> above is the 256-bit form -- both halves, two instructions
+;; dual-issued into a register quad.  The vectorizer asks for the halves one at
+;; a time: `(int) a[i] * b[i]' over V8HI is vec_widen_smult_lo_v8hi and
+;; vec_widen_smult_hi_v8hi, each a V4SI, where without them it widens both
+;; operands (WIDENSHWQ x2) and multiplies at 32 bits (MULWQ), three LITE
+;; instructions for one MULXHWQ.  A dot product that reduces into a V4SI is
+;; sdot_prodv4siv8hi: the two halves' MADDXHWQ into the one accumulator, each
+;; lane of which gathers two products -- any distribution of the products over
+;; the lanes is right, the vectorizer summing the lanes at the end.  With a
+;; 256-bit accumulator (sdot_prodv8siv8hi) the existing lvx_madd<widenx> IS the
+;; dot product, one product per lane.
+;;
+;; The half is a vec_select by a parallel of consecutive lane numbers, operand
+;; 3 (or 4), checked by lvx_vsel_{lo,hi}_operand and built by
+;; lvx_vsel_parallel; %x/%y print the source pair's low and high register.
+;; -------------------------------------------------------------------------
+
+(define_mode_attr HALFWIDE [(V16QI "V8HI") (V8HI "V4SI") (V4SI "V2DI")])
+(define_mode_attr halfwide [(V16QI "v8hi") (V8HI "v4si") (V4SI "v2di")])
+(define_code_iterator WEXT [sign_extend zero_extend])
+(define_code_attr wx_su [(sign_extend "s") (zero_extend "u")])
+(define_code_attr wx_sfx [(sign_extend "") (zero_extend ".u")])
+(define_code_attr wx_madd [(sign_extend "madd") (zero_extend "maddu")])
+
+(define_insn "lvx_mulx<wx_su>_lo_<mode>"
+  [(set (match_operand:<HALFWIDE> 0 "register_operand" "=r")
+        (mult:<HALFWIDE>
+          (WEXT:<HALFWIDE>
+            (vec_select:<HALF> (match_operand:S128I 1 "register_operand" "r")
+                               (match_operand 3 "lvx_vsel_lo_operand" "")))
+          (WEXT:<HALFWIDE>
+            (vec_select:<HALF> (match_operand:S128I 2 "register_operand" "r")
+                               (match_dup 3)))))]
+  "LVX_2"
+  "mulx<hwidenx><wx_sfx> %0 = %x1, %x2"
+  [(set_attr "type" "imul")
+   (set_attr "issue" "lite")])
+
+(define_insn "lvx_mulx<wx_su>_hi_<mode>"
+  [(set (match_operand:<HALFWIDE> 0 "register_operand" "=r")
+        (mult:<HALFWIDE>
+          (WEXT:<HALFWIDE>
+            (vec_select:<HALF> (match_operand:S128I 1 "register_operand" "r")
+                               (match_operand 3 "lvx_vsel_hi_operand" "")))
+          (WEXT:<HALFWIDE>
+            (vec_select:<HALF> (match_operand:S128I 2 "register_operand" "r")
+                               (match_dup 3)))))]
+  "LVX_2"
+  "mulx<hwidenx><wx_sfx> %0 = %y1, %y2"
+  [(set_attr "type" "imul")
+   (set_attr "issue" "lite")])
+
+(define_insn "lvx_maddx<wx_su>_lo_<mode>"
+  [(set (match_operand:<HALFWIDE> 0 "register_operand" "=r")
+        (plus:<HALFWIDE>
+          (mult:<HALFWIDE>
+            (WEXT:<HALFWIDE>
+              (vec_select:<HALF> (match_operand:S128I 1 "register_operand" "r")
+                                 (match_operand 4 "lvx_vsel_lo_operand" "")))
+            (WEXT:<HALFWIDE>
+              (vec_select:<HALF> (match_operand:S128I 2 "register_operand" "r")
+                                 (match_dup 4))))
+          (match_operand:<HALFWIDE> 3 "register_operand" "0")))]
+  "LVX_2"
+  "maddx<hwidenx><wx_sfx> %0 = %x1, %x2"
+  [(set_attr "type" "imadd")
+   (set_attr "issue" "lite")])
+
+(define_insn "lvx_maddx<wx_su>_hi_<mode>"
+  [(set (match_operand:<HALFWIDE> 0 "register_operand" "=r")
+        (plus:<HALFWIDE>
+          (mult:<HALFWIDE>
+            (WEXT:<HALFWIDE>
+              (vec_select:<HALF> (match_operand:S128I 1 "register_operand" "r")
+                                 (match_operand 4 "lvx_vsel_hi_operand" "")))
+            (WEXT:<HALFWIDE>
+              (vec_select:<HALF> (match_operand:S128I 2 "register_operand" "r")
+                                 (match_dup 4))))
+          (match_operand:<HALFWIDE> 3 "register_operand" "0")))]
+  "LVX_2"
+  "maddx<hwidenx><wx_sfx> %0 = %y1, %y2"
+  [(set_attr "type" "imadd")
+   (set_attr "issue" "lite")])
+
+(define_expand "vec_widen_<wx_su>mult_lo_<mode>"
+  [(match_operand:<HALFWIDE> 0 "register_operand")
+   (WEXT:<HALFWIDE> (match_operand:S128I 1 "register_operand"))
+   (match_operand:S128I 2 "register_operand")]
+  "LVX_2"
+  {
+    emit_insn (gen_lvx_mulx<wx_su>_lo_<mode> (operands[0], operands[1], operands[2],
+                                              lvx_vsel_parallel (<MODE>mode, false)));
+    DONE;
+  })
+
+(define_expand "vec_widen_<wx_su>mult_hi_<mode>"
+  [(match_operand:<HALFWIDE> 0 "register_operand")
+   (WEXT:<HALFWIDE> (match_operand:S128I 1 "register_operand"))
+   (match_operand:S128I 2 "register_operand")]
+  "LVX_2"
+  {
+    emit_insn (gen_lvx_mulx<wx_su>_hi_<mode> (operands[0], operands[1], operands[2],
+                                              lvx_vsel_parallel (<MODE>mode, true)));
+    DONE;
+  })
+
+;; The accumulator half the width of the full widening product: both halves'
+;; MADDX into it, the first into a temporary so that operand 3 is read before
+;; operand 0 is written whatever the allocator does with them.
+(define_expand "<wx_su>dot_prod<halfwide><mode>"
+  [(match_operand:<HALFWIDE> 0 "register_operand")
+   (WEXT:<HALFWIDE> (match_operand:S128I 1 "register_operand"))
+   (match_operand:S128I 2 "register_operand")
+   (match_operand:<HALFWIDE> 3 "register_operand")]
+  "LVX_2"
+  {
+    rtx t = gen_reg_rtx (<HALFWIDE>mode);
+    emit_insn (gen_lvx_maddx<wx_su>_lo_<mode> (t, operands[1], operands[2], operands[3],
+                                               lvx_vsel_parallel (<MODE>mode, false)));
+    emit_insn (gen_lvx_maddx<wx_su>_hi_<mode> (operands[0], operands[1], operands[2], t,
+                                               lvx_vsel_parallel (<MODE>mode, true)));
+    DONE;
+  })
+
+;; The accumulator as wide as the full product: one product per lane, which is
+;; the 256-bit widening multiply-accumulate as it stands.
+(define_expand "<wx_su>dot_prod<wide><mode>"
+  [(match_operand:<WIDE> 0 "register_operand")
+   (WEXT:<WIDE> (match_operand:S128I 1 "register_operand"))
+   (match_operand:S128I 2 "register_operand")
+   (match_operand:<WIDE> 3 "register_operand")]
+  "LVX_2"
+  {
+    emit_insn (gen_lvx_<wx_madd><widenx> (operands[0], operands[1], operands[2], operands[3]));
+    DONE;
+  })
+
 
 
 ;; MSBFX*
