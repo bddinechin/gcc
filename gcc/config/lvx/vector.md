@@ -410,9 +410,9 @@
     rtx cmp = gen_rtx_fmt_ee (GET_CODE (operands[1]), <LANEMASK>mode,
 			      operands[2], operands[3]);
     lvx_record_packcmp (operands[0], cmp);
-    emit_insn (gen_rtx_SET (operands[0],
-			    gen_rtx_UNSPEC (<LANEMASK>mode, gen_rtvec (1, cmp),
-					    UNSPEC_PACKCMP)));
+    lvx_emit_packed_mask (operands[0],
+			  gen_rtx_UNSPEC (<LANEMASK>mode, gen_rtvec (1, cmp),
+					  UNSPEC_PACKCMP));
     DONE;
   })
 
@@ -428,9 +428,9 @@
     rtx cmp = gen_rtx_fmt_ee (GET_CODE (operands[1]), <LANEMASK>mode,
 			      operands[2], operands[3]);
     lvx_record_packcmp (operands[0], cmp);
-    emit_insn (gen_rtx_SET (operands[0],
-			    gen_rtx_UNSPEC (<LANEMASK>mode, gen_rtvec (1, cmp),
-					    UNSPEC_PACKCMP)));
+    lvx_emit_packed_mask (operands[0],
+			  gen_rtx_UNSPEC (<LANEMASK>mode, gen_rtvec (1, cmp),
+					  UNSPEC_PACKCMP));
     DONE;
   })
 
@@ -441,6 +441,23 @@
             [(match_operand:SIMD128I 2 "register_operand" "r")
              (match_operand:SIMD128I 3 "register_operand" "r")])]
           UNSPEC_PACKCMP))]
+  "LVX_2"
+  "comp<compx>.%1 %0 = %2, %3"
+  [(set_attr "type" "alu")
+   (set_attr "issue" "lite")])
+
+;; The same, defining the whole 64-bit register: COMP* writes one bit per lane
+;; and clears the rest, so the packed mask zero-extended into DImode is the
+;; instruction itself.  lvx_emit_packed_mask emits this form and hands the
+;; lane-mask mode a lowpart subreg of it -- see while_ult for why.
+(define_insn "*lvx_packcmp<mode><lanemask>_zextdi"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+        (zero_extend:DI
+          (unspec:<LANEMASK>
+            [(match_operator:<LANEMASK> 1 "comparison_operator"
+              [(match_operand:SIMD128I 2 "register_operand" "r")
+               (match_operand:SIMD128I 3 "register_operand" "r")])]
+            UNSPEC_PACKCMP)))]
   "LVX_2"
   "comp<compx>.%1 %0 = %2, %3"
   [(set_attr "type" "alu")
@@ -601,9 +618,29 @@
         end = force_reg (DImode, end);
       }
 
-    emit_insn (gen_lvx_taild_<LANEMASKM:mode> (operands[0], start, end,
-                                               gen_rtx_CONST_STRING (VOIDmode,
-                                                                     lanes)));
+    /* THE MASK LIVES IN A 64-BIT REGISTER WITH ITS UPPER BITS KNOWN ZERO.
+       TAILD clears every bit above the lane count, so the mask is defined as
+       the zero-extension of the lane-mask mode into DImode and the optab's
+       narrow result is a lowpart subreg of that register -- the same
+       register once allocated.  Every consumer that wants the mask as a word
+       (the `mask != 0' loop test, the stitch of two halves, EXTB*D's input)
+       then sees a subreg whose inner register combine can prove clean, and
+       the SXBD/ZXBD it used to emit for each of them folds away.  Defining
+       the narrow mode directly left those extensions in place whenever the
+       mask had two readers, since combine fuses an extension into its
+       producer only for a single use.  lvx_emit_packed_mask does the same
+       for COMP* and FCOMP*.  */
+    rtx wide = gen_reg_rtx (DImode);
+    emit_insn (gen_rtx_SET (wide,
+                            gen_rtx_ZERO_EXTEND
+                              (DImode,
+                               gen_rtx_UNSPEC (<LANEMASKM:MODE>mode,
+                                               gen_rtvec (3, start, end,
+                                                          gen_rtx_CONST_STRING
+                                                            (VOIDmode, lanes)),
+                                               UNSPEC_TAILD))));
+    emit_move_insn (operands[0], gen_lowpart (<LANEMASKM:MODE>mode, wide));
+    lvx_record_mask_wide (operands[0], wide);
     DONE;
   })
 
@@ -716,6 +753,19 @@
             [(match_operand:SIMD128F 2 "register_operand" "r")
              (match_operand:SIMD128F 3 "register_operand" "r")])]
           UNSPEC_PACKCMP))]
+  "LVX_2"
+  "fcomp<compx>.%F1 %0 = %2, %3"
+  [(set_attr "type" "alu")
+   (set_attr "issue" "lite")])
+
+(define_insn "*fcomp<mode><lanemask>_zextdi"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+        (zero_extend:DI
+          (unspec:<LANEMASK>
+            [(match_operator:<LANEMASK> 1 "float_comparison_operator"
+              [(match_operand:SIMD128F 2 "register_operand" "r")
+               (match_operand:SIMD128F 3 "register_operand" "r")])]
+            UNSPEC_PACKCMP)))]
   "LVX_2"
   "fcomp<compx>.%F1 %0 = %2, %3"
   [(set_attr "type" "alu")

@@ -3088,6 +3088,120 @@ lvx_pack_cmp (rtx c, machine_mode mask_mode, bool pack)
 	 ? gen_rtx_UNSPEC (mask_mode, gen_rtvec (1, c), UNSPEC_PACKCMP) : c;
 }
 
+/* DST = SRC, where DST is a packed lane mask in a scalar integer mode and SRC
+   is the UNSPEC_PACKCMP (or any value) that produces it.
+
+   THE MASK LIVES IN A 64-BIT REGISTER WITH ITS UPPER BITS KNOWN ZERO.  COMP*
+   and FCOMP* write one bit per lane and clear the rest of the register, so
+   when DST is narrower than a word the mask is emitted as the zero-extension
+   of the packed compare into a fresh DImode register -- the
+   `*lvx_packcmp.._zextdi' / `*fcomp.._zextdi' forms, the same instruction --
+   and DST becomes a lowpart subreg of that register, which the allocator
+   makes the same register.  Every reader that wants the mask as a word then
+   sees a subreg whose inner register combine can prove clean: the `mask !=
+   0' test the vectorizer puts before a masked store (a SXBD and a CB.WEQZ),
+   the ZXBD on each half of a 256-bit compare before INSFD stitches them, the
+   zero-extension EXTB*D's input used to get.  Defining the narrow mode
+   directly kept those: combine fuses an extension into its producer only
+   when the producer has that single use, and a mask always has two (the
+   select and the test, or the two halves' stitch).  Measured on a
+   conditional-store loop at -O2: three extensions per iteration gone from
+   the main loop, two from the masked epilogue.  See while_ult for TAILD.  */
+/* The DImode register each packed lane mask is a lowpart of, keyed by the
+   mask pseudo, for the readers expand can rewrite: the stitch of two 256-bit
+   halves and the `mask != 0' branch.  Combine cannot do it for them --
+   it rewrites an insn only while merging it with another, and a mask with
+   two readers merges with neither -- so the wide register has to be known
+   where the reader is expanded, which is here.  Emptied with
+   lvx_packcmp_map at the start of every function.  */
+static hash_map<int_hash<unsigned int, 0, UINT_MAX>, rtx> *lvx_mask_wide_map;
+
+void
+lvx_record_mask_wide (rtx mask, rtx wide)
+{
+  if (!REG_P (mask) || !REG_P (wide) || GET_MODE (wide) != DImode)
+    return;
+  if (!lvx_mask_wide_map)
+    lvx_mask_wide_map
+      = new hash_map<int_hash<unsigned int, 0, UINT_MAX>, rtx> (16);
+  lvx_mask_wide_map->put (REGNO (mask), wide);
+}
+
+/* The DImode register MASK is a lowpart of, or NULL_RTX.  */
+rtx
+lvx_mask_wide (rtx mask)
+{
+  if (!REG_P (mask) || !lvx_mask_wide_map)
+    return NULL_RTX;
+  rtx *slot = lvx_mask_wide_map->get (REGNO (mask));
+  return slot ? *slot : NULL_RTX;
+}
+
+void
+lvx_emit_packed_mask (rtx dst, rtx src)
+{
+  machine_mode mode = GET_MODE (dst);
+
+  if (SCALAR_INT_MODE_P (mode) && GET_MODE_SIZE (mode) < UNITS_PER_WORD
+      && GET_CODE (src) == UNSPEC && XINT (src, 1) == UNSPEC_PACKCMP)
+    {
+      rtx wide = gen_reg_rtx (DImode);
+      emit_insn (gen_rtx_SET (wide, gen_rtx_ZERO_EXTEND (DImode, src)));
+      emit_move_insn (dst, gen_lowpart (mode, wide));
+      lvx_record_mask_wide (dst, wide);
+      return;
+    }
+  emit_insn (gen_rtx_SET (dst, src));
+}
+
+/* cbranch<QIHI>4: a compare-and-branch on a narrow integer, which on this
+   target is nearly always a packed lane mask -- chars are promoted to word
+   mode by PROMOTE_MODE and compared there.  The vectorizer tests `mask != 0'
+   before every masked store and at the bottom of every fully masked loop, and
+   left to the middle end that test widens the QImode mask with a SIGN
+   extension (the mask's type is a vector of signed booleans) -- an SXBD per
+   test that the recorded DImode register makes needless: it holds the mask
+   zero-extended, and against zero the two extensions test the same thing.
+   Anything else -- a mask this file did not record, a comparison that is not
+   against zero or not an equality -- is widened here the way the middle end
+   would, signed or unsigned as the condition asks, and branched in SImode.  */
+void
+lvx_expand_narrow_cbranch (rtx *operands, machine_mode mode)
+{
+  rtx_code code = GET_CODE (operands[0]);
+  rtx op1 = operands[1], op2 = operands[2], label = operands[3];
+  rtx wide = lvx_mask_wide (op1);
+
+  if (wide != NULL_RTX && op2 == const0_rtx && (code == EQ || code == NE))
+    {
+      emit_jump_insn (gen_cbranchdi4 (gen_rtx_fmt_ee (code, VOIDmode, wide,
+						      const0_rtx),
+				      wide, const0_rtx, label));
+      return;
+    }
+
+  bool uns = (code == EQ || code == NE || code == LTU || code == LEU
+	      || code == GTU || code == GEU);
+  rtx a = gen_reg_rtx (SImode), b;
+  convert_move (a, op1, uns);
+  if (CONST_INT_P (op2))
+    {
+      HOST_WIDE_INT v = INTVAL (op2);
+      v = uns ? (v & GET_MODE_MASK (mode))
+	      : sext_hwi (v, GET_MODE_PRECISION (as_a <scalar_int_mode> (mode)));
+      b = gen_int_mode (v, SImode);
+      if (!(zero_comparison_operator (operands[0], VOIDmode) && b == const0_rtx))
+	b = force_reg (SImode, b);
+    }
+  else
+    {
+      b = gen_reg_rtx (SImode);
+      convert_move (b, force_reg (mode, op2), uns);
+    }
+  emit_jump_insn (gen_cbranchsi4 (gen_rtx_fmt_ee (code, VOIDmode, a, b),
+				  a, b, label));
+}
+
 /* A 256-bit comparison has no COMP*, FCOMP*: the ISA compares 128 bits at a
    time.  Compare the two 128-bit halves separately -- each COMP*, FCOMP* packs
    nunits/2 lane bits into a GPR -- then stitch the two masks into one with a
@@ -3118,12 +3232,19 @@ lvx_lower_256_comparison (rtx pred, rtx comp, machine_mode comp_mode)
     }
 
   /* pred = masks[0] | (masks[1] << half), the whole of which is one INSFD once
-     the low half already sits in the accumulator.  */
-  rtx acc = gen_reg_rtx (SImode);
-  emit_move_insn (acc, convert_to_mode (SImode, masks[0], 1));
-  rtx hi = convert_to_mode (SImode, masks[1], 1);
-  emit_insn (gen_insvsi (acc, GEN_INT (half), GEN_INT (half), hi));
+     the low half already sits in the accumulator.  Done in DImode on the
+     halves' own wide registers (lvx_emit_packed_mask), which hold each half
+     zero-extended already: the two ZXBD this used to emit on the way to SImode
+     were the whole cost of stitching.  The result is recorded as PRED's wide
+     register in turn, so the `mask != 0' test on the stitched mask is an
+     untouched CB.DNEZ as well.  */
+  rtx acc = gen_reg_rtx (DImode);
+  rtx w0 = lvx_mask_wide (masks[0]), w1 = lvx_mask_wide (masks[1]);
+  emit_move_insn (acc, w0 ? w0 : convert_to_mode (DImode, masks[0], 1));
+  rtx hi = w1 ? w1 : convert_to_mode (DImode, masks[1], 1);
+  emit_insn (gen_insvdi (acc, GEN_INT (half), GEN_INT (half), hi));
   emit_move_insn (pred, gen_lowpart (GET_MODE (pred), acc));
+  lvx_record_mask_wide (pred, acc);
 }
 
 /* Blend for a 256-bit select: DST = MASK ? OP1 : OP2, where MASK is the packed
@@ -3473,6 +3594,31 @@ lvx_lower_comparison (rtx pred, rtx comp, machine_mode comp_mode)
       return;
     }
 
+  /* A NARROW INTEGER COMPARISON IS DONE IN SImode.  CB, CCB and the CSTORE
+     patterns compare words; a QImode or HImode operand reaches here since
+     cbranch<QIHI>4 exists, because the middle end then takes QImode as a
+     mode this target compares in (prepare_cmp_insn stops at the first mode
+     with a cbranch) and no longer promotes the operands itself -- so a
+     conditional move or a store-flag on a packed lane mask arrived as
+     `(ne:SI (reg:QI) (reg:QI))', which nothing recognises.  Widen as the
+     condition asks, signed or unsigned, and compare in SImode.  */
+  if (SCALAR_INT_MODE_P (comp_mode) && GET_MODE_SIZE (comp_mode) < 4)
+    {
+      bool uns = (comp_code == EQ || comp_code == NE || comp_code == LTU
+		  || comp_code == LEU || comp_code == GTU || comp_code == GEU);
+      scalar_int_mode nmode = as_a <scalar_int_mode> (comp_mode);
+
+      left = convert_to_mode (SImode, force_reg (comp_mode, left), uns);
+      if (CONST_INT_P (right))
+	right = gen_int_mode (uns ? (INTVAL (right) & GET_MODE_MASK (nmode))
+				  : sext_hwi (INTVAL (right),
+					      GET_MODE_PRECISION (nmode)),
+			      SImode);
+      else
+	right = convert_to_mode (SImode, force_reg (comp_mode, right), uns);
+      comp_mode = SImode;
+    }
+
   machine_mode pred_mode = GET_MODE (pred);
   bool pack = SCALAR_INT_MODE_P (pred_mode) && VECTOR_MODE_P (comp_mode);
   rtx cmp =
@@ -3509,8 +3655,8 @@ lvx_lower_comparison (rtx pred, rtx comp, machine_mode comp_mode)
 		  gcc_unreachable ();
 		}
 
-	      emit_insn (gen_rtx_SET (tmp, lvx_pack_cmp (cmp, pred_mode, pack)));
-	      emit_insn (gen_rtx_SET (tmp2, lvx_pack_cmp (cmp2, pred_mode, pack)));
+	      lvx_emit_packed_mask (tmp, lvx_pack_cmp (cmp, pred_mode, pack));
+	      lvx_emit_packed_mask (tmp2, lvx_pack_cmp (cmp2, pred_mode, pack));
 	      cmp = gen_rtx_fmt_ee (join_code, pred_mode, tmp, tmp2);
 	    }
 	  else
@@ -3535,7 +3681,7 @@ lvx_lower_comparison (rtx pred, rtx comp, machine_mode comp_mode)
       XEXP (cmp, 1) = force_reg (comp_mode, XEXP (cmp, 1));
     }
 
-  emit_insn (gen_rtx_SET (pred, lvx_pack_cmp (cmp, pred_mode, pack)));
+  lvx_emit_packed_mask (pred, lvx_pack_cmp (cmp, pred_mode, pack));
 }
 
 
@@ -6581,6 +6727,8 @@ lvx_init_expanders (void)
      lvx_record_packcmp.  */
   if (lvx_packcmp_map)
     lvx_packcmp_map->empty ();
+  if (lvx_mask_wide_map)
+    lvx_mask_wide_map->empty ();
   /* §7tricies.215: the end markers are keyed by INSN_UID, so they must not
      survive into another function's numbering.  */
   if (lvx_loopend_markers)
