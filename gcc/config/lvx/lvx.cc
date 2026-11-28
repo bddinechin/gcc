@@ -3216,7 +3216,8 @@ lvx_recorded_packcmp (rtx mask, machine_mode mode)
   machine_mode om = GET_MODE (XEXP (cmp, 0));
   if (om != GET_MODE (XEXP (cmp, 1))
       || !VECTOR_MODE_P (om)
-      || GET_MODE_SIZE (om) != 16
+      || (GET_MODE_SIZE (om) != 16 && GET_MODE_SIZE (om) != 32)
+      || GET_MODE_SIZE (om) != GET_MODE_SIZE (mode)
       || GET_MODE_NUNITS (om) != GET_MODE_NUNITS (mode))
     return NULL_RTX;
   return cmp;
@@ -3279,6 +3280,51 @@ lvx_expand_vcond_mask (rtx dst, rtx t, rtx f, rtx mask)
 	      if (recog_memoized (insn) >= 0)
 		return;
 	      delete_insn (insn);
+	    }
+	}
+      else if (t_is_mone
+	       && GET_MODE_CLASS (mode) == MODE_VECTOR_INT
+	       && GET_MODE_SIZE (mode) == 32)
+	{
+	  /* The 256-bit value-producing comparison: one COMPN* per 128-bit
+	     half, each half's operands and destination being the half-mode
+	     subreg at byte 0 or 16.  Emitted into a sequence and verified
+	     half by half, as above, so that a condition COMPN* cannot spell
+	     falls through to the two-half BLENDZ* path with nothing left
+	     behind.  */
+	  rtx cmp = lvx_recorded_packcmp (mask, mode);
+	  if (cmp != NULL_RTX)
+	    {
+	      machine_mode omode = GET_MODE (XEXP (cmp, 0));
+	      unsigned half = GET_MODE_NUNITS (mode) / 2;
+	      machine_mode dhalf
+		= mode_for_vector (GET_MODE_INNER (mode), half).require ();
+	      machine_mode ohalf
+		= mode_for_vector (GET_MODE_INNER (omode), half).require ();
+	      start_sequence ();
+	      bool ok = true;
+	      for (int h = 0; h < 2 && ok; h++)
+		{
+		  rtx d = simplify_gen_subreg (dhalf, dst, mode, h * 16);
+		  rtx l = simplify_gen_subreg (ohalf, XEXP (cmp, 0), omode, h * 16);
+		  rtx r = simplify_gen_subreg (ohalf, XEXP (cmp, 1), omode, h * 16);
+		  if (!d || !l || !r)
+		    {
+		      ok = false;
+		      break;
+		    }
+		  rtx_insn *insn
+		    = emit_insn (gen_rtx_SET (d, gen_rtx_fmt_ee (GET_CODE (cmp),
+							       dhalf, l, r)));
+		  ok = recog_memoized (insn) >= 0;
+		}
+	      rtx_insn *seq = get_insns ();
+	      end_sequence ();
+	      if (ok)
+		{
+		  emit_insn (seq);
+		  return;
+		}
 	    }
 	}
       lvx_expand_blendz (dst, t, mask);
@@ -4034,6 +4080,111 @@ lvx_expand_vector_init (rtx target, rtx source)
     }
 }
 
+
+/* The optab a reduction's lane-wise fold uses for CODE.  */
+static optab
+lvx_reduction_optab (enum rtx_code code)
+{
+  switch (code)
+    {
+    case PLUS: return add_optab;
+    case SMIN: return smin_optab;
+    case SMAX: return smax_optab;
+    case UMIN: return umin_optab;
+    case UMAX: return umax_optab;
+    default: gcc_unreachable ();
+    }
+}
+
+/* Whether lvx_expand_reduction can reduce a MODE vector with CODE: the lane-wise
+   operation must exist at 128 bits (the fold of a quad's halves and every
+   tree step run there), and at 64-bit lanes the last step is a scalar
+   operation on the two halves, which must exist too.  Asked by the
+   reduc_*_scal expanders, which FAIL otherwise and leave GCC its generic
+   tree.  */
+bool
+lvx_reduction_p (enum rtx_code code, machine_mode mode)
+{
+  if (!LVX_2 || !VECTOR_MODE_P (mode))
+    return false;
+  unsigned size = GET_MODE_SIZE (mode);
+  if (size != 16 && size != 32)
+    return false;
+  scalar_mode inner = GET_MODE_INNER (mode);
+  unsigned nunits = GET_MODE_NUNITS (mode) * 16 / size;
+  machine_mode m128 = mode_for_vector (inner, nunits).require ();
+  optab op = lvx_reduction_optab (code);
+  if (optab_handler (op, m128) == CODE_FOR_nothing)
+    return false;
+  if (GET_MODE_UNIT_BITSIZE (mode) == 64
+      && optab_handler (op, inner) == CODE_FOR_nothing)
+    return false;
+  return true;
+}
+
+/* TARGET = the CODE-fold of every lane of VEC, for reduc_<code>_scal_<mode>.
+   See the comment at the expanders in vector.md.  */
+void
+lvx_expand_reduction (enum rtx_code code, rtx target, rtx vec)
+{
+  machine_mode mode = GET_MODE (vec);
+  scalar_mode inner = GET_MODE_INNER (mode);
+  unsigned nunits = GET_MODE_NUNITS (mode);
+  unsigned lane_bits = GET_MODE_UNIT_BITSIZE (mode);
+  vec = force_reg (mode, vec);
+
+  /* A quad: fold its two pairs lane-wise, and carry on with the pair.  */
+  if (GET_MODE_SIZE (mode) == 32)
+    {
+      nunits /= 2;
+      machine_mode half = mode_for_vector (inner, nunits).require ();
+      rtx lo = simplify_gen_subreg (half, vec, mode, 0);
+      rtx hi = simplify_gen_subreg (half, vec, mode, 16);
+      gcc_assert (lo && hi);
+      vec = expand_simple_binop (half, code, lo, hi, NULL_RTX, false,
+				 OPTAB_DIRECT);
+      gcc_assert (vec);
+      vec = force_reg (half, vec);
+      mode = half;
+    }
+  gcc_assert (GET_MODE_SIZE (mode) == 16);
+
+  /* The pair: shift right by half the live lanes and fold, until the two
+     64-bit halves are what is left at 64-bit lanes, or one lane otherwise.  */
+  while (nunits > 1)
+    {
+      unsigned bits = (nunits / 2) * lane_bits;
+      if (bits == 64 && lane_bits == 64)
+	{
+	  rtx lo = simplify_gen_subreg (inner, vec, mode, 0);
+	  rtx hi = simplify_gen_subreg (inner, vec, mode, 8);
+	  gcc_assert (lo && hi);
+	  rtx res = expand_simple_binop (inner, code, lo, hi, target, false,
+					 OPTAB_DIRECT);
+	  gcc_assert (res);
+	  if (res != target)
+	    emit_move_insn (target, res);
+	  return;
+	}
+      rtx ti_src = simplify_gen_subreg (TImode, vec, mode, 0);
+      gcc_assert (ti_src);
+      ti_src = force_reg (TImode, ti_src);
+      rtx count = GEN_INT (bits);
+      if (bits >= 64)
+	count = force_reg (SImode, count);
+      rtx ti_dst = gen_reg_rtx (TImode);
+      emit_insn (gen_lshrti3 (ti_dst, ti_src, count));
+      rtx shifted = simplify_gen_subreg (mode, ti_dst, TImode, 0);
+      gcc_assert (shifted);
+      vec = expand_simple_binop (mode, code, vec, shifted, NULL_RTX, false,
+				 OPTAB_DIRECT);
+      gcc_assert (vec);
+      vec = force_reg (mode, vec);
+      nunits /= 2;
+    }
+
+  lvx_expand_vector_extract (target, vec, const0_rtx);
+}
 
 /* Helper to expand SPNs vec_shl_insert, vec_shl, vec_shr.  */
 void
