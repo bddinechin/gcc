@@ -206,6 +206,8 @@ extern bool lvx_extract_field_ok_p (rtx src, HOST_WIDE_INT width,
 extern bool lvx_insf_mask_p (machine_mode mode, rtx basemask, rtx insmask,
 			     rtx shift);
 extern bool lvx_insf_topmask_p (machine_mode mode, rtx basemask, rtx shift);
+extern const char *lvx_output_extf (bool sign, int width, int pos);
+extern const char *lvx_output_insv (int valop, int width, int pos);
 extern const char *lvx_output_insf (unsigned HOST_WIDE_INT mask,
 				    machine_mode mode, int valop);
 

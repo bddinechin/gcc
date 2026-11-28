@@ -586,9 +586,10 @@
                            (match_operand 2 "sixbits_unsigned_operand" "i")
                            (match_operand 3 "sixbits_unsigned_operand" "i")))]
   "lvx_extract_field_ok_p (operands[1], INTVAL (operands[2]), INTVAL (operands[3]))"
-  "extfsd %0 = %1, %2, %3"
+  { return lvx_output_extf (true, INTVAL (operands[2]), INTVAL (operands[3])); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 (define_expand "extzv<mode>"
@@ -604,9 +605,10 @@
                            (match_operand 2 "sixbits_unsigned_operand" "i")
                            (match_operand 3 "sixbits_unsigned_operand" "i")))]
   "lvx_extract_field_ok_p (operands[1], INTVAL (operands[2]), INTVAL (operands[3]))"
-  "extfzd %0 = %1, %2, %3"
+  { return lvx_output_extf (false, INTVAL (operands[2]), INTVAL (operands[3])); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 (define_insn "insv<mode>"
@@ -615,9 +617,10 @@
                            (match_operand 2 "sixbits_unsigned_operand" "i"))
         (match_operand:SIDI 3 "register_operand" "r"))]
   ""
-  "insfd %0 = %3, %1, %2"
+  { return lvx_output_insv (3, INTVAL (operands[1]), INTVAL (operands[2])); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 ;; The same insert written out by hand -- (base & ~M) | ((val << pos) & M) --
@@ -664,7 +667,8 @@
   "lvx_insf_mask_p (<MODE>mode, operands[2], operands[5], operands[4])"
   { return lvx_output_insf (UINTVAL (operands[5]), <MODE>mode, 3); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 (define_insn "*insf<mode>_ior_v"
@@ -678,7 +682,8 @@
   "lvx_insf_mask_p (<MODE>mode, operands[2], operands[5], operands[4])"
   { return lvx_output_insf (UINTVAL (operands[5]), <MODE>mode, 3); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 ;; A field at bit 0 leaves combine no ashift to fold in.  The two ANDs are then
@@ -696,7 +701,8 @@
   "lvx_insf_mask_p (<MODE>mode, operands[2], operands[4], NULL_RTX)"
   { return lvx_output_insf (UINTVAL (operands[4]), <MODE>mode, 3); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 (define_insn "*insf<mode>_ior0_v"
@@ -709,7 +715,8 @@
   "lvx_insf_mask_p (<MODE>mode, operands[2], operands[4], NULL_RTX)"
   { return lvx_output_insf (UINTVAL (operands[4]), <MODE>mode, 3); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 ;; Field at the top of the mode: the shift has cleared everything below it, so
@@ -724,7 +731,8 @@
   "lvx_insf_topmask_p (<MODE>mode, operands[2], operands[4])"
   { return lvx_output_insf (~UINTVAL (operands[2]), <MODE>mode, 3); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 (define_insn "*insf<mode>_iortop_v"
@@ -737,7 +745,8 @@
   "lvx_insf_topmask_p (<MODE>mode, operands[2], operands[4])"
   { return lvx_output_insf (~UINTVAL (operands[2]), <MODE>mode, 3); }
   [(set_attr "type" "alu")
-   (set_attr "issue" "tiny")]
+   (set_attr "issue" "tiny_x")
+   (set_attr "length" "8")]
 )
 
 
