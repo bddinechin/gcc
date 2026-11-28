@@ -1565,23 +1565,58 @@ lvx_insf_topmask_p (machine_mode mode, rtx basemask, rtx shift)
 	  == (HOST_WIDE_INT_1U << pos) - 1);
 }
 
-/* Output template for those inserts, with VALOP the operand number holding the
-   value and MASK the field (the complement of the base's mask for the elided
-   form above).  The width and position are carried by the mask rather than by
-   operands of their own, so they cannot be printed with a % code and this
-   returns a template with them already substituted.  Mnemonic: insfd.  */
+/* The bit-field instructions take the field spec as ONE operand since lvx-mds
+   17634fd: the start bit in byte 0 and the width in byte 1, so the assembler
+   wants (width << 8) | pos where it used to want two operands.  GCC always has
+   both as literals, so this is always the 32-bit-immediate form of the format
+   -- two syllables, which is why these patterns are `length 8' and reserve an
+   IMMX (`issue tiny_x') rather than 4 and `tiny'.
+
+   The spec cannot be printed with a % code, being a function of two operands
+   (or of a mask), so these return a template with it already substituted.  */
+
+static const char *
+lvx_output_field (const char *mnemonic, int valop, int width, int pos)
+{
+  static char buf[48];
+
+  if (valop < 0)
+    snprintf (buf, sizeof buf, "%s %%0 = %%1, %d", mnemonic, (width << 8) | pos);
+  else
+    snprintf (buf, sizeof buf, "%s %%0 = %%%d, %d", mnemonic, valop,
+              (width << 8) | pos);
+  return buf;
+}
+
+/* Mnemonics: extfsd, extfzd.  */
+
+const char *
+lvx_output_extf (bool sign, int width, int pos)
+{
+  return lvx_output_field (sign ? "extfsd" : "extfzd", -1, width, pos);
+}
+
+/* Mnemonic: insfd, with VALOP the operand number holding the value.  */
+
+const char *
+lvx_output_insv (int valop, int width, int pos)
+{
+  return lvx_output_field ("insfd", valop, width, pos);
+}
+
+/* The same, for the inserts whose width and position are carried by MASK (the
+   complement of the base's mask for the elided form above) rather than by
+   operands of their own.  */
 
 const char *
 lvx_output_insf (unsigned HOST_WIDE_INT mask, machine_mode mode, int valop)
 {
-  static char buf[32];
   int pos, width;
 
   if (!lvx_field_mask_p (mode, mask, &pos, &width))
     gcc_unreachable ();
 
-  snprintf (buf, sizeof buf, "insfd %%0 = %%%d, %d, %d", valop, width, pos);
-  return buf;
+  return lvx_output_insv (valop, width, pos);
 }
 
 /* Utils }}} */
