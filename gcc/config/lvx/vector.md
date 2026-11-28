@@ -601,12 +601,53 @@
         end = force_reg (DImode, end);
       }
 
-    rtx res = gen_reg_rtx (DImode);
-    emit_insn (gen_lvx_taild (res, start, end,
-                              gen_rtx_CONST_STRING (VOIDmode, lanes)));
-    emit_move_insn (operands[0], gen_lowpart (<LANEMASKM:MODE>mode, res));
+    emit_insn (gen_lvx_taild_<LANEMASKM:mode> (operands[0], start, end,
+                                               gen_rtx_CONST_STRING (VOIDmode,
+                                                                     lanes)));
     DONE;
   })
+
+;; TAILD writing the lane-mask mode itself, and zero-extended into a word or a
+;; doubleword.  The ISA clears every bit above the lane count, so a mask of
+;; QImode or HImode read as a wider integer is the same register with no
+;; extension: without these forms the expander produced a DImode TAILD, took
+;; its lowpart as the QImode mask, and every consumer that wanted the mask as
+;; a word -- the `mask != 0' loop test, EXTB*D's input -- zero-extended it back
+;; with an ANDW by (1 << lanes) - 1.  Combine folds the extension into these.
+(define_insn "lvx_taild_<mode>"
+  [(set (match_operand:LANEMASKM 0 "register_operand" "=r")
+        (unspec:LANEMASKM [(match_operand:DI 1 "register_operand" "r")
+                           (match_operand:DI 2 "register_operand" "r")
+                           (match_operand 3 "" "")]
+                          UNSPEC_TAILD))]
+  "LVX_2"
+  "taild%3 %0 = %1, %2"
+  [(set_attr "type" "alu")
+   (set_attr "issue" "tiny")])
+
+(define_insn "*lvx_taild_<LANEMASKM:mode>_zextdi"
+  [(set (match_operand:DI 0 "register_operand" "=r")
+        (zero_extend:DI
+          (unspec:LANEMASKM [(match_operand:DI 1 "register_operand" "r")
+                             (match_operand:DI 2 "register_operand" "r")
+                             (match_operand 3 "" "")]
+                            UNSPEC_TAILD)))]
+  "LVX_2"
+  "taild%3 %0 = %1, %2"
+  [(set_attr "type" "alu")
+   (set_attr "issue" "tiny")])
+
+(define_insn "*lvx_taild_<QIHI:mode>_zextsi"
+  [(set (match_operand:SI 0 "register_operand" "=r")
+        (zero_extend:SI
+          (unspec:QIHI [(match_operand:DI 1 "register_operand" "r")
+                        (match_operand:DI 2 "register_operand" "r")
+                        (match_operand 3 "" "")]
+                       UNSPEC_TAILD)))]
+  "LVX_2"
+  "taild%3 %0 = %1, %2"
+  [(set_attr "type" "alu")
+   (set_attr "issue" "tiny")])
 
 ;; The zeroing twin of BLEND*.  No tied operand: BLENDZ* does not read its
 ;; destination, so the allocator is free to pick any register, where
@@ -699,6 +740,9 @@
 ;; expanders (the 128-bit integer vec_cmp<lanemask> above is a single insn).
 ;; -------------------------------------------------------------------------
 
+;; Recorded for vcond_mask as the 128-bit expanders are: a 256-bit `a == b'
+;; used as a value is then two COMPN* on the halves instead of two COMP*, the
+;; INSFD stitch, two MAKEDP and two BLENDZ*.
 (define_expand "vec_cmp<mode><lanemask>"
   [(set (match_operand:<LANEMASK> 0 "register_operand")
         (match_operator:<LANEMASK> 1 "comparison_operator"
@@ -706,6 +750,11 @@
            (match_operand:SIMD256I 3 "register_operand")]))]
   "LVX_2"
   {
+    operands[2] = force_reg (<MODE>mode, operands[2]);
+    operands[3] = force_reg (<MODE>mode, operands[3]);
+    lvx_record_packcmp (operands[0],
+			gen_rtx_fmt_ee (GET_CODE (operands[1]), <LANEMASK>mode,
+					operands[2], operands[3]));
     lvx_lower_comparison (operands[0], operands[1], <MODE>mode);
     DONE;
   })
@@ -717,6 +766,11 @@
            (match_operand:SIMD256I 3 "register_operand")]))]
   "LVX_2"
   {
+    operands[2] = force_reg (<MODE>mode, operands[2]);
+    operands[3] = force_reg (<MODE>mode, operands[3]);
+    lvx_record_packcmp (operands[0],
+			gen_rtx_fmt_ee (GET_CODE (operands[1]), <LANEMASK>mode,
+					operands[2], operands[3]));
     lvx_lower_comparison (operands[0], operands[1], <MODE>mode);
     DONE;
   })
@@ -728,6 +782,11 @@
            (match_operand:SIMD256F 3 "register_operand")]))]
   "LVX_2"
   {
+    operands[2] = force_reg (<MODE>mode, operands[2]);
+    operands[3] = force_reg (<MODE>mode, operands[3]);
+    lvx_record_packcmp (operands[0],
+			gen_rtx_fmt_ee (GET_CODE (operands[1]), <LANEMASK>mode,
+					operands[2], operands[3]));
     lvx_lower_comparison (operands[0], operands[1], <MODE>mode);
     DONE;
   })
@@ -1072,6 +1131,77 @@
     DONE;
   }
 )
+;; -------------------------------------------------------------------------
+;; Horizontal reductions: reduc_{plus,smin,smax,umin,umax}_scal_<mode>.
+;;
+;; Without these GCC reduces with its generic log-step tree over
+;; vec_shr_<mode> and a lane-0 extract, and that tree is written for a
+;; vector it can shift as a whole.  At 256 bits that is not one register pair
+;; but two, so its first step -- shift by 128 bits -- is two register moves,
+;; its next, by 64 bits, two more, and the sub-word steps spend two SRLD and
+;; two INSFD each (lvx_expand_vector_shift takes the one-SRLQ path only at 128
+;; bits).  A V8SI sum measured 3 ADDWQ, 4 SRLD, 3 INSFD and 7 COPYD after the
+;; loop.
+;;
+;; The tree here is the one the ISA supports directly (docs/compiler-
+;; comparison.md §5): fold the two 128-bit halves of a quad with one lane-wise
+;; operation, then shift the pair right by half the live lanes with SRLQ and
+;; fold again until one lane is left, and take lane 0.  Every shift is one
+;; SRLQ (a count of 64 through a register, SRLQ's immediate being 6 bits), and
+;; the last step at 64-bit lanes is a scalar operation on the two halves.
+;; A V8SI sum is then ADDWQ, SRLQ, ADDWQ, SRLQ, ADDWQ: five instructions on
+;; three dependent adds, against thirteen.
+;;
+;; Lane-wise, the lanes that shifted-in zeros reach are never read: after the
+;; shift by k lanes, lanes 0..k-1 are each the fold of two valid lanes, and the
+;; next step reads lanes below k only.  So the zero fill is harmless for min
+;; and max as it is for plus, and for the float forms, whose reassociation the
+;; vectorizer has already been allowed (-fassociative-math) before it asks.
+;; -------------------------------------------------------------------------
+
+(define_mode_iterator SIMDREDI [V16QI V8HI V4SI V2DI V32QI V16HI V8SI V4DI])
+(define_mode_iterator SIMDREDF [V8HF V4SF V2DF V16HF V8SF V4DF])
+(define_code_iterator REDUC_MINMAX [smin smax umin umax])
+(define_code_iterator REDUC_FMINMAX [smin smax])
+
+(define_expand "reduc_plus_scal_<mode>"
+  [(match_operand:<INNER> 0 "register_operand")
+   (match_operand:SIMDREDI 1 "register_operand")]
+  "LVX_2 && lvx_reduction_p (PLUS, <MODE>mode)"
+  {
+    lvx_expand_reduction (PLUS, operands[0], operands[1]);
+    DONE;
+  })
+
+(define_expand "reduc_<code>_scal_<mode>"
+  [(match_operand:<INNER> 0 "register_operand")
+   (REDUC_MINMAX:SIMDREDI (match_operand:SIMDREDI 1 "register_operand")
+                          (match_dup 1))]
+  "LVX_2 && lvx_reduction_p (<CODE>, <MODE>mode)"
+  {
+    lvx_expand_reduction (<CODE>, operands[0], operands[1]);
+    DONE;
+  })
+
+(define_expand "reduc_plus_scal_<mode>"
+  [(match_operand:<INNER> 0 "register_operand")
+   (match_operand:SIMDREDF 1 "register_operand")]
+  "LVX_2 && lvx_reduction_p (PLUS, <MODE>mode)"
+  {
+    lvx_expand_reduction (PLUS, operands[0], operands[1]);
+    DONE;
+  })
+
+(define_expand "reduc_<code>_scal_<mode>"
+  [(match_operand:<INNER> 0 "register_operand")
+   (REDUC_FMINMAX:SIMDREDF (match_operand:SIMDREDF 1 "register_operand")
+                           (match_dup 1))]
+  "LVX_2 && lvx_reduction_p (<CODE>, <MODE>mode)"
+  {
+    lvx_expand_reduction (<CODE>, operands[0], operands[1]);
+    DONE;
+  })
+
 
 (define_insn "*adddp"
   [(set (match_operand:ALL128 0 "register_operand" "=r")
