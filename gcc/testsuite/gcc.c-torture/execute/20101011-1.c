@@ -11,6 +11,9 @@
 #elif defined (__riscv)
   /* On RISC-V division by zero does not trap.  */
 # define DO_TEST 0
+#elif defined (__lvx__)
+  /* On LVX division by zero returns zero and does not trap.  */
+# define DO_TEST 0
 #elif defined (__sh__)
   /* On SH division by zero does not trap.  */
 # define DO_TEST 0
