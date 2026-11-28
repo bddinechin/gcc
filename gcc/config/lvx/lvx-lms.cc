@@ -9032,6 +9032,28 @@ struct lvx_lms_hwkernel
   bool const_trip;
 };
 
+/* Whether live range G -- any part of its union -- recorded an indirect use
+   at EXIT_INSN, the exit jump (a seq index) whose edge reads the register.
+   This is the per-exit record lvx_lms_capture_exit_live leaves on the range
+   open at each jump; EXIT_LIVE is its union over the exits.  */
+
+static bool
+lvx_lms_lrange_indirect_at (const auto_vec<lvx_lms_lrange_part *> &lr, int g,
+			    unsigned exit_insn)
+{
+  for (unsigned p = 0; p < lr.length (); p++)
+    {
+      if (lr[p]->effects.is_empty ()
+	  || lvx_lms_lrange_root (lr, (int) p) != g)
+	continue;
+      for (unsigned e = 0; e < lr[p]->effects.length (); e++)
+	if (lr[p]->effects[e].slot == LVX_LMS_SLOT_INDIRECT
+	    && lr[p]->effects[e].insn == exit_insn)
+	  return true;
+    }
+  return false;
+}
+
 static bool
 lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		       const auto_vec<rtx_insn *> &seq,
@@ -10418,6 +10440,28 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  dins = q->effects[0].insn;
 	  dslot = q->effects[0].slot;
 	  if (dins >= seq.length ())
+	    continue;
+
+	  /* THE RANGE MUST BE OPEN AT THIS EXIT, NOT MERELY LEAVE THE LOOP
+	     SOMEWHERE.  EXIT_LIVE says the range's value leaves the loop
+	     through SOME exit; it does not say which.  A register the body
+	     defines several times -- the counter of an unrolled search loop,
+	     `for (i...) if (x & (1 << i)) break;', eight increments and ten
+	     exits per body -- has one range per definition, each exit-live at
+	     the exits between its definition and the next.  Copying every
+	     exit-live range of the register on this path gave the parallel
+	     copy seven sources for one destination, which the sequentialiser
+	     resolved to whichever it saw last: builtin-bitops-1.c's my_ffs
+	     returned 7 for bits 7 to 14, 15 for bits 15 to 22, and so on, from
+	     every exit the kernel took.  The indirect use the capture attached
+	     to the range open at each exit jump (§7tricies.71) is the record
+	     of which range THIS exit reads; §7tricies.66 says it is unique per
+	     register and exit by construction, so it is also the filter.  The
+	     effects stay on the part that recorded them when parts are
+	     unioned, so every part of the union is asked.  */
+	  if (nodes[k].exit_insn >= 0
+	      && !lvx_lms_lrange_indirect_at (lr, (int) g,
+					      (unsigned) nodes[k].exit_insn))
 	    continue;
 
 	  /* The last instance of the heading definition on this path.  */
