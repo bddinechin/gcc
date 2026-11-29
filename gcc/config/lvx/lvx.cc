@@ -172,7 +172,28 @@ static struct lvx_sched2
 /* Bit 8 was LVX_SCHED2_INSN_STALL, the AUXR-RAW scoreboard's marker.  Retired
    with the scoreboard: §7tricies.220.  */
 #define LVX_SYLLABLE_SIZE 4
-#define LVX_SCHED2_BUNDLE_SIZE 32
+/* THE LARGEST BUNDLE THE ARCHITECTURE ALLOWS, IN BYTES.  A bundle is bounded
+   by its resource counters and by nothing else: 10 issue slots (BCU0 BCU1 ALU0
+   ALU1 LSU0 LSU1 EXT0-3) and 8 immediate-extension words, which is
+   include/opcode/lvx.h's LVX_MAXBUNDLEISSUE + IMMX = LVX_MAXBUNDLEWORDS = 18
+   words, and the one size gas checks.  The scheduling automaton already
+   holds both counters -- the slot units and the eight lvx_immx units with
+   their _x2/_x4 reservations -- so the byte check in lvx_sched_dfa_new_cycle
+   that uses this can only fire on a pattern whose `length' and `issue'
+   attributes disagree (an extension the reservation does not claim), which is
+   why it stays as a sanity check rather than being deleted.
+
+   THIS WAS 32 UNTIL 2026-11-29.  The KVX back end this port was made from
+   has an 8-syllable bundle, and the number came along undocumented: sched2
+   never built a bundle longer than 8 syllables, so four `.Y' ALU operations
+   (48 bytes, legal) were never bundled together, and once the bit-field
+   recode made every EXTFZD/INSFD an 8-byte `.W' form, four of them filled
+   the budget and split the very loops whose cycles the recode had raised
+   (MiBench rijndael_enc, adpcm_rawdaudio).  Kept out of the opcode header
+   deliberately: GCC does not include it, and a bundle-size change is an
+   ISA change that this comment should be updated for.  */
+#define LVX_MAXBUNDLEWORDS 18
+#define LVX_SCHED2_BUNDLE_SIZE (LVX_MAXBUNDLEWORDS * LVX_SYLLABLE_SIZE)
 
 /* The block of the last insn the emission scanned, so that a bundle can be
    closed when it would otherwise leave a block the pipeliner owns.  */
@@ -10459,9 +10480,9 @@ lvx_sched_dfa_new_cycle (FILE *, int, rtx_insn *insn, int last_clock,
 	 refusing it here only makes the scheduler open another empty cycle
 	 and ask again, forever -- the clock had reached 34 million on
 	 20000412-6.c at -O3, where a guarded 256-bit negate declared a
-	 32-byte length against this 32-byte budget.  The length attribute
-	 is the one to fix in that case; this keeps the mistake a bundle too
-	 long rather than a compiler that never returns.  */
+	 32-byte length against what was then a 32-byte budget.  The length
+	 attribute is the one to fix in that case; this keeps the mistake a
+	 bundle too long rather than a compiler that never returns.  */
       if (lvx_sched2->bundle_size > 0
 	  && (lvx_sched2->bundle_size + get_attr_length (insn) + prefix_bytes
 	      > LVX_SCHED2_BUNDLE_SIZE))
