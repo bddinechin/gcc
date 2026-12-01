@@ -8969,6 +8969,16 @@ lvx_lms_seq_pcopy (const auto_vec<int> &psrc, const auto_vec<int> &pdst,
     if (psrc[k] < 0 || pdst[k] >= FIRST_PSEUDO_REGISTER
 	|| pdst[k] < 0 || psrc[k] >= FIRST_PSEUDO_REGISTER)
       return false;
+  /* DISTINCT DESTINATIONS, CHECKED.  §7tricies.247.  Line 6 below overwrites
+     PRED, so a second copy into one register silently replaced the first and
+     the drain restored whichever range happened to be pushed last -- validation
+     at -O3 lost the leading digits of every number it printed.  Two values for
+     one register is a defect upstream of this function; refusing it here keeps
+     the defect a refusal rather than wrong code.  */
+  for (k = 0; k < pdst.length (); k++)
+    for (unsigned j = 0; j < k; j++)
+      if (pdst[j] == pdst[k])
+	return false;
 
   /* Lines 2-3: clear the destinations' locations and the sources'
      predecessors, before line 4 fills them in -- the order matters for a
@@ -12859,8 +12869,22 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	  }
     }
 
+  /* THE BACK EDGE AT THETA ONE TOO.  §7tricies.247.
+
+     §7tricies.180 raised (3) to theta one so that no two branches share a
+     cycle, and left this arc at zero -- which still let the latch of
+     iteration J and the first exit of iteration J+1 take ONE date.  The
+     kernel is rotated so that its closing branch is last (§7tricies.179), so
+     of two branches at one date the next iteration's was emitted first: when
+     the loop should have left through the latch it left through an exit of
+     an iteration that never began, and that exit's drain replayed the
+     iteration's first copy.  Validation's harness_report, a digit loop
+     unrolled four times with II=13, had its latch at 3/1 and its first exit
+     at 3/0, and printed every number of 8, 12 or 16 digits with a spurious
+     leading zero.  At theta one every branch instance has its own date, so
+     the one the rotation puts last really is the latest.  */
   if (first_branch >= 0 && prev_branch > first_branch)
-    lvx_lms_push_arc (arcs, prev_branch, first_branch, 0, 1,
+    lvx_lms_push_arc (arcs, prev_branch, first_branch, 1, 1,
 		      LVX_ARC_CTRL_BACKEDGE);
 
   for (unsigned k = 0; k < lrange.length (); k++)
