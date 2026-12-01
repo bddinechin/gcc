@@ -4,6 +4,9 @@
    A fixed iteration count keeps the cost model from declining the loop.  */
 /* { dg-do compile } */
 /* { dg-options "-O3 -march=lvx-2 -ffreestanding -fno-strict-aliasing -fwrapv" } */
+/* ROLDP/RORDP are lvx-2 only, and the lvx-1 board appends -march=lvx-1
+   after these options, so there the 256-bit rotate cannot be selected.  */
+/* { dg-skip-if "lvx-2 only" { *-*-* } { "-march=lvx-1" } { "" } } */
 
 typedef unsigned long u64;
 #define N 1024
