@@ -6686,9 +6686,9 @@ static bool
 lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
 			const auto_vec<lvx_lms_lrange_part *> &lr,
 			int *nrange_out, int *orphan_out, int *dup_out,
-			int *noloc_out)
+			int *noloc_out, int *hole_out = NULL)
 {
-  int orphan = 0, dup = 0, noloc = 0;
+  int orphan = 0, dup = 0, noloc = 0, hole = 0;
 
   /* A LIVE RANGE IS A CONTIGUOUS SUBLIST OF ONE REGISTER'S PARTS.
      §7tricies.119.
@@ -6703,10 +6703,24 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
      opens every later one), and the parts of one register partition into
      runs that ARE its live ranges.
 
-     Asserted, because a violation is a design error and not bad luck with a
-     loop: a union with a hole would mean two values on one register joined
-     around a third, and the merged interval would then span a live range
-     that is not in the union.
+     A union with a hole would mean two values on one register joined around
+     a third, and the merged interval would then span a live range that is
+     not in the union.
+
+     REFUSED, NOT ASSERTED.  §7tricies.248.  This was a gcc_assert, on the
+     argument that a hole is a design error and never bad luck with a loop.
+     A TIE THAT WRAPS THE BACK EDGE makes one: validation's v_divqi (and
+     TSVC2's s275) has an insn that reads r21 and writes it through a tied
+     operand at the top of the body, reading the value the bottom of the
+     previous iteration defined.  The tie joins the first part of r21 to the
+     last, with two other values of r21 between them -- consecutive around
+     the iteration, a hole in program order.  The structure is real, but the
+     renaming does not support it: the read is the previous iteration's
+     instance (delayed) and the write this iteration's, which the index
+     computation sends to different names, while the tie needs one.  So the
+     loop is refused, with its own reason, rather than the compiler aborting
+     -- or, had the check simply been relaxed, the tie silently broken.
+     Supporting a wrapped union is the work this leaves.
 
      The one case deliberately NOT asserted is a union across two different
      registers, which the tie pass can in principle build.  That is sound and
@@ -6734,9 +6748,13 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
       if (!onereg || lo < 0)
 	continue;
       for (int j = lo + 1; j < hi; j++)
-	gcc_assert (lr[j]->effects.is_empty ()
-		    || lr[j]->regno != lr[k]->regno
-		    || lvx_lms_lrange_root (lr, j) == (int) k);
+	if (!lr[j]->effects.is_empty ()
+	    && lr[j]->regno == lr[k]->regno
+	    && lvx_lms_lrange_root (lr, j) != (int) k)
+	  {
+	    hole++;
+	    break;
+	  }
     }
 
   /* EVERY OPERAND ON EXACTLY ONE LIVE RANGE.  Asked of DF rather than of the
@@ -6832,7 +6850,9 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
   *orphan_out = orphan;
   *dup_out = dup;
   *noloc_out = noloc;
-  return orphan == 0 && dup == 0;
+  if (hole_out)
+    *hole_out = hole;
+  return orphan == 0 && dup == 0 && hole == 0;
 }
 
 /* THE RENAME MAP.  §7ter.14, and the first half of make_insns.
@@ -14870,7 +14890,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      before anything is renamed from it.  */
   {
     auto_vec<lvx_lms_lrange_part *> lr;
-    int nrange = 0, lrorph = 0, lrdup = 0, lrnoloc = 0;
+    int nrange = 0, lrorph = 0, lrdup = 0, lrnoloc = 0, lrhole = 0;
     int lrmaxp2 = 0, lruf = 0, lrxl = 0;
     int lrtie = 0, lrunit = 0, lrheld = 0, lrwiden = 0;
 
@@ -14904,7 +14924,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			   NULL, &prop);
     lvx_lms_set_lrange_dates (seq, lr, sigma, found, liveout);
     bool lrok = lvx_lms_verify_lranges (seq, lr, &nrange, &lrorph, &lrdup,
-					&lrnoloc);
+					&lrnoloc, &lrhole);
     int lrovl = lvx_lms_lrange_overlaps (lr);
     for (unsigned k = 0; k < lr.length (); k++)
       if (!lr[k]->effects.is_empty ())
@@ -14942,13 +14962,15 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		  " exitlive=%d tie=%d units=%d held=%d widen=%d"
 		  " nwar=%d nwaw=%d"
 		  " nlo=%d/%d"
-		  " adropped=%d akunres=%d akone=%d akkeep=%d narcs=%u\n",
+		  " adropped=%d akunres=%d akone=%d akkeep=%d narcs=%u"
+		  " hole=%d\n",
 		  current_function_name (), loop->num,
 		  lrok && lrovl == 0 ? "ok" : "BAD",
 		  nrange, lrorph, lrdup, lrnoloc, lrovl, lrmaxp2, lruf, lrxl,
 		  lrtie, lrunit, lrheld, lrwiden, nwar, nwaw, nlotight, nlo,
 		  lrdropped[0],
-		  lrdropped[1], lrdropped[2], lrdropped[3], arcs.length ());
+		  lrdropped[1], lrdropped[2], lrdropped[3], arcs.length (),
+		  lrhole);
     /* §7tricies.106: the copy-propagation candidates, each filter's
        rejections apart so the opportunity and the cost of every rule are both
        visible.  Reported here rather than beside the circuit because the
@@ -15428,6 +15450,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		int cnheld = 0, cninv = 0, cnocc = 0;
 		int pool = 0;
 		bool cok, vok, rok2, aok = true, lok = true, claimed = false;
+		int hol = 0;
 		/* §7tricies.151: LOSOK is the LIVE-OUT SPLIT's own verdict.  It
 		   used to be folded into AOK, so both failures printed "a
 		   dropped anti-dependence is not separated" -- two unrelated
@@ -15444,7 +15467,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 				       &xlcap, &prop);
 		lvx_lms_set_lrange_dates (seq, cglr, sigma, found, liveout);
 		vok = lvx_lms_verify_lranges (seq, cglr, &nr, &orph, &dupl,
-					      &nol);
+					      &nol, &hol);
 		lvx_lms_lrange_reserved (seq, cglr,
 					 df_get_live_in (loop->header),
 					 &cgresv, &pool);
@@ -15669,7 +15692,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		     one instruction is missing it on every trip.  */
 		  iwhy = "the kernel is not a steady state";
 		else if (!vok)
-		  iwhy = "an operand belongs to no live range";
+		  iwhy = hol ? "a tie joins two live ranges of one register"
+			       " around a third (7tricies.248)"
+			     : "an operand belongs to no live range";
 		else if (!cok)
 		  iwhy = "the live ranges do not colour";
 		else if (!lok)
