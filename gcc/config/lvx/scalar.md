@@ -223,7 +223,7 @@
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                 (const_int 1))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL02_ADD_<MODE>"
+  ""
   "addx2<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -235,7 +235,7 @@
         (plus:SIDI (mult:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                               (const_int 2))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL02_ADD_<MODE>"
+  ""
   "addx2<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -246,7 +246,7 @@
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                 (const_int 2))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL04_ADD_<MODE>"
+  ""
   "addx4<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -258,7 +258,7 @@
         (plus:SIDI (mult:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                               (const_int 4))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL04_ADD_<MODE>"
+  ""
   "addx4<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -269,7 +269,7 @@
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                 (const_int 3))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL08_ADD_<MODE>"
+  ""
   "addx8<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -281,7 +281,7 @@
         (plus:SIDI (mult:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                               (const_int 8))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL08_ADD_<MODE>"
+  ""
   "addx8<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -292,7 +292,7 @@
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                 (const_int 4))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL16_ADD_<MODE>"
+  ""
   "addx16<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -304,7 +304,7 @@
         (plus:SIDI (mult:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                               (const_int 16))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL16_ADD_<MODE>"
+  ""
   "addx16<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -315,7 +315,7 @@
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                 (const_int 5))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL32_ADD_<MODE>"
+  ""
   "addx32<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -326,7 +326,7 @@
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                 (const_int 6))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL64_ADD_<MODE>"
+  ""
   "addx64<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -337,7 +337,7 @@
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                 (const_int 5))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL32_ADD_<MODE>"
+  ""
   "addx32<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -350,7 +350,7 @@
         (plus:SIDI (mult:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                               (const_int 32))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL32_ADD_<MODE>"
+  ""
   "addx32<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -361,7 +361,7 @@
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                 (const_int 6))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL64_ADD_<MODE>"
+  ""
   "addx64<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -374,16 +374,15 @@
         (plus:SIDI (mult:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                               (const_int 64))
                    (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  "HAVE_LVX_MUL64_ADD_<MODE>"
+  ""
   "addx64<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
    (set_attr "length" "     4,         8")]
 )
 ;; ADDX128D and ADDX128W, added to the ISA 2026-10-13, extending the scaled adds
-;; past x64.  No HAVE_LVX_MUL128_ADD_<MODE> gate: both the D and the W form exist
-;; on both cores, so over SIDI the condition is always true -- and this port has
-;; just finished retiring the macros that only ever said so.
+;; past x64.  Ungated, like the x2..x64 forms: both the D and the W form exist
+;; on both cores.
 (define_insn "*addx128<suffix><arith_zx><arith_sx>"
   [(set (match_operand:SIDI 0 "register_operand" "=r,r")
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
@@ -408,9 +407,8 @@
    (set_attr "length" "     4,         8")]
 )
 ;; ADDX256D and ADDX256W, added to the ISA 2026-10-13, extending the scaled adds
-;; past x64.  No HAVE_LVX_MUL256_ADD_<MODE> gate: both the D and the W form exist
-;; on both cores, so over SIDI the condition is always true -- and this port has
-;; just finished retiring the macros that only ever said so.
+;; past x64.  Ungated, like the x2..x64 forms: both the D and the W form exist
+;; on both cores.
 (define_insn "*addx256<suffix><arith_zx><arith_sx>"
   [(set (match_operand:SIDI 0 "register_operand" "=r,r")
         (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")

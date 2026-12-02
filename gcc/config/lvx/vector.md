@@ -1991,7 +1991,7 @@
         (plus:V128K (ashift:V128K (match_operand:V128K 1 "register_operand" "r,r")
                                   (const_int 1))
                     (match_operand:V128K 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && (HAVE_LVX_MUL02_ADD_<MODE>)"
+  "LVX_2"
   "@
    addx2<suffix> %0 = %1, %2
    addx2<suffix> %0 = %1, %W2"
@@ -2005,7 +2005,7 @@
         (plus:V128K (ashift:V128K (match_operand:V128K 1 "register_operand" "r,r")
                                   (const_int 2))
                     (match_operand:V128K 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && (HAVE_LVX_MUL04_ADD_<MODE>)"
+  "LVX_2"
   "@
    addx4<suffix> %0 = %1, %2
    addx4<suffix> %0 = %1, %W2"
@@ -2019,7 +2019,7 @@
         (plus:V128K (ashift:V128K (match_operand:V128K 1 "register_operand" "r,r")
                                   (const_int 3))
                     (match_operand:V128K 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && (HAVE_LVX_MUL08_ADD_<MODE>)"
+  "LVX_2"
   "@
    addx8<suffix> %0 = %1, %2
    addx8<suffix> %0 = %1, %W2"
@@ -2033,7 +2033,7 @@
         (plus:V128K (ashift:V128K (match_operand:V128K 1 "register_operand" "r,r")
                                   (const_int 4))
                     (match_operand:V128K 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && (HAVE_LVX_MUL16_ADD_<MODE>)"
+  "LVX_2"
   "@
    addx16<suffix> %0 = %1, %2
    addx16<suffix> %0 = %1, %W2"
@@ -2999,7 +2999,7 @@
         (plus:V256K (ashift:V256K (match_operand:V256K 1 "register_operand" "r,r")
                                   (const_int 1))
                     (match_operand:V256K 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && (HAVE_LVX_MUL02_ADD_<MODE>)"
+  "LVX_2"
   {
     if (which_alternative == 1)
       return "addx2<hsuffix> %L0 = %L1, %W2\n\taddx2<hsuffix> %M0 = %M1, %W2";
@@ -3017,7 +3017,7 @@
         (plus:V256K (ashift:V256K (match_operand:V256K 1 "register_operand" "r,r")
                                   (const_int 2))
                     (match_operand:V256K 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && (HAVE_LVX_MUL04_ADD_<MODE>)"
+  "LVX_2"
   {
     if (which_alternative == 1)
       return "addx4<hsuffix> %L0 = %L1, %W2\n\taddx4<hsuffix> %M0 = %M1, %W2";
@@ -3035,7 +3035,7 @@
         (plus:V256K (ashift:V256K (match_operand:V256K 1 "register_operand" "r,r")
                                   (const_int 3))
                     (match_operand:V256K 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && (HAVE_LVX_MUL08_ADD_<MODE>)"
+  "LVX_2"
   {
     if (which_alternative == 1)
       return "addx8<hsuffix> %L0 = %L1, %W2\n\taddx8<hsuffix> %M0 = %M1, %W2";
@@ -3053,7 +3053,7 @@
         (plus:V256K (ashift:V256K (match_operand:V256K 1 "register_operand" "r,r")
                                   (const_int 4))
                     (match_operand:V256K 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && (HAVE_LVX_MUL16_ADD_<MODE>)"
+  "LVX_2"
   {
     if (which_alternative == 1)
       return "addx16<hsuffix> %L0 = %L1, %W2\n\taddx16<hsuffix> %M0 = %M1, %W2";
