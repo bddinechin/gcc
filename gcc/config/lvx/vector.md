@@ -2772,7 +2772,7 @@
   [(set (match_operand:S256I 0 "register_operand" "=r")
         (lshiftrt:S256I (match_operand:S256I 1 "register_operand" "r")
                         (match_operand:SI 2 "reg_shift_operand" "rU06")))]
-  "LVX_2 && (HAVE_LVX_LSHIFTRT_<MODE>)"
+  "LVX_2"
   {
     return "srl<hsuffix> %L0 = %L1, %2\n\tsrl<hsuffix> %M0 = %M1, %2";
   }
@@ -5105,7 +5105,7 @@
   [(set (match_operand:V16HF 0 "register_operand" "")
         (minus:V16HF (match_operand:V16HF 1 "reg_or_lane_imm_operand" "")
                     (match_operand:V16HF 2 "register_operand" "")))]
-  "LVX_2 && (HAVE_LVX_MINUS_V8HF && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:V8HF (match_dup 0) 0)
         (minus:V8HF (match_dup 3) (match_dup 5)))
    (set (subreg:V8HF (match_dup 0) 16)
@@ -5211,7 +5211,7 @@
   [(set (match_operand:V8SF 0 "register_operand" "")
         (minus:V8SF (match_operand:V8SF 1 "reg_or_lane_imm_operand" "")
                     (match_operand:V8SF 2 "register_operand" "")))]
-  "LVX_2 && (HAVE_LVX_MINUS_V4SF && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:V4SF (match_dup 0) 0)
         (minus:V4SF (match_dup 3) (match_dup 5)))
    (set (subreg:V4SF (match_dup 0) 16)
@@ -5372,7 +5372,7 @@
   [(set (match_operand:V4DF 0 "register_operand" "")
         (minus:V4DF (match_operand:V4DF 1 "reg_or_const_zero_operand" "")
                     (match_operand:V4DF 2 "register_operand" "")))]
-  "LVX_2 && (HAVE_LVX_MINUS_V2DF && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:V2DF (match_dup 0) 0)
         (minus:V2DF (match_dup 3) (match_dup 5)))
    (set (subreg:V2DF (match_dup 0) 16)
