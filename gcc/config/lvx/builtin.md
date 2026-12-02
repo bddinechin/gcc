@@ -2663,7 +2663,7 @@
                        (match_operand:S128F 2 "register_operand" "r")
                        (match_operand:S128F 3 "register_operand" "0")
                        (match_operand 4 "" "")] UNSPEC_FFMA))]
-  "LVX_2 && (HAVE_LVX_FMA_<MODE>_<MODE>_<MODE>)"
+  "LVX_2"
   "ffma<suffix>%4 %0 = %1, %2"
   [(set (attr "type")
      (if_then_else (match_operand 1 "float16_inner_mode") (const_string "fmadds") (const_string "fmaddd")))
@@ -2711,7 +2711,7 @@
                        (match_operand:S256F 2 "register_operand" "")
                        (match_operand:S256F 3 "register_operand" "")
                        (match_operand 4 "" "")] UNSPEC_FFMA))]
-  "HAVE_LVX_FMA_<HALF>_<HALF>_<HALF> && reload_completed"
+  "reload_completed"
   [(set (subreg:<HALF> (match_dup 0) 0)
         (unspec:<HALF> [(subreg:<HALF> (match_dup 1) 0)
                         (subreg:<HALF> (match_dup 2) 0)
@@ -2784,13 +2784,14 @@
 ;; FFMAX*
 
 
+;; Only the wdq form exists: ffmahwq, the hwo half, left the ISA.
 (define_insn_and_split "lvx_ffmax<widenx>"
   [(set (match_operand:<WIDE> 0 "register_operand" "=&r")
         (unspec:<WIDE> [(match_operand:S128F 1 "register_operand" "r")
                         (match_operand:S128F 2 "register_operand" "r")
                         (match_operand:<WIDE> 3 "register_operand" "0")
                         (match_operand 4 "" "")] UNSPEC_FFMAX))]
-  "HAVE_LVX_FMA_<HWIDE>_<CHUNK>_<CHUNK>"
+  "<MODE>mode == V4SFmode"
   "#"
   "reload_completed"
   [(set (subreg:<HWIDE> (match_dup 0) 0)
@@ -2862,7 +2863,7 @@
                        (match_operand:S128F 2 "register_operand" "r")
                        (match_operand:S128F 3 "register_operand" "0")
                        (match_operand 4 "" "")] UNSPEC_FFMS))]
-  "LVX_2 && (HAVE_LVX_FMS_<MODE>_<MODE>_<MODE>)"
+  "LVX_2"
   "ffms<suffix>%4 %0 = %1, %2"
   [(set (attr "type")
      (if_then_else (match_operand 1 "float16_inner_mode") (const_string "fmadds") (const_string "fmaddd")))
@@ -2910,7 +2911,7 @@
                        (match_operand:S256F 2 "register_operand" "")
                        (match_operand:S256F 3 "register_operand" "")
                        (match_operand 4 "" "")] UNSPEC_FFMS))]
-  "HAVE_LVX_FMS_<HALF>_<HALF>_<HALF> && reload_completed"
+  "reload_completed"
   [(set (subreg:<HALF> (match_dup 0) 0)
         (unspec:<HALF> [(subreg:<HALF> (match_dup 1) 0)
                         (subreg:<HALF> (match_dup 2) 0)
@@ -3009,13 +3010,14 @@
 ;; FFMSX*
 
 
+;; Only the wdq form exists: ffmshwq, the hwo half, left the ISA.
 (define_insn_and_split "lvx_ffmsx<widenx>"
   [(set (match_operand:<WIDE> 0 "register_operand" "=&r")
         (unspec:<WIDE> [(match_operand:S128F 1 "register_operand" "r")
                         (match_operand:S128F 2 "register_operand" "r")
                         (match_operand:<WIDE> 3 "register_operand" "0")
                         (match_operand 4 "" "")] UNSPEC_FFMSX))]
-  "HAVE_LVX_FMS_<HWIDE>_<CHUNK>_<CHUNK>"
+  "<MODE>mode == V4SFmode"
   "#"
   "reload_completed"
   [(set (subreg:<HWIDE> (match_dup 0) 0)

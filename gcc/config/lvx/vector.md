@@ -4813,7 +4813,7 @@
         (fma:S256F (match_operand:S256F 1 "register_operand" "")
                    (match_operand:S256F 2 "register_operand" "")
                    (match_operand:S256F 3 "register_operand" "")))]
-  "LVX_2 && (HAVE_LVX_FMA_<HALF>_<HALF>_<HALF> && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:<HALF> (match_dup 0) 0)
         (fma:<HALF> (subreg:<HALF> (match_dup 1) 0)
                     (subreg:<HALF> (match_dup 2) 0)
@@ -4841,7 +4841,7 @@
         (fma:S256F (neg:S256F (match_operand:S256F 1 "register_operand" ""))
                    (match_operand:S256F 2 "register_operand" "")
                    (match_operand:S256F 3 "register_operand" "")))]
-  "LVX_2 && (HAVE_LVX_FMS_<HALF>_<HALF>_<HALF> && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:<HALF> (match_dup 0) 0)
         (fma:<HALF> (neg:<HALF> (subreg:<HALF> (match_dup 1) 0))
                     (subreg:<HALF> (match_dup 2) 0)
@@ -5434,7 +5434,7 @@
         (fma:V4DF (match_operand:V4DF 1 "register_operand" "")
                   (match_operand:V4DF 2 "register_operand" "")
                   (match_operand:V4DF 3 "register_operand" "")))]
-  "LVX_2 && (HAVE_LVX_FMA_V2DF_V2DF_V2DF && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:V2DF (match_dup 0) 0)
         (fma:V2DF (subreg:V2DF (match_dup 1) 0)
                   (subreg:V2DF (match_dup 2) 0)
@@ -5462,7 +5462,7 @@
         (fma:V4DF (neg:V4DF (match_operand:V4DF 1 "register_operand" ""))
                   (match_operand:V4DF 2 "register_operand" "")
                   (match_operand:V4DF 3 "register_operand" "")))]
-  "LVX_2 && (HAVE_LVX_FMS_V2DF_V2DF_V2DF && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:V2DF (match_dup 0) 0)
         (fma:V2DF (neg:V2DF (subreg:V2DF (match_dup 1) 0))
                   (subreg:V2DF (match_dup 2) 0)
