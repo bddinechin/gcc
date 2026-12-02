@@ -195,61 +195,10 @@ enum lvx_arch_type
 #define HAVE_LVX_FMS_V8HF_V8HF_V8HF (1) // ffmsho
 
 
-#define HAVE_LVX_IOR_DI (1)
-#define HAVE_LVX_IOR_SI (1)
-#define HAVE_LVX_IOR_V16HI (1)
-#define HAVE_LVX_IOR_V16QI (1)
-#define HAVE_LVX_IOR_V2DI (1)
-#define HAVE_LVX_IOR_V2SI (1)
-#define HAVE_LVX_IOR_V32QI (1)
-#define HAVE_LVX_IOR_V4DI (1)
-#define HAVE_LVX_IOR_V4HI (1)
-#define HAVE_LVX_IOR_V4SI (1)
-#define HAVE_LVX_IOR_V8HI (1)
-#define HAVE_LVX_IOR_V8QI (1)
-#define HAVE_LVX_IOR_V8SI (1)
 #define HAVE_LVX_IORN_DI (1)
 #define HAVE_LVX_IORN_SI (1)
 
-#define HAVE_LVX_LSHIFTRT_DI (1)
-#define HAVE_LVX_LSHIFTRT_V2SI (1)
-#define HAVE_LVX_LSHIFTRT_V4HI (1)
-#define HAVE_LVX_LSHIFTRT_V8QI (1)
-#define HAVE_LVX_LSHIFTRT_V2DI (1)
-#define HAVE_LVX_LSHIFTRT_V4SI (1)
-#define HAVE_LVX_LSHIFTRT_V8HI (1)
-#define HAVE_LVX_LSHIFTRT_V16QI (1)
-#define HAVE_LVX_LSHIFTRT_V4DI (1)
-#define HAVE_LVX_LSHIFTRT_V8SI (1)
-#define HAVE_LVX_LSHIFTRT_V16HI (1)
-#define HAVE_LVX_LSHIFTRT_V32QI (1)
-
 #define HAVE_LVX_MA_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmma222w -- removed from the ISA
-
-#define HAVE_LVX_UMIN_V8QI (1)
-#define HAVE_LVX_UMIN_V16QI (1)
-#define HAVE_LVX_UMIN_V32QI (1)
-#define HAVE_LVX_UMIN_V4HI (0)
-#define HAVE_LVX_UMIN_SI (0)
-#define HAVE_LVX_UMIN_V2SI (0)
-#define HAVE_LVX_UMIN_DI (0)
-
-#define HAVE_LVX_UMAX_V8QI (1)
-#define HAVE_LVX_UMAX_V16QI (1)
-#define HAVE_LVX_UMAX_V32QI (1)
-#define HAVE_LVX_UMAX_V4HI (0)
-#define HAVE_LVX_UMAX_SI (0)
-#define HAVE_LVX_UMAX_V2SI (0)
-#define HAVE_LVX_UMAX_DI (0)
-
-#define HAVE_LVX_MINUS_V16QI (1)
-#define HAVE_LVX_MINUS_V2DF (1) // fsbfdp
-#define HAVE_LVX_MINUS_V2SF (1)
-#define HAVE_LVX_MINUS_V32QI (1)
-#define HAVE_LVX_MINUS_V4HI (1)
-#define HAVE_LVX_MINUS_V4SF (1) // fsbfwq
-#define HAVE_LVX_MINUS_V8HF (1) // fsbfho
-#define HAVE_LVX_MINUS_V8QI (1)
 
 #define HAVE_LVX_MOD_V16QI (1)
 #define HAVE_LVX_MOD_V32QI (1)
@@ -278,31 +227,6 @@ enum lvx_arch_type
 #define HAVE_LVX_MULT_V4SF_V4HF_V4HF (0)
 #define HAVE_LVX_MULT_V8HF (1) // fmulho
 #define HAVE_LVX_MULT_V8QI (1)
-
-#define HAVE_LVX_SBMMT8_DI (1)
-#define HAVE_LVX_SBMMT8_DF (1)
-#define HAVE_LVX_SBMMT8_V8QI (1)
-#define HAVE_LVX_SBMMT8_V4HI (1)
-#define HAVE_LVX_SBMMT8_V4HF (1)
-#define HAVE_LVX_SBMMT8_V2SI (1)
-#define HAVE_LVX_SBMMT8_V2SF (1)
-#define HAVE_LVX_SBMMT8_V1DI (1)
-#define HAVE_LVX_SBMMT8_V2DI (1)
-#define HAVE_LVX_SBMMT8_TI (1)
-#define HAVE_LVX_SBMMT8_V16QI (1)
-#define HAVE_LVX_SBMMT8_V8HI (1)
-#define HAVE_LVX_SBMMT8_V8HF (1)
-#define HAVE_LVX_SBMMT8_V4SI (1)
-#define HAVE_LVX_SBMMT8_V4SF (1)
-#define HAVE_LVX_SBMMT8_V2DF (1)
-#define HAVE_LVX_SBMMT8_V4DF (1)
-#define HAVE_LVX_SBMMT8_V8SI (1)
-#define HAVE_LVX_SBMMT8_V8SF (1)
-#define HAVE_LVX_SBMMT8_V16HF (1)
-#define HAVE_LVX_SBMMT8_V16HI (1)
-#define HAVE_LVX_SBMMT8_V32QI (1)
-#define HAVE_LVX_SBMMT8_OI (1)
-#define HAVE_LVX_SBMMT8_V4DI (1)
 
 #define HAVE_LVX_SMAX_V16QI (1)
 #define HAVE_LVX_SMAX_V32QI (1)
