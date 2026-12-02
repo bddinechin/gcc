@@ -1446,7 +1446,7 @@
   [(set (match_operand:V8HI 0 "register_operand" "=r")
         (unspec:V8HI [(match_operand:V8HI 1 "register_operand" "r")
                       (match_operand:V8HI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "LVX_2 && (HAVE_LVX_STSU_V4HI)"
+  "LVX_2"
   "stsuho %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")
@@ -1457,7 +1457,7 @@
   [(set (match_operand:V16HI 0 "register_operand" "=r")
         (unspec:V16HI [(match_operand:V16HI 1 "register_operand" "r")
                        (match_operand:V16HI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "LVX_2 && (HAVE_LVX_STSU_V4HI)"
+  "LVX_2"
   {
     return "stsuho %L0 = %L1, %L2\n\tstsuho %M0 = %M1, %M2";
   }
@@ -1470,9 +1470,9 @@
   [(set (match_operand:V32HI 0 "register_operand" "=r")
         (unspec:V32HI [(match_operand:V32HI 1 "register_operand" "r")
                        (match_operand:V32HI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "LVX_2 && (HAVE_LVX_STSU_V4HI)"
+  "LVX_2"
   "#"
-  "HAVE_LVX_STSU_V4HI && reload_completed"
+  "reload_completed"
   [(set (subreg:V16HI (match_dup 0) 0)
         (unspec:V16HI [(subreg:V16HI (match_dup 1) 0)
                        (subreg:V16HI (match_dup 2) 0)] UNSPEC_STSU))
@@ -1488,7 +1488,7 @@
   [(set (match_operand:V4SI 0 "register_operand" "=r")
         (unspec:V4SI [(match_operand:V4SI 1 "register_operand" "r")
                       (match_operand:V4SI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "LVX_2 && (HAVE_LVX_STSU_V2SI)"
+  "LVX_2"
   "stsuwq %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")
@@ -1499,7 +1499,7 @@
   [(set (match_operand:V8SI 0 "register_operand" "=r")
         (unspec:V8SI [(match_operand:V8SI 1 "register_operand" "r")
                       (match_operand:V8SI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "LVX_2 && (HAVE_LVX_STSU_V2SI)"
+  "LVX_2"
   {
     return "stsuwq %L0 = %L1, %L2\n\tstsuwq %M0 = %M1, %M2";
   }
@@ -1512,9 +1512,9 @@
   [(set (match_operand:V16SI 0 "register_operand" "=r")
         (unspec:V16SI [(match_operand:V16SI 1 "register_operand" "r")
                        (match_operand:V16SI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "LVX_2 && (HAVE_LVX_STSU_V2SI)"
+  "LVX_2"
   "#"
-  "HAVE_LVX_STSU_V2SI && reload_completed"
+  "reload_completed"
   [(set (subreg:V8SI (match_dup 0) 0)
         (unspec:V8SI [(subreg:V8SI (match_dup 1) 0)
                       (subreg:V8SI (match_dup 2) 0)] UNSPEC_STSU))
@@ -1530,7 +1530,7 @@
   [(set (match_operand:DI 0 "register_operand" "=r")
         (unspec:DI [(match_operand:DI 1 "register_operand" "r")
                     (match_operand:DI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "HAVE_LVX_STSU_DI"
+  ""
   "stsud %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "tiny")
@@ -1541,7 +1541,7 @@
   [(set (match_operand:V2DI 0 "register_operand" "=r")
         (unspec:V2DI [(match_operand:V2DI 1 "register_operand" "r")
                       (match_operand:V2DI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "LVX_2 && (HAVE_LVX_STSU_V2DI)"
+  "LVX_2"
   "stsudp %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")
@@ -1549,14 +1549,16 @@
 )
 
 ;; The aggregate forms split down to the V2DI element operation, so they cannot
-;; be available when that one is not: without the HAVE_LVX_STSU_V2DI test the
-;; expand succeeds, lvx_stsudq_1 splits, and the V2DI unspec it produces matches
-;; nothing -- "unrecognizable insn" rather than "not supported on this target".
+;; be available when that one is not: without the LVX_2 test the expand
+;; succeeds on lvx-1, lvx_stsudq_1 splits, and the V2DI unspec it produces
+;; matches nothing -- "unrecognizable insn" rather than "not supported on this
+;; target".  STSUDQ has no native 256-bit form, so lvx_stsudq_1 is always the
+;; split into two stsudp after reload.
 (define_expand "lvx_stsudq"
   [(set (match_operand:V4DI 0 "register_operand" "")
         (unspec:V4DI [(match_operand:V4DI 1 "register_operand" "")
                       (match_operand:V4DI 2 "register_operand" "")] UNSPEC_STSU))]
-  "LVX_2 && HAVE_LVX_STSU_V2DI"
+  "LVX_2"
   ""
 )
 
@@ -1564,9 +1566,9 @@
   [(set (match_operand:V4DI 0 "register_operand" "=r")
         (unspec:V4DI [(match_operand:V4DI 1 "register_operand" "r")
                       (match_operand:V4DI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "!HAVE_LVX_STSU_V4DI && HAVE_LVX_STSU_V2DI"
+  ""
   "#"
-  "!HAVE_LVX_STSU_V4DI && HAVE_LVX_STSU_V2DI && reload_completed"
+  "reload_completed"
   [(set (subreg:V2DI (match_dup 0) 0)
         (unspec:V2DI [(subreg:V2DI (match_dup 1) 0)
                       (subreg:V2DI (match_dup 2) 0)] UNSPEC_STSU))
@@ -1583,7 +1585,7 @@
   [(set (match_operand:V8DI 0 "register_operand" "=r")
         (unspec:V8DI [(match_operand:V8DI 1 "register_operand" "r")
                       (match_operand:V8DI 2 "register_operand" "r")] UNSPEC_STSU))]
-  "LVX_2 && HAVE_LVX_STSU_V2DI"
+  "LVX_2"
   "#"
   ""
   [(set (subreg:V4DI (match_dup 0) 0)

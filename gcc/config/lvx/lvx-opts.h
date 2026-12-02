@@ -226,22 +226,6 @@ enum lvx_arch_type
 
 #define HAVE_LVX_MA_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmma222w -- removed from the ISA
 
-#define HAVE_LVX_MIN_V8QI (1)
-#define HAVE_LVX_MIN_V16QI (1)
-#define HAVE_LVX_MIN_V32QI (1)
-#define HAVE_LVX_MIN_V4HI (1)
-#define HAVE_LVX_MIN_SI (1)
-#define HAVE_LVX_MIN_V2SI (1)
-#define HAVE_LVX_MIN_DI (1)
-#define HAVE_LVX_MIN_HF (1)
-#define HAVE_LVX_MIN_V4HF (1)
-#define HAVE_LVX_MIN_V8HF (1)
-#define HAVE_LVX_MIN_SF (1)
-#define HAVE_LVX_MIN_V2SF (1)
-#define HAVE_LVX_MIN_V4SF (1)
-#define HAVE_LVX_MIN_DF (1)
-#define HAVE_LVX_MIN_V2DF (1)
-
 #define HAVE_LVX_UMIN_V8QI (1)
 #define HAVE_LVX_UMIN_V16QI (1)
 #define HAVE_LVX_UMIN_V32QI (1)
@@ -249,22 +233,6 @@ enum lvx_arch_type
 #define HAVE_LVX_UMIN_SI (0)
 #define HAVE_LVX_UMIN_V2SI (0)
 #define HAVE_LVX_UMIN_DI (0)
-
-#define HAVE_LVX_MAX_V8QI (1)
-#define HAVE_LVX_MAX_V16QI (1)
-#define HAVE_LVX_MAX_V32QI (1)
-#define HAVE_LVX_MAX_V4HI (1)
-#define HAVE_LVX_MAX_SI (1)
-#define HAVE_LVX_MAX_V2SI (1)
-#define HAVE_LVX_MAX_DI (1)
-#define HAVE_LVX_MAX_HF (1)
-#define HAVE_LVX_MAX_V4HF (1)
-#define HAVE_LVX_MAX_V8HF (1)
-#define HAVE_LVX_MAX_SF (1)
-#define HAVE_LVX_MAX_V2SF (1)
-#define HAVE_LVX_MAX_V4SF (1)
-#define HAVE_LVX_MAX_DF (1)
-#define HAVE_LVX_MAX_V2DF (1)
 
 #define HAVE_LVX_UMAX_V8QI (1)
 #define HAVE_LVX_UMAX_V16QI (1)
@@ -347,20 +315,6 @@ enum lvx_arch_type
 #define HAVE_LVX_SSHR_V16QI (1)
 #define HAVE_LVX_SSHR_V32QI (1)
 #define HAVE_LVX_SSHR_V8QI (1)
-
-/* STSUD and STSUDP came back to the ISA on 2026-10-09, after a week out.  The
-   mode in these names is the *element group*, not the builtin's: _V2SI gates
-   the V4SI stsuwq and _V4HI the V8HI stsuho, a leftover of the retired 64-bit
-   SIMD family.  _DI and _V2DI are the two restored instructions themselves,
-   scalar stsud (ALU_DWRRS, ALU_TINY) and packed stsudp (ALU_DPWRRS, ALU_LITE);
-   _V4DI stays at 0 because there is no native 256-bit form -- Builtin.yml
-   ascribes stsudq to STSUDP with `split:', so the quad goes through
-   lvx_stsudq_1 and splits into two stsudp after reload.  */
-#define HAVE_LVX_STSU_DI (1)
-#define HAVE_LVX_STSU_V2DI (1)
-#define HAVE_LVX_STSU_V2SI (1)
-#define HAVE_LVX_STSU_V4HI (1)
-#define HAVE_LVX_STSU_V4DI (0) // no native 256-bit stsu: two stsudp
 
 #define HAVE_LVX_EXT_ANDN_V1OI (0) // xandno -- removed from the ISA
 #define HAVE_LVX_EXT_AND_V1OI (0) // xando -- removed from the ISA
