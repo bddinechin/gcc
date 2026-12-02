@@ -212,7 +212,7 @@
         (minus:SIDI (umax:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>"))
                     (umin:SIDI (match_dup 1) (match_dup 2))))]
-  "HAVE_LVX_UABD_<MODE>"
+  ""
   "abdu<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
