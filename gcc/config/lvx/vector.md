@@ -5072,7 +5072,7 @@
   [(set (match_operand:V16HF 0 "register_operand" "")
         (plus:V16HF (match_operand:V16HF 1 "register_operand" "")
                     (match_operand:V16HF 2 "reg_or_lane_imm_operand" "")))]
-  "LVX_2 && (HAVE_LVX_PLUS_V8HF && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:V8HF (match_dup 0) 0)
         (plus:V8HF (match_dup 3) (match_dup 5)))
    (set (subreg:V8HF (match_dup 0) 16)
@@ -5176,7 +5176,7 @@
   [(set (match_operand:V8SF 0 "register_operand" "")
         (plus:V8SF (match_operand:V8SF 1 "register_operand" "")
                     (match_operand:V8SF 2 "reg_or_lane_imm_operand" "")))]
-  "LVX_2 && (HAVE_LVX_PLUS_V4SF && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:V4SF (match_dup 0) 0)
         (plus:V4SF (match_dup 3) (match_dup 5)))
    (set (subreg:V4SF (match_dup 0) 16)
@@ -5336,7 +5336,7 @@
   [(set (match_operand:V4DF 0 "register_operand" "")
         (plus:V4DF (match_operand:V4DF 1 "register_operand" "")
                    (match_operand:V4DF 2 "reg_or_const_zero_operand" "")))]
-  "LVX_2 && (HAVE_LVX_PLUS_V2DF && reload_completed)"
+  "LVX_2 && reload_completed"
   [(set (subreg:V2DF (match_dup 0) 0)
         (plus:V2DF (match_dup 3) (match_dup 5)))
    (set (subreg:V2DF (match_dup 0) 16)

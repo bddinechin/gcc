@@ -477,9 +477,9 @@
         (match_operator:V2DI 1 "comparison_operator"
          [(match_operand:V2DI 2 "register_operand" "r")
           (match_operand:V2DI 3 "reg_zero_mone_operand" "rS01")]))]
-  "!HAVE_LVX_NEG_CMP_V2DI"
+  "!LVX_2"
   "#"
-  "!HAVE_LVX_NEG_CMP_V2DI && reload_completed"
+  "&& reload_completed"
   [(set (match_dup 0)
         (neg:V2DI (match_op_dup 1 [(match_dup 2) (match_dup 3)])))
    (set (match_dup 0)
@@ -494,9 +494,9 @@
         (match_operator:V2DI 1 "comparison_operator"
          [(vec_duplicate:V2DI (match_operand:DI 2 "nonmemory_operand" "r"))
           (match_operand:V2DI 3 "reg_zero_mone_operand" "rS01")]))]
-  "!HAVE_LVX_NEG_CMP_V2DI"
+  "!LVX_2"
   "#"
-  "!HAVE_LVX_NEG_CMP_V2DI"
+  "&& 1"
   [(set (match_dup 0)
         (neg:V2DI (match_op_dup 1 [(vec_duplicate:V2DI (match_dup 2)) (match_dup 3)])))
    (set (match_dup 0)
@@ -506,22 +506,6 @@
    (set_attr "issue" "tiny2")]
 )
 
-;; not selectionable
-;; (define_insn_and_split "*compndp_s3"
-;;   [(set (match_operand:V2DI 0 "register_operand" "=r")
-;;         (match_operator:V2DI 1 "comparison_operator"
-;;          [(match_operand:V2DI 2 "register_operand" "r")
-;;           (vec_duplicate:V2DI (match_operand:DI 3 "nonmemory_operand" "r"))]))]
-;;   "!HAVE_LVX_NEG_CMP_DI"
-;;   "#"
-;;   "!HAVE_LVX_NEG_CMP_DI && reload_completed"
-;;   [(set (match_dup 0)
-;;         (neg:V2DI (match_op_dup 1 [(match_dup 2) (vec_duplicate:V2DI (match_dup 3))])))
-;;    (set (match_dup 0)
-;;         (neg:V2DI (match_dup 0)))]
-;;   ""
-;;   [(set_attr "type" "alu")]
-;; )
 
 ;; not selectionable
 ;; (define_insn "*compndp_s3"
@@ -529,7 +513,7 @@
 ;;         (match_operator:V2DI 1 "comparison_operator"
 ;;          [(match_operand:V2DI 2 "register_operand" "r")
 ;;           (vec_duplicate:V2DI (match_operand:DI 3 "nonmemory_operand" "r"))]))]
-;;   "HAVE_LVX_NEG_CMP_DI"
+;;   ""
 ;;   "compnd.%1 %x0 = %x2, %3\n\tcompnd.%1 %y0 = %y2, %3"
 ;;   [(set_attr "type" "alu")
 ;;    (set_attr "length"         "8")]
@@ -582,22 +566,6 @@
 
 
 
-;; not selectionable
-;; (define_insn_and_split "*compndq_s3"
-;;   [(set (match_operand:V4DI 0 "register_operand" "=r")
-;;         (match_operator:V4DI 1 "comparison_operator"
-;;          [(match_operand:V4DI 2 "register_operand" "r")
-;;           (vec_duplicate:V4DI (match_operand:DI 3 "nonmemory_operand" "r"))]))]
-;;   "!HAVE_LVX_NEG_CMP_DI"
-;;   "#"
-;;   "!HAVE_LVX_NEG_CMP_DI && reload_completed"
-;;   [(set (match_dup 0)
-;;         (neg:V4DI (match_op_dup 1 [(match_dup 2) (vec_duplicate:V4DI (match_dup 3))])))
-;;    (set (match_dup 0)
-;;         (neg:V4DI (match_dup 0)))]
-;;   ""
-;;   [(set_attr "type" "alu")]
-;; )
 
 ;; not selectionable
 ;; (define_insn "*compndq_s3"
@@ -605,7 +573,7 @@
 ;;         (match_operator:V4DI 1 "comparison_operator"
 ;;          [(match_operand:V4DI 2 "register_operand" "r")
 ;;           (vec_duplicate:V4DI (match_operand:DI 3 "nonmemory_operand" "r"))]))]
-;;   "HAVE_LVX_NEG_CMP_DI"
+;;   ""
 ;;   {
 ;;     return "compnd.%1 %x0 = %x2, %3\n\tcompnd.%1 %y0 = %y2, %3\n\t"
 ;;            "compnd.%1 %z0 = %z2, %3\n\tcompnd.%1 %t0 = %t2, %3";
@@ -831,9 +799,9 @@
         (match_operator:V2DI 1 "float_comparison_operator"
          [(match_operand:V2DF 2 "register_operand" "r")
           (match_operand:V2DF 3 "register_operand" "r")]))]
-  "!HAVE_LVX_NEG_CMP_V2DF"
+  "!LVX_2"
   "#"
-  "!HAVE_LVX_NEG_CMP_V2DF && reload_completed"
+  "&& reload_completed"
   [(set (match_dup 0)
         (neg:V2DI (match_op_dup 1 [(match_dup 2) (match_dup 3)])))
    (set (match_dup 0)
@@ -848,9 +816,9 @@
         (match_operator:V2DI 1 "float_comparison_operator"
          [(vec_duplicate:V2DF (match_operand:DF 2 "nonmemory_operand" "r"))
           (match_operand:V2DF 3 "register_operand" "r")]))]
-  "!HAVE_LVX_NEG_CMP_V2DF"
+  "!LVX_2"
   "#"
-  "!HAVE_LVX_NEG_CMP_V2DF && reload_completed"
+  "&& reload_completed"
   [(set (match_dup 0)
         (neg:V2DI (match_op_dup 1 [(vec_duplicate:V2DF (match_dup 2)) (match_dup 3)])))
    (set (match_dup 0)
@@ -860,22 +828,6 @@
    (set_attr "issue" "lite2")]
 )
 
-;; fixme: not selectionable
-;; (define_insn_and_split "*fcompndp_s3"
-;;   [(set (match_operand:V2DI 0 "register_operand" "=r")
-;;         (match_operator:V2DI 1 "float_comparison_operator"
-;;          [(match_operand:V2DF 2 "register_operand" "r")
-;;           (vec_duplicate:V2DF (match_operand:DF 3 "nonmemory_operand" "r"))]))]
-;;   "!HAVE_LVX_NEG_CMP_DF"
-;;   "#"
-;;   "!HAVE_LVX_NEG_CMP_DF && reload_completed"
-;;   [(set (match_dup 0)
-;;         (neg:V2DI (match_op_dup 1 [(match_dup 2) (vec_duplicate:V2DF (match_dup 3))])))
-;;    (set (match_dup 0)
-;;         (neg:V2DI (match_dup 0)))]
-;;   ""
-;;   [(set_attr "type" "alu")]
-;; )
 
 ;; fixme: not selectionable
 ;; (define_insn "*fcompndp_s3"
@@ -883,7 +835,7 @@
 ;;         (match_operator:V2DI 1 "float_comparison_operator"
 ;;          [(match_operand:V2DF 2 "register_operand" "r")
 ;;           (vec_duplicate:V2DF (match_operand:DF 3 "nonmemory_operand" "r"))]))]
-;;   "HAVE_LVX_NEG_CMP_DF"
+;;   ""
 ;;   "fcompnd.%F1 %x0 = %x2, %3\n\tfcompnd.%F1 %y0 = %y2, %3"
 ;;   [(set_attr "type" "alu")
 ;;    (set_attr "length"         "8")]
@@ -894,9 +846,9 @@
         (match_operator:<MASK> 1 "float_comparison_operator"
          [(match_operand:S256F 2 "register_operand" "r")
           (match_operand:S256F 3 "register_operand" "r")]))]
-  "!HAVE_LVX_NEG_CMP_<S256F:MODE>"
+  ""
   "#"
-  "!HAVE_LVX_NEG_CMP_<S256F:MODE> && reload_completed"
+  "reload_completed"
   [(set (subreg:<HMASK> (match_dup 0) 0)
         (match_op_dup:<HMASK> 1
          [(subreg:<HALF> (match_dup 2) 0)
@@ -915,9 +867,9 @@
         (match_operator:<MASK> 1 "float_comparison_operator"
          [(vec_duplicate:S256F (match_operand:<CHUNK> 2 "nonmemory_operand" "r"))
           (match_operand:S256F 3 "register_operand" "r")]))]
-  "!HAVE_LVX_NEG_CMP_<S256F:MODE>"
+  ""
   "#"
-  "!HAVE_LVX_NEG_CMP_<S256F:MODE> && reload_completed"
+  "reload_completed"
   [(set (subreg:<HMASK> (match_dup 0) 0)
         (match_op_dup:<HMASK> 1
          [(vec_duplicate:<HALF> (match_dup 2))
@@ -931,26 +883,6 @@
    (set_attr "issue" "lite2")]
 )
 
-;; not selectionable
-;; (define_insn_and_split "*fcompn<suffix>_s3"
-;;   [(set (match_operand:<MASK> 0 "register_operand" "=&r")
-;;         (match_operator:<MASK> 1 "float_comparison_operator"
-;;          [(match_operand:S256F 2 "register_operand" "r")
-;;           (vec_duplicate:S256F (match_operand:<CHUNK> 3 "register_operand" "r"))]))]
-;;   "!HAVE_LVX_NEG_CMP_DF"
-;;   "#"
-;;   "!HAVE_LVX_NEG_CMP_DF && reload_completed"
-;;   [(set (subreg:<HMASK> (match_dup 0) 0)
-;;         (match_op_dup:<HMASK> 1
-;;          [(subreg:<HALF> (match_dup 2) 0)
-;;           (vec_duplicate:<HALF> (match_dup 3))]))
-;;    (set (subreg:<HMASK> (match_dup 0) 16)
-;;         (match_op_dup:<HMASK> 1
-;;          [(subreg:<HALF> (match_dup 2) 16)
-;;           (vec_duplicate:<HALF> (match_dup 3))]))]
-;;   ""
-;;   [(set_attr "type" "alu")]
-;; )
 
 ;; not selectable
 ;; (define_insn "*fcompn<suffix>_s3"
@@ -958,7 +890,7 @@
 ;;         (match_operator:<MASK> 1 "float_comparison_operator"
 ;;          [(match_operand:S256F 2 "register_operand" "r")
 ;;           (vec_duplicate:S256F (match_operand:<CHUNK> 3 "register_operand" "r"))]))]
-;;   "HAVE_LVX_NEG_CMP_DF"
+;;   ""
 ;;   {
 ;;     return "fcompn<chunkx>.%F1 %x0 = %x2, %3\n\tfcompn<chunkx>.%F1 %y0 = %y2, %3\n\t"
 ;;            "fcompn<chunkx>.%F1 %z0 = %z2, %3\n\tfcompn<chunkx>.%F1 %t0 = %t2, %3";
@@ -972,9 +904,9 @@
         (match_operator:V4DI 1 "float_comparison_operator"
          [(match_operand:V4DF 2 "register_operand" "r")
           (match_operand:V4DF 3 "register_operand" "r")]))]
-  "!HAVE_LVX_NEG_CMP_V4DF"
+  ""
   "#"
-  "!HAVE_LVX_NEG_CMP_V4DF && reload_completed"
+  "reload_completed"
   [(set (subreg:V2DI (match_dup 0) 0)
         (match_op_dup:V2DI 1
          [(subreg:V2DF (match_dup 2) 0)
@@ -993,9 +925,9 @@
         (match_operator:V4DI 1 "float_comparison_operator"
          [(vec_duplicate:V4DF (match_operand:DF 2 "nonmemory_operand" "r"))
           (match_operand:V4DF 3 "register_operand" "r")]))]
-  "!HAVE_LVX_NEG_CMP_V4DF"
+  ""
   "#"
-  "!HAVE_LVX_NEG_CMP_V4DF && reload_completed"
+  "reload_completed"
   [(set (subreg:V2DI (match_dup 0) 0)
         (match_op_dup:V2DI 1
          [(vec_duplicate:V2DF (match_dup 2))
@@ -1009,26 +941,6 @@
    (set_attr "issue" "lite2")]
 )
 
-;; not selectionable
-;; (define_insn_and_split "*fcompndq_s3"
-;;   [(set (match_operand:V4DI 0 "register_operand" "=&r")
-;;         (match_operator:V4DI 1 "float_comparison_operator"
-;;          [(match_operand:V4DF 2 "register_operand" "r")
-;;           (vec_duplicate:V4DF (match_operand:DF 3 "nonmemory_operand" "r"))]))]
-;;   "!HAVE_LVX_NEG_CMP_DF"
-;;   "#"
-;;   "!HAVE_LVX_NEG_CMP_DF && reload_completed"
-;;   [(set (subreg:V2DI (match_dup 0) 0)
-;;         (match_op_dup:V2DI 1
-;;          [(subreg:V2DF (match_dup 2) 0)
-;;           (vec_duplicate:V2DF (match_dup 3))]))
-;;    (set (subreg:V2DI (match_dup 0) 16)
-;;         (match_op_dup:V2DI 1
-;;          [(subreg:V2DF (match_dup 2) 16)
-;;           (vec_duplicate:V2DF (match_dup 3))]))]
-;;   ""
-;;   [(set_attr "type" "alu")]
-;; )
 
 ;; not selectionable
 ;; (define_insn "*fcompndq_s3"
@@ -1036,7 +948,7 @@
 ;;         (match_operator:V4DI 1 "float_comparison_operator"
 ;;          [(match_operand:V4DF 2 "register_operand" "r")
 ;;           (vec_duplicate:V4DF (match_operand:DF 3 "nonmemory_operand" "r"))]))]
-;;   "HAVE_LVX_NEG_CMP_DF"
+;;   ""
 ;;   {
 ;;     return "fcompnd.%F1 %x0 = %x2, %3\n\tfcompnd.%F1 %y0 = %y2, %3\n\t"
 ;;            "fcompnd.%F1 %z0 = %z2, %3\n\tfcompnd.%F1 %t0 = %t2, %3";
