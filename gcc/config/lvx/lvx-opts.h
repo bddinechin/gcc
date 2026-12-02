@@ -62,56 +62,32 @@ enum lvx_arch_type
 #define HAVE_LVX_COMPD_MAX_IMMEDIATE_I32 (1)
 #define HAVE_LVX_CMOVED_MAX_IMMEDIATE_I32 (1)
 
-/* The eight CPLX macros a pattern still names.  The other 26 of the 34 that
-   were here went with the 64-bit SIMD family and its v2sf/v4hi/v8qi complex
-   forms: nothing referenced them in the machine description, in lvx.cc or in
-   the expanded dump.  What survives is the v2sf complex surface, which is
-   scalar and real (fmulwc, fconjwc), plus the v4sf/v2df forms whose (0) is
-   what tells a pattern the ISA no longer has them.  */
-#define HAVE_LVX_CPLX_FMA_V4SF_V4SF_V4SF (0) // ffmawcp -- removed from the ISA
-#define HAVE_LVX_CPLX_FMS_V4SF_V4SF_V4SF (0)
-#define HAVE_LVX_CPLX_MINUS_V2DF (0) // fsbfdc -- removed from the ISA
-#define HAVE_LVX_CPLX_MINUS_V4SF (0) // fsbfwcp -- removed from the ISA
+/* The two CPLX macros a pattern still names: the v2sf complex multiply,
+   which is scalar and real (fmulwc), and the v4sf one whose (0) tells its
+   pattern the ISA no longer has it.  The other CPLX macros went with the
+   64-bit SIMD family or were never read.  */
 #define HAVE_LVX_CPLX_MULT_V2SF (1)
 #define HAVE_LVX_CPLX_MULT_V4SF (0)
-#define HAVE_LVX_CPLX_PLUS_V4SF (0)
-
 
 #define HAVE_LVX_FDMAS_SF_V2SF_V2SF (1)
 #define HAVE_LVX_FDMAS_V2SF_V4SF_V4SF (1)
-#define HAVE_LVX_FDMAS_V4SF_V8SF_V8SF (0) // ffdmaswq -- removed from the ISA
 
 #define HAVE_LVX_FDMDA_SF_V2SF_V2SF (1)
 #define HAVE_LVX_FDMDA_V2SF_V4SF_V4SF (1)
-#define HAVE_LVX_FDMDA_V4SF_V8SF_V8SF (0) // ffdmdawq -- removed from the ISA
 
 #define HAVE_LVX_FDMDS_SF_V2SF_V2SF (1)
 #define HAVE_LVX_FDMDS_V2SF_V4SF_V4SF (1)
-#define HAVE_LVX_FDMDS_V4SF_V8SF_V8SF (0) // ffdmdswq -- removed from the ISA
 
 #define HAVE_LVX_FDMSA_SF_V2SF_V2SF (1)
 #define HAVE_LVX_FDMSA_V2SF_V4SF_V4SF (1)
-#define HAVE_LVX_FDMSA_V4SF_V8SF_V8SF (0) // ffdmsawq -- removed from the ISA
 
 #define HAVE_LVX_FDMS_SF_V2SF_V2SF (1)
 #define HAVE_LVX_FDMS_V2SF_V4SF_V4SF (1)
-#define HAVE_LVX_FDMS_V4SF_V8SF_V8SF (0) // ffdmswq -- removed from the ISA
-
-#define HAVE_LVX_FDOT_DF_V2SF_V2SF (0)
-#define HAVE_LVX_FDOT_SF_V2SF_V2SF (0)
-#define HAVE_LVX_FDOT_V2DF_V4SF_V4SF (0)
-#define HAVE_LVX_FDOT_V4SF_V4SF_V4SF (0)
 
 #define HAVE_LVX_FMA_DF_DF_DF (1) // ffmad
-#define HAVE_LVX_FMA_DF_SF_SF (0) // ffmawd
-#define HAVE_LVX_FMA_SF_HF_HF (0) // ffmahw
 #define HAVE_LVX_FMA_SF_SF_SF (1) // ffmaw
 #define HAVE_LVX_FMA_V2DF_V2DF_V2DF (1) // ffmadp
 #define HAVE_LVX_FMA_V2DF_V2SF_V2SF (1) // ffmawp
-/* maddwp/msbfwp are gone -- replaced by maddwq/msbfwq, so the V2SI form
-   exists on neither core.  The V4SI macro below stays 0 until the
-   description carries maddwq/msbfwq; it has neither today.  */
-#define HAVE_LVX_FMA_V2SI (0)
 #define HAVE_LVX_FMA_V4HF_V4HF_V4HF (1) // ffmahq
 #define HAVE_LVX_FMA_V4SF_V4HF_V4HF (0) // ffmahwq
 #define HAVE_LVX_FMA_V4SF_V4SF_V4SF (1) // ffmawq
@@ -119,104 +95,33 @@ enum lvx_arch_type
 #define HAVE_LVX_FMA_V8HF_V8HF_V8HF (1) // ffmaho
 
 #define HAVE_LVX_FMS_DF_DF_DF (1) // ffmsd
-#define HAVE_LVX_FMS_DF_SF_SF (0) // ffmswd
-#define HAVE_LVX_FMS_SF_HF_HF (0) // ffmshw
 #define HAVE_LVX_FMS_SF_SF_SF (1) // ffmsw
 #define HAVE_LVX_FMS_V2DF_V2DF_V2DF (1) // ffmsdp
 #define HAVE_LVX_FMS_V2DF_V2SF_V2SF (1) // ffmswp
-#define HAVE_LVX_FMS_V2SI (0)
 #define HAVE_LVX_FMS_V4HF_V4HF_V4HF (1) // ffmshq
 #define HAVE_LVX_FMS_V4SF_V4HF_V4HF (0) // ffmshwq
 #define HAVE_LVX_FMS_V4SF_V4SF_V4SF (1) // ffmswq
 #define HAVE_LVX_FMS_V4SI (1) // msbfwq; unreferenced, the V128M/V256M patterns are ungated
 #define HAVE_LVX_FMS_V8HF_V8HF_V8HF (1) // ffmsho
 
-
 #define HAVE_LVX_MA_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmma222w -- removed from the ISA
 
 #define HAVE_LVX_MS_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmms222w -- removed from the ISA
 
-#define HAVE_LVX_MULT_DF_SF_SF (0)
 #define HAVE_LVX_MULT_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmm222w -- removed from the ISA
-#define HAVE_LVX_MULT_SF_HF_HF (0)
 #define HAVE_LVX_MULT_V16QI (1)
 #define HAVE_LVX_MULT_V2DF (1) // fmuldp
-#define HAVE_LVX_MULT_V2DF_V2SF_V2SF (0)
 #define HAVE_LVX_MULT_V2SF (1)
 #define HAVE_LVX_MULT_V32QI (1)
 #define HAVE_LVX_MULT_V4SF (1) // fmulwq
-#define HAVE_LVX_MULT_V4SF_V4HF_V4HF (0)
 #define HAVE_LVX_MULT_V8HF (1) // fmulho
 #define HAVE_LVX_MULT_V8QI (1)
-
-#define HAVE_LVX_EXT_ANDN_V1OI (0) // xandno -- removed from the ISA
-#define HAVE_LVX_EXT_AND_V1OI (0) // xando -- removed from the ISA
 
 #define HAVE_LVX_EXT_CACHED_LOAD (1)
 
 #define HAVE_LVX_EXT_COPY_V1OI (1)
 #define HAVE_LVX_EXT_COPY_V2OI (0) // xcopyx -- removed from the ISA
 #define HAVE_LVX_EXT_COPY_V4OI (0) // xcopyv -- removed from the ISA
-#define HAVE_LVX_EXT_EOR_V1OI (0) // xeoro -- removed from the ISA
-#define HAVE_LVX_EXT_IORN_V1OI (0) // xiorno -- removed from the ISA
-#define HAVE_LVX_EXT_IOR_V1OI (0) // xioro -- removed from the ISA
-
-#define HAVE_LVX_EXT_NAND_V1OI (0) // xnando -- removed from the ISA
-#define HAVE_LVX_EXT_NEOR_V1OI (0) // xneoro -- removed from the ISA
-#define HAVE_LVX_EXT_NIOR_V1OI (0) // xnioro -- removed from the ISA
-#define HAVE_LVX_EXT_RECV_V1OI (0) // xrecvo -- removed from the ISA
-#define HAVE_LVX_EXT_SBMM8_V1OI (0) // xsbmm8dq -- removed from the ISA
-#define HAVE_LVX_EXT_SBMMT8_V1OI (0) // xsbmmt8dq -- removed from the ISA
-
-// Check those names
-#define HAVE_LVX_FDMA_SF_V2SF_V2SF (0)
-#define HAVE_LVX_FDMA_V2SF_V4SF_V4SF (0)
-#define HAVE_LVX_FDMA_V4SF_V8SF_V8SF (0)
-
-#define HAVE_LVX_ZERO_EXTEND_V8HI_V8QI \
-  (HAVE_LVX_ZERO_EXTEND_HI_V4HI_V8QI && \
-   HAVE_LVX_ZERO_EXTEND_LO_V4HI_V8QI)
-
-#define HAVE_LVX_ZERO_EXTEND_HI_V4HI_V8QI (0)
-#define HAVE_LVX_ZERO_EXTEND_LO_V4HI_V8QI (0)
-
-#define HAVE_LVX_ZERO_EXTEND_V4SI_V4HI \
-  (HAVE_LVX_ZERO_EXTEND_HI_V2SI_V4HI && \
-   HAVE_LVX_ZERO_EXTEND_LO_V2SI_V4HI)
-
-#define HAVE_LVX_ZERO_EXTEND_HI_V2SI_V4HI (0)
-#define HAVE_LVX_ZERO_EXTEND_LO_V2SI_V4HI (0)
-
-/* Hadamard Product Accumulate */
-#define HAVE_LVX_EXT_MATRIX_HPA_M4x4_DI_M4x8_QI_M4x8_QI \
-    (HAVE_LVX_EXT_MATRIX_LO_HPA_M4x4_DI_M4x8_QI_M4x8_QI  \
-  && HAVE_LVX_EXT_MATRIX_HI_HPA_M4x4_DI_M4x8_QI_M4x8_QI)
-
-#define HAVE_LVX_EXT_MATRIX_HPA_M4x4_DI_M4x8_QI_M4x8_UQI \
-    (HAVE_LVX_EXT_MATRIX_LO_HPA_M4x4_DI_M4x8_QI_M4x8_UQI  \
-  && HAVE_LVX_EXT_MATRIX_HI_HPA_M4x4_DI_M4x8_QI_M4x8_UQI)
-
-#define HAVE_LVX_EXT_MATRIX_HPA_M4x4_DI_M4x8_UQI_M4x8_UQI \
-    (HAVE_LVX_EXT_MATRIX_LO_HPA_M4x4_DI_M4x8_UQI_M4x8_UQI  \
-  && HAVE_LVX_EXT_MATRIX_HI_HPA_M4x4_DI_M4x8_UQI_M4x8_UQI)
-
-#define HAVE_LVX_EXT_MATRIX_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI \
-    (HAVE_LVX_EXT_MATRIX_LO_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI  \
-  && HAVE_LVX_EXT_MATRIX_HI_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI)
-
-#define HAVE_LVX_EXT_MATRIX_LO_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI \
-    (HAVE_LVX_EXT_MATRIX_LO_LO_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI  \
-  && HAVE_LVX_EXT_MATRIX_LO_HI_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI)
-
-#define HAVE_LVX_EXT_MATRIX_HI_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI \
-    (HAVE_LVX_EXT_MATRIX_HI_LO_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI  \
-  && HAVE_LVX_EXT_MATRIX_HI_HI_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI)
-
-#define HAVE_LVX_EXT_MATRIX_LO_LO_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI (0)
-#define HAVE_LVX_EXT_MATRIX_LO_HI_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI (0)
-
-#define HAVE_LVX_EXT_MATRIX_HI_LO_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI (0)
-#define HAVE_LVX_EXT_MATRIX_HI_HI_M2x2_DI_M2x2_DI_M2x4_HI_TM2x4_HI (0)
 
 /* On the kv3-1 (not applicable to LVX), the instruction fmin/fmax and its derivatives are not compliant
    with the IEEE-754-2008 definition and should be avoided unless the code does
