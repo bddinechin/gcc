@@ -448,8 +448,7 @@ LVX_BUILTIN_DIRECT   (ffmsdc, V2DF_FTYPE_V2DF_V2DF_V2DF_CONJUGATE,, lvx_2) // Ve
 
    The multiply-SUBTRACT forms below are fine and stay: lvx_fsbfdc{p,q} are
    ungated and split onto the lane-wise fsbfdp.  The add could be repaired the
-   same way -- its emulation split onto fadddp exists and HAVE_LVX_PLUS_V2DF is
-   (1) -- but the insn and the split carry OPPOSITE gates at 128 bits and the
+   same way -- its emulation split onto fadddp exists and is ungated -- but the insn and the split carry OPPOSITE gates at 128 bits and the
    same false gate at 256, so it needs several coordinated conditions and
    verification at both widths, not a one-token change.  Withdrawn rather than
    half-repaired: a compile error beats a silent zero.  */
