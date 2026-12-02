@@ -174,7 +174,7 @@ static struct lvx_sched2
 #define LVX_SYLLABLE_SIZE 4
 /* THE LARGEST BUNDLE THE ARCHITECTURE ALLOWS, IN BYTES.  A bundle is bounded
    by its resource counters and by nothing else: 10 issue slots (BCU0 BCU1 ALU0
-   ALU1 LSU0 LSU1 EXT0-3) and 8 immediate-extension words, which is
+   ALU1 AUX0 AUX1 LSU0 LSU1 EXT0 EXT1) and 8 immediate-extension words, which is
    include/opcode/lvx.h's LVX_MAXBUNDLEISSUE + IMMX = LVX_MAXBUNDLEWORDS = 18
    words, and the one size gas checks.  The scheduling automaton already
    holds both counters -- the slot units and the eight lvx_immx units with
@@ -10012,9 +10012,13 @@ lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn)
 /* The least number of bundles the region accumulated in RESOURCES can occupy:
    for every resource, ceil(demand / availability), and the largest of those.
 
-   Each vector names every enclosing counter -- a FULL instruction spends a
-   LITE and a TINY too, TINY's four being ALU0 ALU1 LSU0 LSU1 -- so this
-   independent maximum per counter is already the subset bound, and a
+   Each vector names every enclosing counter, not only the innermost slot: a
+   FULL instruction spends a LITE and a TINY too, because TINY's four are
+   ALU0 ALU1 AUX0 AUX1 and reaching a function unit spends the slot it sits
+   in.  An LSU instruction reserves no TINY -- the two TINY slots that used to
+   be LSU0 and LSU1 are the auxiliary ALUs since the 2026-12-02 decoupling, so
+   the LSUs are reached without spending one and `lsu' encloses nothing.  So
+   this independent maximum per counter is already the subset bound, and a
    C6x-style merge_unit_reqs fold over the counters must not be added on top
    of it: the same demand would be counted twice and the bound would come out
    too large.  */
