@@ -59,7 +59,6 @@ enum lvx_arch_type
    which gas rejects ("expected one of [Immediate_lvx_2_wrapped32,
    RegClass_lvx_2_singleReg]").  */
 #define HAVE_LVX_COMPD_ONLY_I32_IMMEDIATE (1)
-#define HAVE_LVX_COMPD_MAX_IMMEDIATE_I32 (1)
 #define HAVE_LVX_CMOVED_MAX_IMMEDIATE_I32 (1)
 
 /* The two CPLX macros a pattern still names: the v2sf complex multiply,
@@ -69,39 +68,16 @@ enum lvx_arch_type
 #define HAVE_LVX_CPLX_MULT_V2SF (1)
 #define HAVE_LVX_CPLX_MULT_V4SF (0)
 
-#define HAVE_LVX_FDMAS_SF_V2SF_V2SF (1)
-#define HAVE_LVX_FDMAS_V2SF_V4SF_V4SF (1)
-
-#define HAVE_LVX_FDMDA_SF_V2SF_V2SF (1)
-#define HAVE_LVX_FDMDA_V2SF_V4SF_V4SF (1)
-
-#define HAVE_LVX_FDMDS_SF_V2SF_V2SF (1)
-#define HAVE_LVX_FDMDS_V2SF_V4SF_V4SF (1)
-
-#define HAVE_LVX_FDMSA_SF_V2SF_V2SF (1)
-#define HAVE_LVX_FDMSA_V2SF_V4SF_V4SF (1)
-
-#define HAVE_LVX_FDMS_SF_V2SF_V2SF (1)
-#define HAVE_LVX_FDMS_V2SF_V4SF_V4SF (1)
-
-#define HAVE_LVX_FMA_DF_DF_DF (1) // ffmad
-#define HAVE_LVX_FMA_SF_SF_SF (1) // ffmaw
 #define HAVE_LVX_FMA_V2DF_V2DF_V2DF (1) // ffmadp
 #define HAVE_LVX_FMA_V2DF_V2SF_V2SF (1) // ffmawp
-#define HAVE_LVX_FMA_V4HF_V4HF_V4HF (1) // ffmahq
 #define HAVE_LVX_FMA_V4SF_V4HF_V4HF (0) // ffmahwq
 #define HAVE_LVX_FMA_V4SF_V4SF_V4SF (1) // ffmawq
-#define HAVE_LVX_FMA_V4SI (1) // maddwq; unreferenced, the V128M/V256M patterns are ungated
 #define HAVE_LVX_FMA_V8HF_V8HF_V8HF (1) // ffmaho
 
-#define HAVE_LVX_FMS_DF_DF_DF (1) // ffmsd
-#define HAVE_LVX_FMS_SF_SF_SF (1) // ffmsw
 #define HAVE_LVX_FMS_V2DF_V2DF_V2DF (1) // ffmsdp
 #define HAVE_LVX_FMS_V2DF_V2SF_V2SF (1) // ffmswp
-#define HAVE_LVX_FMS_V4HF_V4HF_V4HF (1) // ffmshq
 #define HAVE_LVX_FMS_V4SF_V4HF_V4HF (0) // ffmshwq
 #define HAVE_LVX_FMS_V4SF_V4SF_V4SF (1) // ffmswq
-#define HAVE_LVX_FMS_V4SI (1) // msbfwq; unreferenced, the V128M/V256M patterns are ungated
 #define HAVE_LVX_FMS_V8HF_V8HF_V8HF (1) // ffmsho
 
 #define HAVE_LVX_MA_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmma222w -- removed from the ISA
@@ -109,13 +85,9 @@ enum lvx_arch_type
 #define HAVE_LVX_MS_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmms222w -- removed from the ISA
 
 #define HAVE_LVX_MULT_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmm222w -- removed from the ISA
-#define HAVE_LVX_MULT_V16QI (1)
 #define HAVE_LVX_MULT_V2DF (1) // fmuldp
-#define HAVE_LVX_MULT_V2SF (1)
-#define HAVE_LVX_MULT_V32QI (1)
 #define HAVE_LVX_MULT_V4SF (1) // fmulwq
 #define HAVE_LVX_MULT_V8HF (1) // fmulho
-#define HAVE_LVX_MULT_V8QI (1)
 
 #define HAVE_LVX_EXT_CACHED_LOAD (1)
 
