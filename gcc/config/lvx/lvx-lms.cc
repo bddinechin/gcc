@@ -16024,6 +16024,78 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		!drop_ok ? "UNSOUND: dropped safelen below nstages"
 		: nstages > 1 ? "PIPELINES" : "no gain");
 
+  /* THE LOOP'S SHAPE AND ITS RESOURCE DEMAND, for the II-factor report
+     (docs/lms-ii-factors.md).  Which bound sets the interval is only half
+     the question; the other half is what kind of loop pays it.  So, for
+     every scheduled loop and under the probe only: the latch jump's pattern
+     and whether it is a doloop_end (a counted loop against a while loop), how
+     many jumps the body holds, how many exit edges leave it and how many of
+     those leave from a block other than the latch's (early exits), whether
+     the header itself exits (a top-tested loop), the constant trip count when
+     the preheader states one, the loads and stores, and the demand on every
+     resource counter -- the per-resource half of ResMII, which the `tight='
+     field above gives for one resource only.  One line each, keyed like the
+     II line, so census-report.sh can join them.  */
+  if (dump_file && lvx_lms_probe)
+    {
+      int shp_jumps = 0, shp_lb = -1, shp_exits = 0, shp_early = 0;
+      int shp_hdrexit = 0, shp_loads = 0, shp_stores = 0;
+      basic_block shp_lbb = NULL;
+
+      for (unsigned z = 0; z < seq.length (); z++)
+	{
+	  if (JUMP_P (seq[z]))
+	    {
+	      shp_jumps++;
+	      shp_lb = (int) z;
+	    }
+	  rtx set = single_set (seq[z]);
+	  if (set)
+	    {
+	      if (MEM_P (SET_SRC (set)))
+		shp_loads++;
+	      if (MEM_P (SET_DEST (set)))
+		shp_stores++;
+	    }
+	}
+      if (shp_lb >= 0)
+	shp_lbb = BLOCK_FOR_INSN (seq[shp_lb]);
+      for (unsigned b = 0; b < loop->num_nodes; b++)
+	{
+	  edge e;
+	  edge_iterator ei;
+
+	  FOR_EACH_EDGE (e, ei, body[b]->succs)
+	    if (!flow_bb_inside_loop_p (loop, e->dest))
+	      {
+		shp_exits++;
+		if (body[b] != shp_lbb)
+		  shp_early++;
+		if (body[b] == loop->header)
+		  shp_hdrexit = 1;
+	      }
+	}
+      lvx_lms_dump (";; lvx cms: fn=%s loop %d SHAPE latch=%s doloop=%d"
+		    " jumps=%d exits=%d early=%d hdrexit=%d trip="
+		    HOST_WIDE_INT_PRINT_DEC " loads=%d stores=%d ninsns=%u"
+		    " blocks=%u\n",
+		    current_function_name (), loop->num,
+		    shp_lb >= 0 && INSN_CODE (seq[shp_lb]) >= 0
+		    ? get_insn_name (INSN_CODE (seq[shp_lb])) : "none",
+		    shp_lb >= 0 && lvx_doloop_end_p (seq[shp_lb]) ? 1 : 0,
+		    shp_jumps, shp_exits, shp_early, shp_hdrexit,
+		    lvx_lms_doloop_trip_count (loop, body),
+		    shp_loads, shp_stores, seq.length (), loop->num_nodes);
+      lvx_lms_dump (";; lvx cms: fn=%s loop %d RESDEM",
+		    current_function_name (), loop->num);
+#define LVX_LMS_RESDEM(R) \
+      lvx_lms_dump (" " #R "=%d/%u", (int) rdem.R##_count, \
+		    (unsigned) lvx_issue_availability.R);
+      LVX_ISSUE_RESOURCES (LVX_LMS_RESDEM)
+#undef LVX_LMS_RESDEM
+      lvx_lms_dump (" ninsns=%d\n", (int) rdem.ninsns_count);
+    }
+
   /* Name the circuit that set K.  Measuring RecMII says how deep the pipeline
      can be; naming its circuit says what to do about it.  A recurrence through
      a chain of reg-raw arcs is the program's own arithmetic, and only algebra
