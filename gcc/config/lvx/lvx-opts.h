@@ -62,64 +62,6 @@ enum lvx_arch_type
 #define HAVE_LVX_COMPD_MAX_IMMEDIATE_I32 (1)
 #define HAVE_LVX_CMOVED_MAX_IMMEDIATE_I32 (1)
 
-#define HAVE_LVX_ATOMIC_LOAD_SI  (1)
-#define HAVE_LVX_ATOMIC_LOAD_DI  (1)
-#define HAVE_LVX_ATOMIC_STORE_SI (1)
-#define HAVE_LVX_ATOMIC_STORE_DI (1)
-
-#define HAVE_LVX_ABD_SI (1)
-#define HAVE_LVX_ABD_DI (1)
-#define HAVE_LVX_ABD_V2SI (1)
-#define HAVE_LVX_ABD_V4HI (1)
-#define HAVE_LVX_ABD_V8QI (1)
-#define HAVE_LVX_ABD_V2DI (1)
-#define HAVE_LVX_ABD_V4SI (1)
-#define HAVE_LVX_ABD_V8HI (1)
-#define HAVE_LVX_ABD_V16QI (1)
-#define HAVE_LVX_ABD_V4DI (1)
-#define HAVE_LVX_ABD_V8SI (1)
-#define HAVE_LVX_ABD_V16HI (1)
-#define HAVE_LVX_ABD_V32QI (1)
-
-#define HAVE_LVX_ABS_DI (1)
-#define HAVE_LVX_ABS_V2SI (1)
-#define HAVE_LVX_ABS_V4HI (1)
-#define HAVE_LVX_ABS_V8QI (1)
-#define HAVE_LVX_ABS_V2DI (1)
-#define HAVE_LVX_ABS_V4SI (1)
-#define HAVE_LVX_ABS_V8HI (1)
-#define HAVE_LVX_ABS_V16QI (1)
-#define HAVE_LVX_ABS_V4DI (1)
-#define HAVE_LVX_ABS_V8SI (1)
-#define HAVE_LVX_ABS_V16HI (1)
-#define HAVE_LVX_ABS_V32QI (1)
-
-#define HAVE_LVX_ASHIFT_DI (1)
-#define HAVE_LVX_ASHIFT_V2SI (1)
-#define HAVE_LVX_ASHIFT_V4HI (1)
-#define HAVE_LVX_ASHIFT_V8QI (1)
-#define HAVE_LVX_ASHIFT_V2DI (1)
-#define HAVE_LVX_ASHIFT_V4SI (1)
-#define HAVE_LVX_ASHIFT_V8HI (1)
-#define HAVE_LVX_ASHIFT_V16QI (1)
-#define HAVE_LVX_ASHIFT_V4DI (1)
-#define HAVE_LVX_ASHIFT_V8SI (1)
-#define HAVE_LVX_ASHIFT_V16HI (1)
-#define HAVE_LVX_ASHIFT_V32QI (1)
-
-#define HAVE_LVX_ASHIFTRT_DI (1)
-#define HAVE_LVX_ASHIFTRT_V2SI (1)
-#define HAVE_LVX_ASHIFTRT_V4HI (1)
-#define HAVE_LVX_ASHIFTRT_V8QI (1)
-#define HAVE_LVX_ASHIFTRT_V2DI (1)
-#define HAVE_LVX_ASHIFTRT_V4SI (1)
-#define HAVE_LVX_ASHIFTRT_V8HI (1)
-#define HAVE_LVX_ASHIFTRT_V16QI (1)
-#define HAVE_LVX_ASHIFTRT_V4DI (1)
-#define HAVE_LVX_ASHIFTRT_V8SI (1)
-#define HAVE_LVX_ASHIFTRT_V16HI (1)
-#define HAVE_LVX_ASHIFTRT_V32QI (1)
-
 /* The eight CPLX macros a pattern still names.  The other 26 of the 34 that
    were here went with the 64-bit SIMD family and its v2sf/v4hi/v8qi complex
    forms: nothing referenced them in the machine description, in lvx.cc or in
@@ -133,11 +75,6 @@ enum lvx_arch_type
 #define HAVE_LVX_CPLX_MULT_V2SF (1)
 #define HAVE_LVX_CPLX_MULT_V4SF (0)
 #define HAVE_LVX_CPLX_PLUS_V4SF (0)
-
-#define HAVE_LVX_DIV_V16QI (1)
-#define HAVE_LVX_DIV_V32QI (1)
-#define HAVE_LVX_DIV_V4HI (1)
-#define HAVE_LVX_DIV_V8QI (1)
 
 
 #define HAVE_LVX_FDMAS_SF_V2SF_V2SF (1)
@@ -195,23 +132,7 @@ enum lvx_arch_type
 #define HAVE_LVX_FMS_V8HF_V8HF_V8HF (1) // ffmsho
 
 
-#define HAVE_LVX_IORN_DI (1)
-#define HAVE_LVX_IORN_SI (1)
-
 #define HAVE_LVX_MA_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmma222w -- removed from the ISA
-
-#define HAVE_LVX_MOD_V16QI (1)
-#define HAVE_LVX_MOD_V32QI (1)
-#define HAVE_LVX_MOD_V4HI (1)
-#define HAVE_LVX_MOD_V8QI (1)
-
-#define HAVE_LVX_MOV_FROM_CORE_V1DI_TO_EXT_V1OI (1)
-#define HAVE_LVX_MOV_FROM_CORE_V2DI_TO_EXT_V1OI (1)
-#define HAVE_LVX_MOV_FROM_CORE_V4DI_TO_EXT_V1OI (1)
-
-#define HAVE_LVX_MOV_FROM_EXT_V1OI_TO_CORE_V1DI (1)
-#define HAVE_LVX_MOV_FROM_EXT_V1OI_TO_CORE_V2DI (1)
-#define HAVE_LVX_MOV_FROM_EXT_V1OI_TO_CORE_V4DI (1)
 
 #define HAVE_LVX_MS_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmms222w -- removed from the ISA
 
@@ -228,36 +149,8 @@ enum lvx_arch_type
 #define HAVE_LVX_MULT_V8HF (1) // fmulho
 #define HAVE_LVX_MULT_V8QI (1)
 
-#define HAVE_LVX_SMAX_V16QI (1)
-#define HAVE_LVX_SMAX_V32QI (1)
-#define HAVE_LVX_SMAX_V8QI (1)
-
-#define HAVE_LVX_SMIN_V16QI (1)
-#define HAVE_LVX_SMIN_V32QI (1)
-#define HAVE_LVX_SMIN_V8QI (1)
-
-#define HAVE_LVX_SSHR_V16QI (1)
-#define HAVE_LVX_SSHR_V32QI (1)
-#define HAVE_LVX_SSHR_V8QI (1)
-
 #define HAVE_LVX_EXT_ANDN_V1OI (0) // xandno -- removed from the ISA
 #define HAVE_LVX_EXT_AND_V1OI (0) // xando -- removed from the ISA
-
-#define HAVE_LVX_EXT_BUFFER_MOV_CORE_V4DI_V16OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_CORE_V4DI_V2OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_CORE_V4DI_V32OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_CORE_V4DI_V4OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_CORE_V4DI_V8OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_EXT_V1OI_V16OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_EXT_V1OI_V2OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_EXT_V1OI_V32OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_EXT_V1OI_V4OI (1)
-#define HAVE_LVX_EXT_BUFFER_MOV_EXT_V1OI_V8OI (1)
-#define HAVE_LVX_EXT_BUFFER_PRELOAD_V16OI (1)
-#define HAVE_LVX_EXT_BUFFER_PRELOAD_V2OI (1)
-#define HAVE_LVX_EXT_BUFFER_PRELOAD_V32OI (1)
-#define HAVE_LVX_EXT_BUFFER_PRELOAD_V4OI (1)
-#define HAVE_LVX_EXT_BUFFER_PRELOAD_V8OI (1)
 
 #define HAVE_LVX_EXT_CACHED_LOAD (1)
 
@@ -274,28 +167,6 @@ enum lvx_arch_type
 #define HAVE_LVX_EXT_RECV_V1OI (0) // xrecvo -- removed from the ISA
 #define HAVE_LVX_EXT_SBMM8_V1OI (0) // xsbmm8dq -- removed from the ISA
 #define HAVE_LVX_EXT_SBMMT8_V1OI (0) // xsbmmt8dq -- removed from the ISA
-#define HAVE_LVX_EXT_SPLAT_V16OI (1)
-#define HAVE_LVX_EXT_SPLAT_V32OI (1)
-#define HAVE_LVX_EXT_SPLAT_V8OI (1)
-
-#define HAVE_LVX_UABD_DI (1)
-#define HAVE_LVX_UABD_SI (1)
-#define HAVE_LVX_UABD_V16QI (1)
-#define HAVE_LVX_UABD_V2DI (1)
-#define HAVE_LVX_UABD_V2SI (1)
-#define HAVE_LVX_UABD_V4HI (1)
-#define HAVE_LVX_UABD_V4SI (1)
-#define HAVE_LVX_UABD_V8HI (1)
-#define HAVE_LVX_UABD_V8QI (1)
-
-#define HAVE_LVX_UDIV_V16QI (1)
-#define HAVE_LVX_UDIV_V32QI (1)
-#define HAVE_LVX_UDIV_V4HI (1)
-#define HAVE_LVX_UDIV_V8QI (1)
-#define HAVE_LVX_UMOD_V16QI (1)
-#define HAVE_LVX_UMOD_V32QI (1)
-#define HAVE_LVX_UMOD_V4HI (1)
-#define HAVE_LVX_UMOD_V8QI (1)
 
 // Check those names
 #define HAVE_LVX_FDMA_SF_V2SF_V2SF (0)

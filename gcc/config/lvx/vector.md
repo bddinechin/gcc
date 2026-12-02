@@ -1668,9 +1668,9 @@
   [(set (match_operand:V32QI 0 "register_operand" "=&r,r")
         (unspec:V32QI [(match_operand:V32QI 1 "register_operand" "r,r")
                        (match_operand:SI 2 "reg_shift_operand" "r,U06")] UNSPEC_SRS))]
-  "LVX_2 && (HAVE_LVX_SSHR_V32QI)"
+  "LVX_2"
   "#"
-  "HAVE_LVX_SSHR_V32QI && reload_completed"
+  "reload_completed"
   [(set (subreg:V16QI (match_dup 0) 0)
         (unspec:V16QI [(subreg:V16QI (match_dup 1) 0)
                        (match_dup 2)] UNSPEC_SRS))
@@ -1817,7 +1817,7 @@
   [(set (match_operand:V16QI 0 "register_operand" "=r")
         (unspec:V16QI [(match_operand:V16QI 1 "register_operand" "r")
                        (match_operand:SI 2 "reg_shift_operand" "rU06")] UNSPEC_SRS))]
-  "LVX_2 && (HAVE_LVX_SSHR_V16QI)"
+  "LVX_2"
   "srsbx %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")
@@ -2569,7 +2569,7 @@
         (minus:V128L (umax:V128L (match_operand:V128L 1 "register_operand" "r,r")
                                  (match_operand:V128L 2 "reg_or_lane_imm_operand" "r,SXW"))
                      (umin:V128L (match_dup 1) (match_dup 2))))]
-  "LVX_2 && (HAVE_LVX_UABD_<MODE>)"
+  "LVX_2"
   "@
    abdu<suffix> %0 = %1, %2
    abdu<suffix> %0 = %1, %W2"
@@ -2678,7 +2678,7 @@
   [(set (match_operand:S256I 0 "register_operand" "=r")
         (ashift:S256I (match_operand:S256I 1 "register_operand" "r")
                       (match_operand:SI 2 "reg_shift_operand" "rU06")))]
-  "LVX_2 && (HAVE_LVX_ASHIFT_<MODE>)"
+  "LVX_2"
   {
     return "sll<hsuffix> %L0 = %L1, %2\n\tsll<hsuffix> %M0 = %M1, %2";
   }
@@ -2749,7 +2749,7 @@
   [(set (match_operand:S256I 0 "register_operand" "=r")
         (ashiftrt:S256I (match_operand:S256I 1 "register_operand" "r")
                         (match_operand:SI 2 "reg_shift_operand" "rU06")))]
-  "LVX_2 && (HAVE_LVX_ASHIFTRT_<MODE>)"
+  "LVX_2"
   {
     return "sra<hsuffix> %L0 = %L1, %2\n\tsra<hsuffix> %M0 = %M1, %2";
   }
@@ -3502,7 +3502,7 @@
 (define_insn "abs<mode>2_2"
   [(set (match_operand:V256J 0 "register_operand" "=r")
         (abs:V256J (match_operand:V256J 1 "register_operand" "r")))]
-  "LVX_2 && (HAVE_LVX_ABS_<MODE>)"
+  "LVX_2"
   {
     return "abs<hsuffix> %L0 = %L1\n\tabs<hsuffix> %M0 = %M1";
   }
@@ -3619,7 +3619,7 @@
         (minus:V256L (smax:V256L (match_operand:V256L 1 "register_operand" "r,r")
                                  (match_operand:V256L 2 "reg_or_lane_imm_operand" "r,SXW"))
                      (smin:V256L (match_dup 1) (match_dup 2))))]
-  "LVX_2 && (HAVE_LVX_ABD_<MODE>)"
+  "LVX_2"
   {
     if (which_alternative == 1)
       return "abd<hsuffix> %L0 = %L1, %W2\n\tabd<hsuffix> %M0 = %M1, %W2";

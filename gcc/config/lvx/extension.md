@@ -25,7 +25,7 @@
   [(set (match_operand:V256 0 "register_operand" "=r")
         (unspec:V256 [(match_operand:X256 1 "register_operand" "x")]
                      UNSPEC_XMOVEF))]
-   "LVX_2 && (HAVE_LVX_MOV_FROM_CORE_V4DI_TO_EXT_V1OI)"
+   "LVX_2"
    "xmovefo %0 = %1"
    [(set_attr "type" "xmovef")
     (set_attr "issue" "ext_misc_auxw")]
@@ -36,7 +36,7 @@
         (unspec:V2DI [(match_operand:X256 1 "register_operand" "x")
                       (match_operand 2 "" "")]
                      UNSPEC_XMOVEF))]
-   "LVX_2 && (HAVE_LVX_MOV_FROM_CORE_V2DI_TO_EXT_V1OI)"
+   "LVX_2"
    "xmovefq %0 = %1%2"
    [(set_attr "type" "xmovef")
     (set_attr "issue" "ext_misc_auxw")]
@@ -47,7 +47,7 @@
         (unspec:DI [(match_operand:X256 1 "register_operand" "x")
                     (match_operand 2 "" "")]
                    UNSPEC_XMOVEF))]
-   "LVX_2 && (HAVE_LVX_MOV_FROM_CORE_V1DI_TO_EXT_V1OI)"
+   "LVX_2"
    "xmovefd %0 = %1%2"
    [(set_attr "type" "xmovef")
     (set_attr "issue" "ext_misc_auxw")]
@@ -57,7 +57,7 @@
   [(set (match_operand:X256 0 "register_operand" "=x")
         (unspec:X256 [(match_operand:V256 1 "register_operand" "r")]
                      UNSPEC_XMOVET))]
-  "LVX_2 && (HAVE_LVX_MOV_FROM_EXT_V1OI_TO_CORE_V2DI)"
+  "LVX_2"
   "#"
   "reload_completed"
   [(const_int 0)]
@@ -90,7 +90,7 @@
                       (match_operand:V2DI 2 "register_operand" "r")
                       (match_operand 3 "" "")]
                      UNSPEC_XMOVET))]
-  "LVX_2 && (HAVE_LVX_MOV_FROM_EXT_V1OI_TO_CORE_V2DI)"
+  "LVX_2"
   "xputdq %0%3 = %x2, %y2"
   [(set_attr "type" "xmoveto")
    (set_attr "issue" "lite_misc")
@@ -103,7 +103,7 @@
                       (match_operand:DI 2 "register_operand" "r")
                       (match_operand 3 "" "")]
                      UNSPEC_XMOVET))]
-  "LVX_2 && (HAVE_LVX_MOV_FROM_EXT_V1OI_TO_CORE_V1DI)"
+  "LVX_2"
   "xmovetd %0%3 = %2"
   [(set_attr "type" "xmoveto")
    (set_attr "issue" "lite_misc")
@@ -826,7 +826,7 @@
                        (match_operand:OI 2 "memsimple_operand" "c,d")
                        (match_operand:DI 3 "register_operand" "r,r")
                        (match_operand 4 "" "")] UNSPEC_XPRELOAD))]
-  "LVX_2 && (HAVE_LVX_EXT_BUFFER_PRELOAD_<MODE>)"
+  "LVX_2"
   "xplo%4%X2 %b0, %3 = %O2"
   [(set_attr "type" "prefetch, prefetch")
    (set_attr "issue" "lsu, lsu_x")
@@ -839,7 +839,7 @@
                        (match_operand:AI 2 "memsimple_operand" "c,d")
                        (match_operand:DI 3 "register_operand" "r,r")
                        (match_operand 4 "" "")] UNSPEC_XPRELOAD))]
-  "LVX_2 && (HAVE_LVX_EXT_BUFFER_PRELOAD_<XBUFF:MODE>)"
+  "LVX_2"
   "xpl<AI:lsusize>%4%X2 %b0, %3 = %O2"
   [(set_attr "type" "prefetch, prefetch")
    (set_attr "issue" "lsu, lsu_x")
@@ -853,7 +853,7 @@
   [(set (match_operand:<CHUNK> 0 "register_operand" "=x")
         (unspec:<CHUNK> [(match_operand:XBUFF 1 "register_operand" "x")
                          (match_operand:DI 2 "register_operand" "r")] UNSPEC_XALIGN256))]
-  "LVX_2 && (HAVE_LVX_EXT_BUFFER_MOV_EXT_<CHUNK>_<XBUFF:MODE>)"
+  "LVX_2"
   "xaligno %0 = %b1, %2"
   [(set_attr "type" "xcopy")
    (set_attr "issue" "ext_misc_auxw")]
@@ -863,7 +863,7 @@
   [(set (match_operand:V256 0 "register_operand" "=r")
         (unspec:V256 [(match_operand:XBUFF 1 "register_operand" "x")
                       (match_operand:DI 2 "register_operand" "r")] UNSPEC_XACCESS256))]
-  "LVX_2 && (HAVE_LVX_EXT_BUFFER_MOV_CORE_<V256:MODE>_<XBUFF:MODE>)"
+  "LVX_2"
   "xaccesso %0 = %b1, %2"
   [(set_attr "type" "xmovef")
    (set_attr "issue" "ext_misc_auxw")]
