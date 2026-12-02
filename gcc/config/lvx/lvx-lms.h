@@ -32,6 +32,33 @@ along with GCC; see the file COPYING3.  If not see
 #ifndef GCC_LVX_LMS_H
 #define GCC_LVX_LMS_H
 
+/* ONE PREFIX A CYCLE HOLDS, AND HOW MANY OPS ARE UNDER IT.  §7tricies.194.
+   The GUARD, MASKS and MASKM prefixes are BCU syllables that several ops in
+   one bundle share when their condition (or mask register and lanetodo) is
+   the same, so a cycle's BCU cost from prefixes is the number of DISTINCT
+   prefixes among its ops, not the number of prefixed ops.  WHEN is the op's
+   date in the single-iteration frame -- see lvx_lms_resources_add_prefix for
+   why two instances of one prefix are one prefix only in one cycle of one
+   iteration.  KEY is NULL_RTX for an empty entry.  */
+struct lvx_lms_prefix
+{
+  rtx key;
+  int when;
+  int lanetodo;
+  unsigned char kind;		/* enum lvx_bcu_kind */
+  unsigned short count;
+};
+
+/* Distinct prefixes one row remembers.  The BCU has two slots, so a row with
+   more is already infeasible; the table only has to be large enough that the
+   rolling MRT's transient overflows stay exact.  Beyond it a prefix is
+   charged without being remembered (prefix_extra), which is conservative.  */
+#define LVX_LMS_NPREFIX 8
+
+/* The WHEN that says "do not share": a demand summed over a whole body has
+   no cycle for a prefix to be shared within.  */
+#define LVX_LMS_NO_DATE INT_MIN
+
 struct lvx_sched_resources
 {
   const char *message;
@@ -47,6 +74,12 @@ struct lvx_sched_resources
 #define LVX_SCHED_RESOURCE_FIELD(R) unsigned R##_count;
   LVX_ISSUE_RESOURCES (LVX_SCHED_RESOURCE_FIELD)
 #undef LVX_SCHED_RESOURCE_FIELD
+  /* The prefixes this row holds, so that an op under one already present
+     costs no BCU; and the prefixed ops charged without an entry -- the
+     table was full, or the add had no date.  Only LMS fills these
+     (lvx_lms_resources_add); lvx_sched_resources_add leaves them zero.  */
+  struct lvx_lms_prefix prefix[LVX_LMS_NPREFIX];
+  unsigned prefix_extra;
 };
 
 /* One arc of the LMS dependence graph: a dependence from SRC to DST with
@@ -172,8 +205,8 @@ lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
 
 extern unsigned
 lvx_lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
-		   const auto_vec<int> &mrow, rtx_insn *insn, unsigned i,
-		   int row);
+		   const auto_vec<int> &mrow, const auto_vec<int> &mwhen,
+		   rtx_insn *insn, unsigned i, int row, int when);
 
 extern unsigned
 lvx_lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt);
@@ -190,17 +223,23 @@ lvx_lms_path_metrics (const auto_vec<rtx_insn *> &seq,
 		      const auto_vec<int> &asap,
 		      auto_vec<int> &tosink, auto_vec<int> &slack);
 
+/* WHEN is the insn's date in the single-iteration frame, the key under which
+   its GUARD/MASKS/MASKM prefix is shared with the row's other ops; the
+   default shares nothing.  */
 extern void
-lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn);
+lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
+		       int when = LVX_LMS_NO_DATE);
 
 extern void
-lvx_lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn);
+lvx_lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn,
+		       int when = LVX_LMS_NO_DATE);
 
 extern int
 lvx_lms_sigma_span (const auto_vec<int> &sigma);
 
 extern bool
-lvx_lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn);
+lvx_lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
+		     int when = LVX_LMS_NO_DATE);
 
 extern const char *lvx_lms_verify (const auto_vec<rtx_insn *> &,
 				   const auto_vec<lvx_lms_arc> &, int,

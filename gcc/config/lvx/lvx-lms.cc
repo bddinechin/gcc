@@ -989,69 +989,196 @@ lvx_lms_delta (const auto_vec<lvx_lms_arc> &arcs)
    charging every iteration in full overstates by 1/K -- which is the right
    direction for a bound, and vanishes as K grows.  */
 
-/* THE PREFIX A GUARDED OR MASKED OP CARRIES, CHARGED ONE PER OP.
-   §7tricies.194.
+/* THE PREFIX A GUARDED OR MASKED OP CARRIES, CHARGED ONCE PER DISTINCT
+   PREFIX IN THE CYCLE.  §7tricies.194, sharing added 2026-12-02.
 
    WHAT WAS MISSING.  lvx_sched_dfa_new_cycle accounts for GUARD, MASKS and
    MASKM exactly -- get_attr_bcu_used says whether an op needs a BCU slot, a
    COND_EXEC's guard condition is the key and a mask register with its lanetodo
    is the key for the masked form, and lvx_bcu_prefix_shared_p makes a prefix
    already in the bundle cost nothing more, so every op under ONE GUARD spends
-   one BCU slot between them.  None of that reaches LMS, whose
+   one BCU slot between them.  None of that reached LMS, whose
    lvx_sched_resources_add charges only get_attr_issue, the bare insn.  So LMS
    could build a cycle the bundler then had to split -- invisible while SCHED2
-   owns the bundles, and an assembler error the moment a LMS cycle IS one:
+   owned the bundles, and an assembler error the moment a LMS cycle IS one:
    mad's libz inftrees.c wanted 3 BRRP of 2 from a guarded store plus a ccb.
 
-   DELIBERATELY CONSERVATIVE: one BCU_BRRP per prefixed op, with no sharing.
-   That OVER-charges where the bundler would have shared -- two ops under the
-   same guard pay twice here and once there -- which costs II and never
-   legality.  Under-charging is the direction that cannot be allowed: it lets
-   LMS emit a cycle that does not fit a bundle, and splitting a parallel group
-   is the irrecoverable error (§7tricies.191).  Modelling the sharing properly
-   means keying on the guard condition across a whole cycle, which is the
-   bundler's bookkeeping and not a resource count.
+   THE FIRST FIX CHARGED ONE BCU_BRRP PER PREFIXED OP, with no sharing.  Sound,
+   and an over-charge wherever the bundler would have shared: three ops under
+   one guard in one cycle are legal and were refused, on every if-converted or
+   masked loop CMS pipelines.  The bundler's rule is a SET FUNCTION of the
+   cycle's contents -- the BCU cost is the number of DISTINCT prefixes among
+   its ops -- so the counting model carries it exactly and stays
+   order-independent: the row remembers the prefixes it holds, each with the
+   number of ops under it, and an op whose prefix is already there is free.
+   That is the hook's bcu_use[] bookkeeping, which only ever asks what is
+   already in the cycle being filled -- the one question a cycle-based
+   scheduler can answer from its current cycle alone.
+
+   THE KEY IS (WHEN, KIND, LANETODO, RTX), and WHEN is what a modulo schedule
+   adds to the bundler's rule.  The rtx is syntactic: two instances of
+   `guard $r5' are one prefix only if they read the same register AFTER the
+   register assignment, and a kernel row holds instances from several
+   iterations whose predicate is renamed when its lifetime exceeds II.  Two
+   ops read one lifetime exactly when they issue in the same cycle of the same
+   iteration -- a redefinition cannot share their cycle, since the old reader
+   may sit beside the writer (a same-cycle WAR is legal) while the new reader
+   needs the RAW latency -- so WHEN is the op's date IN THE SINGLE-ITERATION
+   FRAME: sigma for a kernel row, clock - copy * II for the CMS clock walk.
+   Same frame date, same prefix; otherwise two prefixes, which is conservative
+   across stages and exact within one.  A prologue or epilogue cycle is a
+   subset of a kernel row, and the distinct-prefix count is monotone under
+   subsets, so what fits the kernel fits them.  LVX_LMS_NO_DATE means "do not
+   share", for the body-wide sums (ResMII, scarcity weights) that have no
+   cycle to share within.
+
+   A prefix syllable is NOT an issued instruction, so it is not charged to
+   NINSNS: haifa never counts the bundler's cond_insn against the issue rate,
+   and the first fix did, a second over-charge against a rate of 8.
+
+   The table is bounded (LVX_LMS_NPREFIX); a prefix that finds it full is
+   charged without being remembered, through PREFIX_EXTRA, and so is one with
+   no date.  Add and sub stay balanced because every add puts exactly one op
+   under one entry or into the extra count, and every sub takes one back from
+   wherever its key is found -- the charge is always entries + extra, which is
+   at least the distinct prefixes and never less.
 
    Charged only when LMS owns the bundles.  Otherwise SCHED2 still decides
    them and enforces the real rule, so the charge would buy nothing and cost
    II on every pipelined loop.  */
+
+/* Which prefix INSN carries, as the bundler keys it; false for an unprefixed
+   op, a plain BCU op (branch, jump, sysget -- the BCU op itself, which its
+   own reservation already charges), or when SCHED2 owns the bundles.  */
+static bool
+lvx_lms_prefix_key (rtx_insn *insn, enum lvx_bcu_kind *kind, rtx *key,
+		    int *lanetodo)
+{
+  if (!lvx_lms_own_bundles)
+    return false;
+  if (!NONDEBUG_INSN_P (insn) || INSN_CODE (insn) < 0)
+    return false;
+  if (get_attr_bcu_used (insn) != BCU_USED_YES)
+    return false;
+  if (GET_CODE (PATTERN (insn)) == COND_EXEC)
+    {
+      *kind = BCU_GUARD;
+      *key = XEXP (PATTERN (insn), 0);
+      *lanetodo = 0;
+      return true;
+    }
+  return lvx_masked_prefix (insn, kind, key, lanetodo);
+}
+
+static struct lvx_lms_prefix *
+lvx_lms_prefix_find (struct lvx_sched_resources *resources, int when,
+		     enum lvx_bcu_kind kind, rtx key, int lanetodo)
+{
+  for (int s = 0; s < LVX_LMS_NPREFIX; s++)
+    {
+      struct lvx_lms_prefix *p = &resources->prefix[s];
+
+      if (p->key != NULL_RTX && p->when == when
+	  && p->kind == (unsigned char) kind && p->lanetodo == lanetodo
+	  && rtx_equal_p (p->key, key))
+	return p;
+    }
+  return NULL;
+}
+
+/* One prefix syllable's reservation, the shared BCU_BRRP row, charged (ADD)
+   or released.  Not NINSNS: a prefix is a syllable, not an instruction.  */
+static void
+lvx_lms_prefix_charge (struct lvx_sched_resources *resources, bool add)
+{
+  const struct lvx_issue_resources *br = &lvx_issue_table[ISSUE_BCU_BRRP];
+
+#define LVX_LMS_PREFIX_CHARGE(R)					\
+  if (add)								\
+    resources->R##_count += br->R;					\
+  else									\
+    resources->R##_count -= br->R;
+  LVX_ISSUE_RESOURCES (LVX_LMS_PREFIX_CHARGE)
+#undef LVX_LMS_PREFIX_CHARGE
+}
+
 static void
 lvx_lms_resources_add_prefix (struct lvx_sched_resources *resources,
-			      rtx_insn *insn)
+			      rtx_insn *insn, int when)
 {
   enum lvx_bcu_kind kind;
   rtx key;
   int lanetodo;
 
-  if (!lvx_lms_own_bundles)
+  if (!lvx_lms_prefix_key (insn, &kind, &key, &lanetodo))
     return;
-  if (!NONDEBUG_INSN_P (insn) || INSN_CODE (insn) < 0)
-    return;
-  if (get_attr_bcu_used (insn) != BCU_USED_YES)
-    return;
-  /* A plain BCU op -- branch, jump, sysget -- is the BCU op itself and its own
-     reservation already says so; only a PREFIX is uncounted.  */
-  if (GET_CODE (PATTERN (insn)) != COND_EXEC
-      && !lvx_masked_prefix (insn, &kind, &key, &lanetodo))
-    return;
+  if (when != LVX_LMS_NO_DATE)
+    {
+      struct lvx_lms_prefix *p
+	= lvx_lms_prefix_find (resources, when, kind, key, lanetodo);
 
-  {
-    const struct lvx_issue_resources *br = &lvx_issue_table[ISSUE_BCU_BRRP];
+      if (p != NULL)
+	{
+	  /* SHARED: the prefix is already in the cycle, the op is free.  */
+	  p->count++;
+	  return;
+	}
+      for (int s = 0; s < LVX_LMS_NPREFIX; s++)
+	if (resources->prefix[s].key == NULL_RTX)
+	  {
+	    p = &resources->prefix[s];
+	    p->key = key;
+	    p->when = when;
+	    p->kind = (unsigned char) kind;
+	    p->lanetodo = lanetodo;
+	    p->count = 1;
+	    lvx_lms_prefix_charge (resources, true);
+	    return;
+	  }
+    }
+  /* No date, or no entry left: charged and not remembered.  */
+  resources->prefix_extra++;
+  lvx_lms_prefix_charge (resources, true);
+}
 
-    resources->ninsns_count += br->ninsns;
-#define LVX_LMS_PREFIX_ADD(R) resources->R##_count += br->R;
-    LVX_ISSUE_RESOURCES (LVX_LMS_PREFIX_ADD)
-#undef LVX_LMS_PREFIX_ADD
-  }
+static void
+lvx_lms_resources_sub_prefix (struct lvx_sched_resources *resources,
+			      rtx_insn *insn, int when)
+{
+  enum lvx_bcu_kind kind;
+  rtx key;
+  int lanetodo;
+
+  if (!lvx_lms_prefix_key (insn, &kind, &key, &lanetodo))
+    return;
+  if (when != LVX_LMS_NO_DATE)
+    {
+      struct lvx_lms_prefix *p
+	= lvx_lms_prefix_find (resources, when, kind, key, lanetodo);
+
+      if (p != NULL)
+	{
+	  if (--p->count == 0)
+	    {
+	      p->key = NULL_RTX;
+	      lvx_lms_prefix_charge (resources, false);
+	    }
+	  return;
+	}
+    }
+  gcc_checking_assert (resources->prefix_extra > 0);
+  resources->prefix_extra--;
+  lvx_lms_prefix_charge (resources, false);
 }
 
 void
-lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn)
+lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
+		       int when)
 {
   if (!lvx_doloop_end_p (insn))
     {
       lvx_sched_resources_add (resources, insn);
-      lvx_lms_resources_add_prefix (resources, insn);
+      lvx_lms_resources_add_prefix (resources, insn, when);
       return;
     }
 
@@ -1097,12 +1224,12 @@ static const char *const lvx_lms_resource_name[] = {
 
 static int
 lvx_lms_blocking_resource (const struct lvx_sched_resources *slot,
-			   rtx_insn *insn)
+			   rtx_insn *insn, int when)
 {
   struct lvx_sched_resources trial = *slot;
   int idx = 0;
 
-  lvx_lms_resources_add (&trial, insn);
+  lvx_lms_resources_add (&trial, insn, when);
 
 #define LVX_LMS_BLOCK(R)						\
   {									\
@@ -1145,18 +1272,27 @@ lvx_lms_blocking_resource (const struct lvx_sched_resources *slot,
    is stationary for that task, which is the property being converged to.  */
 
 void
-lvx_lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn)
+lvx_lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn,
+		       int when)
 {
-  struct lvx_sched_resources zero, one;
+  struct lvx_sched_resources one;
+  bool doloop = lvx_doloop_end_p (insn);
 
-  memset (&zero, 0, sizeof (zero));
-  one = zero;
-  lvx_lms_resources_add (&one, insn);
+  /* The bare reservation (or the doloop_end's decrement and branch), as the
+     add charged it; the prefix is a question for THIS row's table, not for a
+     fresh one, so it is released separately below.  */
+  memset (&one, 0, sizeof (one));
+  if (doloop)
+    lvx_lms_resources_add (&one, insn);
+  else
+    lvx_sched_resources_add (&one, insn);
   resources->insn_count -= one.insn_count;
   resources->ninsns_count -= one.ninsns_count;
 #define LVX_LMS_SUB(R) resources->R##_count -= one.R##_count;
   LVX_ISSUE_RESOURCES (LVX_LMS_SUB)
 #undef LVX_LMS_SUB
+  if (!doloop)
+    lvx_lms_resources_sub_prefix (resources, insn, when);
 }
 
 /* How many counters are over their availability across the whole table: the
@@ -1186,19 +1322,19 @@ lvx_lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt)
 
 unsigned
 lvx_lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
-		   const auto_vec<int> &mrow, rtx_insn *insn, unsigned i,
-		   int row)
+		   const auto_vec<int> &mrow, const auto_vec<int> &mwhen,
+		   rtx_insn *insn, unsigned i, int row, int when)
 {
   int old = mrow[i];
   unsigned v;
 
   if (old >= 0)
-    lvx_lms_resources_sub (&mrt[(unsigned) old], insn);
-  lvx_lms_resources_add (&mrt[(unsigned) row], insn);
+    lvx_lms_resources_sub (&mrt[(unsigned) old], insn, mwhen[i]);
+  lvx_lms_resources_add (&mrt[(unsigned) row], insn, when);
   v = lvx_lms_mrt_violations (mrt);
-  lvx_lms_resources_sub (&mrt[(unsigned) row], insn);
+  lvx_lms_resources_sub (&mrt[(unsigned) row], insn, when);
   if (old >= 0)
-    lvx_lms_resources_add (&mrt[(unsigned) old], insn);
+    lvx_lms_resources_add (&mrt[(unsigned) old], insn, mwhen[i]);
   return v;
 }
 
@@ -11595,10 +11731,11 @@ lvx_lms_latency (rtx_insn *insn)
 }
 
 bool
-lvx_lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn)
+lvx_lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
+		     int when)
 {
   struct lvx_sched_resources trial = *slot;
-  lvx_lms_resources_add (&trial, insn);
+  lvx_lms_resources_add (&trial, insn, when);
 
   if (trial.ninsns_count > (unsigned) lvx_sched_issue_rate ())
     return false;
@@ -11838,7 +11975,11 @@ lvx_lms_verify (const auto_vec<rtx_insn *> &seq,
   for (unsigned i = 0; i < seq.length (); i++)
     {
       int at = ((sigma[i] % ii) + ii) % ii;
-      if (!lvx_lms_slot_fits_p (&slot[at], seq[i]))
+      /* SIGMA is the single-iteration date, which is the prefix sharing key:
+	 two of this row's ops share a GUARD only when they are one cycle of
+	 one iteration.  The same key the CMS clock walk used, so the two
+	 cannot disagree.  */
+      if (!lvx_lms_slot_fits_p (&slot[at], seq[i], sigma[i]))
 	{
 	  /* THE SQUEAK, NAMED.  §7tricies.129.  An overflow is a COMPETITION
 	     for one residue, so everything already standing in it is as guilty
@@ -11851,7 +11992,7 @@ lvx_lms_verify (const auto_vec<rtx_insn *> &seq,
 	      (*guilty)[j]++;
 	  return "modulo reservation overflows";
 	}
-      lvx_lms_resources_add (&slot[at], seq[i]);
+      lvx_lms_resources_add (&slot[at], seq[i], sigma[i]);
     }
   return NULL;
 }
@@ -16032,6 +16173,37 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       }
   }
 
+  /* THE PREFIX SHARING THE KERNEL GOT.  §7tricies.194.  PFXOPS is the
+     kernel's guarded or masked ops, PFXSHARED how many of them ride a prefix
+     another op in their cycle already pays for -- each one a BCU_BRRP the
+     one-per-op charge would have taken.  Rebuilt from the final sigma with
+     the same lvx_lms_resources_add the verify uses, so it is what the
+     resource model actually credited and not an estimate of it.  */
+  int pfxops = 0, pfxshared = 0;
+  if (found > 0 && sigma.length () == seq.length ())
+    {
+      auto_vec<struct lvx_sched_resources> prow;
+      struct lvx_sched_resources empty;
+
+      memset (&empty, 0, sizeof (empty));
+      for (int r = 0; r < found; r++)
+	prow.safe_push (empty);
+      for (unsigned i = 0; i < seq.length (); i++)
+	lvx_lms_resources_add (&prow[(unsigned) (((sigma[i] % found) + found)
+						 % found)],
+			       seq[i], sigma[i]);
+      for (int r = 0; r < found; r++)
+	{
+	  for (int s = 0; s < LVX_LMS_NPREFIX; s++)
+	    if (prow[r].prefix[s].key != NULL_RTX)
+	      {
+		pfxops += prow[r].prefix[s].count;
+		pfxshared += prow[r].prefix[s].count - 1;
+	      }
+	  pfxops += (int) prow[r].prefix_extra;
+	}
+    }
+
   lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d M=%d"
 		" ResMII=%d RecMII=%d span=%d spanlat=%d nstages=%d BS=%d preps=%d"
 		" mvemax=%d mvep2=%d mvelcm=%d mven=%d mvetop=%d mve2nd=%d"
@@ -16047,7 +16219,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" mcrl=%d mcrlbad=%d mcrldep=%d mcrlmake=%d mcrlnn=%u mcrlne=%u"
 		" mcrllife=" HOST_WIDE_INT_PRINT_DEC " mcrlsigma=" HOST_WIDE_INT_PRINT_DEC
 		" mcrl2=%d mcrlmake2=%d mcrllife2=" HOST_WIDE_INT_PRINT_DEC
-		" emptycyc=%d"
+		" emptycyc=%d pfxops=%d pfxshared=%d"
 		" delta=%d safelen=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
@@ -16065,7 +16237,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		nspill, sp_after, sp_why, winempty, winmake,
 		mcrl, mcrlbad, mcrldep, mcrlmake, mcrlnn, mcrlne,
 		mcrllife, mcrlsigma, mcrl2, mcrlmake2, mcrllife2,
-		emptycyc,
+		emptycyc, pfxops, pfxshared,
 		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",
