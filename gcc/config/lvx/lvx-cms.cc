@@ -356,6 +356,10 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
      instruction i's latest instance occupies, -1 before it has one.  */
   auto_vec<struct lvx_sched_resources> mrt;
   auto_vec<int> mrow;
+  /* MWHEN[i] is that instance's date in the single-iteration frame
+     (date - copy * II), the key its GUARD/MASKS prefix was shared under, so
+     that retiring it releases the right entry.  */
+  auto_vec<int> mwhen;
   /* THE MONOTONE CLOCK.  §7tricies.185 (author): CMS is cycle-based by
      foundation, and the operation-driven walk was a drift from it.  Time only
      advances; at each cycle the eligible cells are those whose dependences and
@@ -383,7 +387,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
       for (int r = 0; r < ii; r++)
 	mrt.safe_push (empty);
       for (unsigned i = 0; i < n; i++)
-	mrow.safe_push (-1);
+	mrow.safe_push (-1), mwhen.safe_push (0);
     }
 
   int placed = 0;
@@ -439,14 +443,20 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 					     i, c);
 		if (e0 < 0 || e0 > clock)
 		  continue;			/* unready, or not released */
-		if (!lvx_lms_slot_fits_p (&curcyc, seq[i]))
+		/* CLOCK - C * II is this cell's date in the single-iteration
+		   frame: the key under which its GUARD or MASKS prefix is
+		   shared with the cycle's other ops of the SAME copy, and
+		   never with another copy's -- those are another iteration,
+		   whose predicate may be another register once assigned.  */
+		if (!lvx_lms_slot_fits_p (&curcyc, seq[i], clock - c * ii))
 		  continue;			/* no room in this cycle */
 		{
 		  bool bad = false;
 
 		  if (!mrt.is_empty ())
-		    bad = lvx_lms_mrt_trial (mrt, mrow, seq[i], i,
-					     ((clock % ii) + ii) % ii) > cur;
+		    bad = lvx_lms_mrt_trial (mrt, mrow, mwhen, seq[i], i,
+					     ((clock % ii) + ii) % ii,
+					     clock - c * ii) > cur;
 		  elig.safe_push (k);
 		  ovf.safe_push (bad);
 		  if (!bad)
@@ -584,7 +594,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	 §7tricies.187.  The cell was admitted because its earliest is at or
 	 before CLOCK and CLOCK had room for it.  */
       when = clock;
-      lvx_lms_resources_add (&curcyc, seq[bi]);
+      lvx_lms_resources_add (&curcyc, seq[bi], when - bc * ii);
       date[(unsigned) best] = when;
 
       /* ROLLING MRT: retire this task's previous instance, install the new
@@ -594,9 +604,11 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	  int row = ((when % ii) + ii) % ii;
 
 	  if (mrow[bi] >= 0)
-	    lvx_lms_resources_sub (&mrt[(unsigned) mrow[bi]], seq[bi]);
-	  lvx_lms_resources_add (&mrt[(unsigned) row], seq[bi]);
+	    lvx_lms_resources_sub (&mrt[(unsigned) mrow[bi]], seq[bi],
+				   mwhen[bi]);
+	  lvx_lms_resources_add (&mrt[(unsigned) row], seq[bi], when - bc * ii);
 	  mrow[bi] = row;
+	  mwhen[bi] = when - bc * ii;
 
 	  {
 	    unsigned v = lvx_lms_mrt_violations (mrt);

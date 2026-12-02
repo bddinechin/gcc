@@ -1092,9 +1092,10 @@ lvx_sms_insert (struct lvx_sms_place *pl, const auto_vec<rtx_insn *> &seq,
     {
       int r = ((c % pl->ii) + pl->ii) % pl->ii;
 
-      if (!lvx_lms_slot_fits_p (&pl->mrt[r], seq[u]))
+      /* C is already a single-iteration date, the prefix sharing key.  */
+      if (!lvx_lms_slot_fits_p (&pl->mrt[r], seq[u], c))
 	continue;
-      lvx_lms_resources_add (&pl->mrt[r], seq[u]);
+      lvx_lms_resources_add (&pl->mrt[r], seq[u], c);
       pl->date[u] = c;
       pl->done[u] = true;
       return true;
