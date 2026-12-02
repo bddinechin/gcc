@@ -135,8 +135,6 @@
         UNSPEC_FMAX
         UNSPEC_FMAXN
         UNSPEC_FMULX
-        UNSPEC_FFMAX
-        UNSPEC_FFMSX
 
         UNSPEC_FMM
         UNSPEC_FMMA

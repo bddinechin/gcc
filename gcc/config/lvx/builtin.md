@@ -2776,38 +2776,6 @@
 )
 
 
-
-
-
-
-
-;; FFMAX*
-
-
-;; Only the wdq form exists: ffmahwq, the hwo half, left the ISA.
-(define_insn_and_split "lvx_ffmax<widenx>"
-  [(set (match_operand:<WIDE> 0 "register_operand" "=&r")
-        (unspec:<WIDE> [(match_operand:S128F 1 "register_operand" "r")
-                        (match_operand:S128F 2 "register_operand" "r")
-                        (match_operand:<WIDE> 3 "register_operand" "0")
-                        (match_operand 4 "" "")] UNSPEC_FFMAX))]
-  "<MODE>mode == V4SFmode"
-  "#"
-  "reload_completed"
-  [(set (subreg:<HWIDE> (match_dup 0) 0)
-        (unspec:<HWIDE> [(subreg:<CHUNK> (match_dup 1) 0)
-                         (subreg:<CHUNK> (match_dup 2) 0)
-                         (subreg:<HWIDE> (match_dup 3) 0)
-                         (match_dup 4)] UNSPEC_FFMAX))
-   (set (subreg:<HWIDE> (match_dup 0) 16)
-        (unspec:<HWIDE> [(subreg:<CHUNK> (match_dup 1) 8)
-                         (subreg:<CHUNK> (match_dup 2) 8)
-                         (subreg:<HWIDE> (match_dup 3) 16)
-                         (match_dup 4)] UNSPEC_FFMAX))]
-  ""
-)
-
-
 ;; FFMS*
 
 (define_insn "lvx_ffmsh"
@@ -3004,33 +2972,6 @@
     emit_insn (gen_lvx_fsbfdcq (operands[0], product, operands[3], operands[4]));
     DONE;
   }
-)
-
-
-;; FFMSX*
-
-
-;; Only the wdq form exists: ffmshwq, the hwo half, left the ISA.
-(define_insn_and_split "lvx_ffmsx<widenx>"
-  [(set (match_operand:<WIDE> 0 "register_operand" "=&r")
-        (unspec:<WIDE> [(match_operand:S128F 1 "register_operand" "r")
-                        (match_operand:S128F 2 "register_operand" "r")
-                        (match_operand:<WIDE> 3 "register_operand" "0")
-                        (match_operand 4 "" "")] UNSPEC_FFMSX))]
-  "<MODE>mode == V4SFmode"
-  "#"
-  "reload_completed"
-  [(set (subreg:<HWIDE> (match_dup 0) 0)
-        (unspec:<HWIDE> [(subreg:<CHUNK> (match_dup 1) 0)
-                         (subreg:<CHUNK> (match_dup 2) 0)
-                         (subreg:<HWIDE> (match_dup 3) 0)
-                         (match_dup 4)] UNSPEC_FFMSX))
-   (set (subreg:<HWIDE> (match_dup 0) 16)
-        (unspec:<HWIDE> [(subreg:<CHUNK> (match_dup 1) 8)
-                         (subreg:<CHUNK> (match_dup 2) 8)
-                         (subreg:<HWIDE> (match_dup 3) 16)
-                         (match_dup 4)] UNSPEC_FFMSX))]
-  ""
 )
 
 (define_insn "lvx_fmm222w_2"
