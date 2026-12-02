@@ -68,18 +68,6 @@ enum lvx_arch_type
 #define HAVE_LVX_CPLX_MULT_V2SF (1)
 #define HAVE_LVX_CPLX_MULT_V4SF (0)
 
-#define HAVE_LVX_FMA_V2DF_V2DF_V2DF (1) // ffmadp
-#define HAVE_LVX_FMA_V2DF_V2SF_V2SF (1) // ffmawp
-#define HAVE_LVX_FMA_V4SF_V4HF_V4HF (0) // ffmahwq
-#define HAVE_LVX_FMA_V4SF_V4SF_V4SF (1) // ffmawq
-#define HAVE_LVX_FMA_V8HF_V8HF_V8HF (1) // ffmaho
-
-#define HAVE_LVX_FMS_V2DF_V2DF_V2DF (1) // ffmsdp
-#define HAVE_LVX_FMS_V2DF_V2SF_V2SF (1) // ffmswp
-#define HAVE_LVX_FMS_V4SF_V4HF_V4HF (0) // ffmshwq
-#define HAVE_LVX_FMS_V4SF_V4SF_V4SF (1) // ffmswq
-#define HAVE_LVX_FMS_V8HF_V8HF_V8HF (1) // ffmsho
-
 #define HAVE_LVX_MA_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmma222w -- removed from the ISA
 
 #define HAVE_LVX_MS_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmms222w -- removed from the ISA
