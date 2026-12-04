@@ -9252,7 +9252,7 @@ static const int lvx_type_latency[] = {
   4,   /* TYPE_FMULD    */
   4,   /* TYPE_FMADDD   */  4,   /* TYPE_FCVT     */  4,   /* TYPE_FDOTP    */
   4,   /* TYPE_FDMDA    */  13,  /* TYPE_FDIV     */  3,   /* TYPE_LOAD     */
-  4,   /* TYPE_XLOAD    */  1,   /* TYPE_STORE    */  1,   /* TYPE_XSTORE   */
+  3,   /* TYPE_XLOAD    */  1,   /* TYPE_STORE    */  1,   /* TYPE_XSTORE   */
   3,   /* TYPE_ALOAD    */  3,   /* TYPE_ALOADC   */  15,  /* TYPE_ATOMIC   */
   3,   /* TYPE_COPY     */  1,   /* TYPE_CACHE    */  1,   /* TYPE_PREFETCH */
   1,   /* TYPE_BRANCH   */  5,   /* TYPE_BRANCH2  */  1,   /* TYPE_JUMP     */

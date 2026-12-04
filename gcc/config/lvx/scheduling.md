@@ -58,12 +58,15 @@
 (define_insn_reservation "lvx_prefetch_lsu" 1 (and (eq_attr "type" "prefetch") (eq_attr "issue" "lsu")) "lvx_lsu_r")
 (define_insn_reservation "lvx_prefetch_lsu_x" 1 (and (eq_attr "type" "prefetch") (eq_attr "issue" "lsu_x")) "lvx_lsu_x_r")
 (define_insn_reservation "lvx_prefetch_lsu_x2" 1 (and (eq_attr "type" "prefetch") (eq_attr "issue" "lsu_x2")) "lvx_lsu_x2_r")
-(define_insn_reservation "lvx_xload_lsu" 4 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_r")
-(define_insn_reservation "lvx_xload_lsu_x" 4 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu_x") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_x_r")
-(define_insn_reservation "lvx_xload_lsu_x2" 4 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu_x2") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_x2_r")
-(define_insn_reservation "lvx_xload_lsu_nd" 4 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu") (eq_attr "variant" "cached,speculate") (match_test "!TARGET_DUAL_LSU")) "lvx_lsu_r + lvx_lsu_x2_u")
-(define_insn_reservation "lvx_xload_lsu_x_nd" 4 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu_x") (eq_attr "variant" "cached,speculate") (match_test "!TARGET_DUAL_LSU")) "lvx_lsu_x_r + lvx_lsu_x2_u")
-(define_insn_reservation "lvx_xload_lsu_y_nd" 4 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu_x2") (eq_attr "variant" "cached,speculate") (match_test "!TARGET_DUAL_LSU")) "lvx_lsu_x2_r + lvx_lsu_x2_u")
+;; An extension load lands as soon as a general-register one: 3.  The extra
+;; cycle into the extension register file is KVX's, not LVX's; xload said 4
+;; until 2026-12-04.
+(define_insn_reservation "lvx_xload_lsu" 3 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_r")
+(define_insn_reservation "lvx_xload_lsu_x" 3 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu_x") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_x_r")
+(define_insn_reservation "lvx_xload_lsu_x2" 3 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu_x2") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_x2_r")
+(define_insn_reservation "lvx_xload_lsu_nd" 3 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu") (eq_attr "variant" "cached,speculate") (match_test "!TARGET_DUAL_LSU")) "lvx_lsu_r + lvx_lsu_x2_u")
+(define_insn_reservation "lvx_xload_lsu_x_nd" 3 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu_x") (eq_attr "variant" "cached,speculate") (match_test "!TARGET_DUAL_LSU")) "lvx_lsu_x_r + lvx_lsu_x2_u")
+(define_insn_reservation "lvx_xload_lsu_y_nd" 3 (and (eq_attr "type" "xload") (eq_attr "issue" "lsu_x2") (eq_attr "variant" "cached,speculate") (match_test "!TARGET_DUAL_LSU")) "lvx_lsu_x2_r + lvx_lsu_x2_u")
 (define_insn_reservation "lvx_load_lsu_auxw" 3 (and (eq_attr "type" "load") (eq_attr "issue" "lsu_auxw") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_auxw_r")
 (define_insn_reservation "lvx_load_lsu_auxw_x" 3 (and (eq_attr "type" "load") (eq_attr "issue" "lsu_auxw_x") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_auxw_x_r")
 (define_insn_reservation "lvx_load_lsu_auxw_x2" 3 (and (eq_attr "type" "load") (eq_attr "issue" "lsu_auxw_x2") (eq_attr "variant" "cached,speculate") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_auxw_x2_r")
