@@ -53,8 +53,16 @@
 (define_insn_reservation "lvx_cache_lsu_x" 1 (and (eq_attr "type" "cache") (eq_attr "issue" "lsu_x")) "lvx_lsu_x_r")
 (define_insn_reservation "lvx_cache_lsu_x2" 1 (and (eq_attr "type" "cache") (eq_attr "issue" "lsu_x2")) "lvx_lsu_x2_r")
 (define_insn_reservation "lvx_cache_lsu2_memw" 1 (and (eq_attr "type" "cache") (eq_attr "issue" "lsu2_memw")) "lvx_lsu2_memw_r")
+;; No lvx_cache_lsu2_memw_x2: a cache operation never carries TWO immediate
+;; extension syllables.  The class existed while a set/way maintenance
+;; operation was encoded with an address operand; lvx-mds 4e6aa8c gave it none,
+;; so LSU2_MEMW_X2 left Reservation.yml and with it both the `issue' value and
+;; the `lvx_lsu2_memw_x2_r' reservation this line named -- genattrtab then
+;; refused the file outright, "unknown value `lsu2_memw_x2' for attribute
+;; `issue''.  That is the failure mode to expect from this file after any
+;; reservation is retired: it pairs (type, issue) by hand against a GENERATED
+;; enumeration, so a dropped class is a build error here and not a silent gap.
 (define_insn_reservation "lvx_cache_lsu2_memw_x" 1 (and (eq_attr "type" "cache") (eq_attr "issue" "lsu2_memw_x")) "lvx_lsu2_memw_x_r")
-(define_insn_reservation "lvx_cache_lsu2_memw_x2" 1 (and (eq_attr "type" "cache") (eq_attr "issue" "lsu2_memw_x2")) "lvx_lsu2_memw_x2_r")
 (define_insn_reservation "lvx_prefetch_lsu" 1 (and (eq_attr "type" "prefetch") (eq_attr "issue" "lsu")) "lvx_lsu_r")
 (define_insn_reservation "lvx_prefetch_lsu_x" 1 (and (eq_attr "type" "prefetch") (eq_attr "issue" "lsu_x")) "lvx_lsu_x_r")
 (define_insn_reservation "lvx_prefetch_lsu_x2" 1 (and (eq_attr "type" "prefetch") (eq_attr "issue" "lsu_x2")) "lvx_lsu_x2_r")
