@@ -37,6 +37,8 @@
   jump,
   ijump,
   sysget,
+  sysiget,
+  sysset,
   xmoveto,
   xmovef,
   xcopy,
