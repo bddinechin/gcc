@@ -80,4 +80,5 @@ stamp-*
 /gcc/config/lvx/lvx-registers.h
 /gcc/config/lvx/lvx-registers.md
 /gcc/config/lvx/scheduling-isa.md
+/gcc/config/lvx/scheduling.md
 /gcc/config/lvx/lvx-issue-table.inc
