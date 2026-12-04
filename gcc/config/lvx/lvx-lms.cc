@@ -13846,7 +13846,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    seq.length (), arcs.length (), hw ? " hwloop" : "",
 		    last_bad ? " -- converged but unverified: " : "",
 		    last_bad ? last_bad : "");
-      if (lvx_lms_delayed_war_drops > 0)
+      if (lvx_lms_delayed_war_drop_on && lvx_lms_delayed_war_drops > 0)
 	lvx_lms_retry_without_delayed_war = true;
       return;
     }
@@ -13918,7 +13918,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* §7tricies.250: a schedule the delayed-read WAR drop made too deep for a
      dropped safelen is abandoned here, before emission, and the loop is
      analysed again without the drop.  */
-  if (!drop_ok && lvx_lms_delayed_war_drops > 0)
+  if (!drop_ok && lvx_lms_delayed_war_drop_on && lvx_lms_delayed_war_drops > 0)
     {
       lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d nstages=%d exceeds"
 		    " dropped safelen %d after the delayed-read WAR drop\n",
