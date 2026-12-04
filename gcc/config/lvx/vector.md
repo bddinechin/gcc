@@ -3895,7 +3895,7 @@
         (float:V8HF (match_operand:V8HI 1 "register_operand" "r")))]
   "LVX_2"
   "floatho.rn %0 = %1"
-  [(set_attr "type" "fcvt")
+  [(set_attr "type" "fcvts")
    (set_attr "issue" "lite")]
 )
 
@@ -3904,7 +3904,7 @@
         (unsigned_float:V8HF (match_operand:V8HI 1 "register_operand" "r")))]
   "LVX_2"
   "floatuho.rn %0 = %1"
-  [(set_attr "type" "fcvt")
+  [(set_attr "type" "fcvts")
    (set_attr "issue" "lite")]
 )
 
@@ -3913,7 +3913,7 @@
         (fix:V8HI (match_operand:V8HF 1 "register_operand" "r")))]
   "LVX_2"
   "fixedho.rz %0 = %1"
-  [(set_attr "type" "fcvt")
+  [(set_attr "type" "fcvts")
    (set_attr "issue" "lite")]
 )
 
@@ -3922,7 +3922,7 @@
         (unsigned_fix:V8HI (match_operand:V8HF 1 "register_operand" "r")))]
   "LVX_2"
   "fixeduho.rz %0 = %1"
-  [(set_attr "type" "fcvt")
+  [(set_attr "type" "fcvts")
    (set_attr "issue" "lite")]
 )
 
@@ -4267,7 +4267,7 @@
                        (match_operand 2 "" "")] UNSPEC_FRINT))]
   "LVX_2"
   "frint<suffix>%2 %0 = %1"
-  [(set_attr "type" "fcvt")
+  [(set_attr "type" "<fcvt_type>")
    (set_attr "issue" "lite")
    (set_attr "length" "4")]
 )
@@ -4278,7 +4278,7 @@
                        (match_operand 2 "" "")] UNSPEC_FROUND))]
   "LVX_2"
   "fround<suffix>%2 %0 = %1"
-  [(set_attr "type" "fcvt")
+  [(set_attr "type" "<fcvt_type>")
    (set_attr "issue" "lite")
    (set_attr "length" "4")]
 )

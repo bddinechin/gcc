@@ -137,6 +137,9 @@
 (define_insn_reservation "lvx_fmuld_lite" 4 (and (eq_attr "type" "fmuld") (eq_attr "issue" "lite")) "lvx_lite_r")
 (define_insn_reservation "lvx_fmuld_lite_x" 4 (and (eq_attr "type" "fmuld") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
 (define_insn_reservation "lvx_fcvt_lite" 4 (and (eq_attr "type" "fcvt") (eq_attr "issue" "lite")) "lvx_lite_r")
+;; The f16 conversions and roundings (fixedho, floatho, frinth, froundho, ...)
+;; are 3 where the f32/f64 ones are 4, as the rest of f16 arithmetic is.
+(define_insn_reservation "lvx_fcvts_lite" 3 (and (eq_attr "type" "fcvts") (eq_attr "issue" "lite")) "lvx_lite_r")
 (define_insn_reservation "lvx_imadd_lite" 2 (and (eq_attr "type" "imadd") (eq_attr "issue" "lite")) "lvx_lite_r")
 (define_insn_reservation "lvx_imadd_lite_x" 2 (and (eq_attr "type" "imadd") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
 (define_insn_reservation "lvx_imadd_lite2" 2 (and (eq_attr "type" "imadd") (eq_attr "issue" "lite2")) "lvx_lite2_r")
@@ -178,7 +181,7 @@
 (define_bypass 1 "lvx_imul_*,lvx_imadd_*"
                  "lvx_store_*,lvx_xstore_*"
                  "lvx_stored_value_bypass_p")
-(define_bypass 2 "lvx_fmuls_*,lvx_fmadds_*"
+(define_bypass 2 "lvx_fmuls_*,lvx_fmadds_*,lvx_fcvts_*"
                  "lvx_store_*,lvx_xstore_*"
                  "lvx_stored_value_bypass_p")
 (define_bypass 3 "lvx_fmuld_*,lvx_fmaddd_*,lvx_fcvt_*"

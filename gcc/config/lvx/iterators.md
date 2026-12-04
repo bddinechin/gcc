@@ -1425,6 +1425,11 @@
 (define_mode_iterator FLOATM [HF SF DF])
 (define_mode_attr fmode [(HF "h") (SF "w") (DF "d")])
 
+;; The latency class of a conversion or rounding: f16 is a cycle faster than
+;; f32 and f64 (scheduling.md, fcvts against fcvt).
+(define_mode_attr fcvt_type [(HF "fcvts") (SF "fcvt") (DF "fcvt")
+                             (V8HF "fcvts") (V4SF "fcvt") (V2DF "fcvt")])
+
 ;; The lane letter of a load-and-splat (lbso/lhso/lwso/ldso): the width of one
 ;; element of the 256-bit vector, whatever the element's type.
 (define_mode_attr lsplat [
