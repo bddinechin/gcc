@@ -630,54 +630,54 @@
 )
 
 (define_insn "lvx_dinvall"
-  [(unspec [(match_operand 0 "noxsaddr_operand" "Aa,Ab,p")] UNSPEC_DINVALL)
+  [(unspec [(match_operand 0 "cacheaddr_operand" "Aa,Ab")] UNSPEC_DINVALL)
    (clobber (mem:BLK (scratch)))]
   ""
   "dinvall%X0 %A0"
-  [(set_attr "length" "4,     8,    12")
-   (set_attr "type" "cache, cache, cache")
-   (set_attr "issue" "lsu, lsu_x, lsu_x2")]
+  [(set_attr "length" "4,     8")
+   (set_attr "type" "cache, cache")
+   (set_attr "issue" "lsu, lsu_x")]
 )
 
 (define_insn "lvx_dtouchl"
-  [(prefetch (match_operand 0 "noxsaddr_operand" "Aa,Ab,p")
+  [(prefetch (match_operand 0 "cacheaddr_operand" "Aa,Ab")
              (const_int 0)
              (const_int 0))]
   ""
   "dtouchl%X0 %A0"
-  [(set_attr "length" "4,     8,    12")
-   (set_attr "type" "cache, cache, cache")
-   (set_attr "issue" "lsu, lsu_x, lsu_x2")]
+  [(set_attr "length" "4,     8")
+   (set_attr "type" "cache, cache")
+   (set_attr "issue" "lsu, lsu_x")]
 )
 
 (define_insn "lvx_dpurgel"
-  [(unspec [(match_operand 0 "noxsaddr_operand" "Aa,Ab,p")] UNSPEC_DPURGEL)
+  [(unspec [(match_operand 0 "cacheaddr_operand" "Aa,Ab")] UNSPEC_DPURGEL)
    (clobber (mem:BLK (scratch)))]
   ""
   "dpurgel%X0 %A0"
-  [(set_attr "length" "4,     8,    12")
-   (set_attr "type" "cache, cache, cache")
-   (set_attr "issue" "lsu, lsu_x, lsu_x2")]
+  [(set_attr "length" "4,     8")
+   (set_attr "type" "cache, cache")
+   (set_attr "issue" "lsu, lsu_x")]
 )
 
 (define_insn "lvx_dflushl"
-  [(unspec [(match_operand 0 "noxsaddr_operand" "Aa,Ab,p")] UNSPEC_DFLUSHL)
+  [(unspec [(match_operand 0 "cacheaddr_operand" "Aa,Ab")] UNSPEC_DFLUSHL)
    (clobber (mem:BLK (scratch)))]
   ""
   "dflushl%X0 %A0"
-  [(set_attr "length" "4,     8,    12")
-   (set_attr "type" "cache, cache, cache")
-   (set_attr "issue" "lsu, lsu_x, lsu_x2")]
+  [(set_attr "length" "4,     8")
+   (set_attr "type" "cache, cache")
+   (set_attr "issue" "lsu, lsu_x")]
 )
 
 (define_insn "lvx_i1invals"
-  [(unspec_volatile [(match_operand 0 "noxsaddr_operand" "Aa,Ab,p")] UNSPEC_I1INVALS)
+  [(unspec_volatile [(match_operand 0 "cacheaddr_operand" "Aa,Ab")] UNSPEC_I1INVALS)
    (clobber (mem:BLK (scratch)))]
   ""
   "i1invals%X0 %A0"
-  [(set_attr "length" "4,     8,    12")
-   (set_attr "type" "cache, cache, cache")
-   (set_attr "issue" "lsu2_memw, lsu2_memw_x, lsu2_memw_x2")]
+  [(set_attr "length" "4,     8")
+   (set_attr "type" "cache, cache")
+   (set_attr "issue" "lsu2_memw, lsu2_memw_x")]
 )
 
 (define_insn "lvx_dinvalsw"
@@ -714,14 +714,14 @@
 )
 
 (define_insn "prefetch"
-  [(prefetch (match_operand 0 "noxsaddr_operand" "Aa,Ab,p")
+  [(prefetch (match_operand 0 "cacheaddr_operand" "Aa,Ab")
              (match_operand 1 "const_int_operand" "")
              (match_operand 2 "const_int_operand" ""))]
   ""
   "dtouchl%X0 %A0"
-  [(set_attr "length" "4,     8,    12")
-   (set_attr "type" "cache, cache, cache")
-   (set_attr "issue" "lsu, lsu_x, lsu_x2")]
+  [(set_attr "length" "4,     8")
+   (set_attr "type" "cache, cache")
+   (set_attr "issue" "lsu, lsu_x")]
 )
 
 (define_insn "lvx_tlbdinval"

@@ -204,13 +204,17 @@
 ;; Reject memory addresses that use the .xs addressing mode.
 ;; Here .xs addressing may appear as (plus (mult (reg) (const_int)) (reg)).
 ;; In that cases addresses will be rejected by address_operand().
-(define_predicate "noxsaddr_operand"
-  (match_test "address_operand (op, mode)")
-{
-  if (GET_CODE (op) == PLUS && GET_CODE (XEXP (op, 0)) == MULT)
-    return false;
-  return true;
-})
+;; The address of a cache-line operation (dflushl, dinvall, dpurgel, dtouchl,
+;; i1invals, and prefetch through dtouchl).  These have two encodings and no
+;; third: reg[reg] in one syllable, and a signed 32-bit offset off a register
+;; in two (the bare register being offset 0).  There is no 64-bit offset form,
+;; unlike the loads, so an address outside both is refused here and the
+;; expander or LRA puts it in a register.  It used to accept any address, and a
+;; 64-bit offset printed as `dtouchl 4886718345[$r0]', which gas rejects.
+(define_predicate "cacheaddr_operand"
+  (and (match_test "address_operand (op, mode)")
+       (ior (match_test "lvx_cacheaddr_regreg_p (op)")
+            (match_test "lvx_cacheaddr_s32_p (op)"))))
 
 ;; The addressing modes of the masked and the atomic memory instructions, which
 ;; are the same two: a bare register (constraint `c') or a 27-bit offset (`d').

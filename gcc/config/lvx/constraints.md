@@ -114,12 +114,13 @@
        (match_test "lvx_has_27bit_immediate_p (op)")))
 
 (define_address_constraint "Aa"
-  "Memory address with 10-bit immediate or register."
+  "Cache-line address in one syllable: register plus register."
   (and (match_test "address_operand (op, mode)")
-       (match_test "lvx_has_10bit_imm_or_reg_p (op)")))
+       (match_test "lvx_cacheaddr_regreg_p (op)")))
 
 (define_address_constraint "Ab"
-  "Memory address with 32-bit immediate."
+  "Cache-line address in two syllables: register plus a signed 32-bit
+   offset, a bare register included."
   (and (match_test "address_operand (op, mode)")
-       (match_test "lvx_has_32bit_immediate_p (op)")))
+       (match_test "lvx_cacheaddr_s32_p (op)")))
 

@@ -5759,6 +5759,28 @@ lvx_has_32bit_immediate_p (rtx x)
   return false;
 }
 
+/* The two addresses a cache-line operation encodes: reg[reg] in one
+   syllable (constraint Aa), and a register plus a signed 32-bit offset in two
+   (Ab), a bare register being that form with offset 0 -- there is no short
+   immediate form, so even 0[$r] is two syllables.  Nothing wider exists.  */
+bool
+lvx_cacheaddr_regreg_p (rtx x)
+{
+  return (GET_CODE (x) == PLUS
+	  && REG_P (XEXP (x, 0)) && REG_P (XEXP (x, 1)));
+}
+
+bool
+lvx_cacheaddr_s32_p (rtx x)
+{
+  if (REG_P (x))
+    return true;
+  return (GET_CODE (x) == PLUS && REG_P (XEXP (x, 0))
+	  && CONST_INT_P (XEXP (x, 1))
+	  && IN_RANGE (INTVAL (XEXP (x, 1)), -(HOST_WIDE_INT_1 << 31),
+		       (HOST_WIDE_INT_1 << 31) - 1));
+}
+
 bool
 lvx_has_64bit_immediate_p (rtx x)
 {
