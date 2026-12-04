@@ -4207,7 +4207,7 @@
   [(set (match_operand:V128F 0 "register_operand" "=r,r")
         (smin:V128F (match_operand:V128F 1 "register_operand" "r,r")
                     (match_operand:V128F 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && !(HAVE_LVX_BUG_FMIN && flag_signaling_nans)"
+  "LVX_2"
   "@
    fminn<suffix> %0 = %1, %2
    fminn<suffix> %0 = %1, %W2"
@@ -4220,7 +4220,7 @@
   [(set (match_operand:V128F 0 "register_operand" "=r,r")
         (smax:V128F (match_operand:V128F 1 "register_operand" "r,r")
                     (match_operand:V128F 2 "reg_or_lane_imm_operand" "r,SXW")))]
-  "LVX_2 && !(HAVE_LVX_BUG_FMAX && flag_signaling_nans)"
+  "LVX_2"
   "@
    fmaxn<suffix> %0 = %1, %2
    fmaxn<suffix> %0 = %1, %W2"

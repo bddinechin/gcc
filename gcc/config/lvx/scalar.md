@@ -2648,7 +2648,7 @@
   [(set (match_operand:HF 0 "register_operand" "=r")
         (smin:HF (match_operand:HF 1 "register_operand" "r")
                  (match_operand:HF 2 "register_operand" "r")))]
-  "!(HAVE_LVX_BUG_FMIN && flag_signaling_nans)"
+  ""
   "fminnh %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")]
@@ -2658,7 +2658,7 @@
   [(set (match_operand:HF 0 "register_operand" "=r")
         (smax:HF (match_operand:HF 1 "register_operand" "r")
                  (match_operand:HF 2 "register_operand" "r")))]
-  "!(HAVE_LVX_BUG_FMAX && flag_signaling_nans)"
+  ""
   "fmaxnh %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")]
@@ -2834,7 +2834,7 @@
   [(set (match_operand:SF 0 "register_operand" "=r")
         (smin:SF (match_operand:SF 1 "register_operand" "r")
                  (match_operand:SF 2 "register_operand" "r")))]
-  "!(HAVE_LVX_BUG_FMIN && flag_signaling_nans)"
+  ""
   "fminnw %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")]
@@ -2844,7 +2844,7 @@
   [(set (match_operand:SF 0 "register_operand" "=r")
         (smax:SF (match_operand:SF 1 "register_operand" "r")
                  (match_operand:SF 2 "register_operand" "r")))]
-  "!(HAVE_LVX_BUG_FMAX && flag_signaling_nans)"
+  ""
   "fmaxnw %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")]
@@ -3111,7 +3111,7 @@
   [(set (match_operand:DF 0 "register_operand" "=r")
         (smin:DF (match_operand:DF 1 "register_operand" "r")
                  (match_operand:DF 2 "register_operand" "r")))]
-  "!(HAVE_LVX_BUG_FMIN && flag_signaling_nans)"
+  ""
   "fminnd %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")]
@@ -3121,7 +3121,7 @@
   [(set (match_operand:DF 0 "register_operand" "=r")
         (smax:DF (match_operand:DF 1 "register_operand" "r")
                  (match_operand:DF 2 "register_operand" "r")))]
-  "!(HAVE_LVX_BUG_FMAX && flag_signaling_nans)"
+  ""
   "fmaxnd %0 = %1, %2"
   [(set_attr "type" "alu")
    (set_attr "issue" "lite")]
