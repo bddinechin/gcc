@@ -80,11 +80,10 @@
 ;; FD=14 and divmod* its 11 from SF=12, both of which this file already has
 ;; right.  It said 24 until 2026-10-16, which is nobody's stage: over-modelling,
 ;; so never a wrong answer, but nine cycles of imaginary latency on the one
-;; instruction a software pipeliner exists to cover.  MDS does not yet declare
-;; it per variant -- Opcode@timing comes from the Behavior's `stage` annotations
-;; and a `.U` load shares its Opcode record with the cached form -- which is why
-;; check-scheduling.py did not catch this: it compares against the cached
-;; figure and only flags latencies that are too *low*.
+;; instruction a software pipeliner exists to cover.
+;; It survived because check-scheduling.py then compared against the cached
+;; figure only; since lvx-mds d472c64 the description declares the write per
+;; variant (Written.U.16) and these rows are judged against 15.
 (define_insn_reservation "lvx_load_uncached_lsu_auxw" 15 (and (eq_attr "type" "load") (eq_attr "issue" "lsu_auxw") (eq_attr "variant" "uncached,preload") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_auxw_r")
 (define_insn_reservation "lvx_load_uncached_lsu_auxw_x" 15 (and (eq_attr "type" "load") (eq_attr "issue" "lsu_auxw_x") (eq_attr "variant" "uncached,preload") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_auxw_x_r")
 (define_insn_reservation "lvx_load_uncached_lsu_auxw_x2" 15 (and (eq_attr "type" "load") (eq_attr "issue" "lsu_auxw_x2") (eq_attr "variant" "uncached,preload") (match_test "TARGET_DUAL_LSU")) "lvx_lsu_auxw_x2_r")
@@ -103,6 +102,15 @@
 (define_insn_reservation "lvx_xstore_lsu_memw_accr" 1 (and (eq_attr "type" "xstore") (eq_attr "issue" "lsu_memw_accr")) "lvx_lsu_memw_accr_r")
 (define_insn_reservation "lvx_xstore_lsu_memw_accr_x" 1 (and (eq_attr "type" "xstore") (eq_attr "issue" "lsu_memw_accr_x")) "lvx_lsu_memw_accr_x_r")
 (define_insn_reservation "lvx_xstore_lsu_memw_accr_x2" 1 (and (eq_attr "type" "xstore") (eq_attr "issue" "lsu_memw_accr_x2")) "lvx_lsu_memw_accr_x2_r")
+;; The atomics' 24 is the same stale figure the uncached loads had, and is not
+;; yet fixed.  The description's latencies (write - read) on lvx_2:
+;;   aload   alb/alh/alw/ald                      3  (write at CR)
+;;   aloadc  alclr{b,h,w,d}                       3  (write at CR)
+;;   atomic  returning, ..._auxw: acswap*, aswap*,
+;;           al{add,and,ior,eor,min,max,minu,maxu,dus}*   15 (write at SR)
+;;   atomic  non-returning, ..._auxr: as<op>*     no register result
+;; check-scheduling lists the first three as over-estimates.  lvx_type_latency[]
+;; in lvx.cc (TYPE_ALOAD/ALOADC/ATOMIC, all 24) must move with these rows.
 (define_insn_reservation "lvx_aload_lsu_memw_auxw" 24 (and (eq_attr "type" "aload") (eq_attr "issue" "lsu_memw_auxw")) "lvx_lsu_memw_auxw_r")
 (define_insn_reservation "lvx_aload_lsu_memw_auxw_x" 24 (and (eq_attr "type" "aload") (eq_attr "issue" "lsu_memw_auxw_x")) "lvx_lsu_memw_auxw_x_r")
 (define_insn_reservation "lvx_aloadc_lsu2_memw_auxw" 24 (and (eq_attr "type" "aloadc") (eq_attr "issue" "lsu2_memw_auxw")) "lvx_lsu2_memw_auxw_r")
