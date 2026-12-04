@@ -155,6 +155,13 @@
 (define_insn_reservation "lvx_jump_bcu2_x" 1 (and (eq_attr "type" "jump") (eq_attr "issue" "bcu2_x")) "lvx_bcu2_x_r")
 (define_insn_reservation "lvx_branch2_bcu2" 5 (and (eq_attr "type" "branch2") (eq_attr "issue" "bcu2")) "lvx_bcu2_r")
 (define_insn_reservation "lvx_sysget_bcu2_tiny_lsu" 1 (and (eq_attr "type" "sysget") (eq_attr "issue" "bcu2_tiny_lsu")) "lvx_bcu2_tiny_lsu_r")
+;; iget reads its register one cycle later than get reads an SFR: 2, not 1.
+(define_insn_reservation "lvx_sysiget_bcu2_tiny_lsu" 2 (and (eq_attr "type" "sysiget") (eq_attr "issue" "bcu2_tiny_lsu")) "lvx_bcu2_tiny_lsu_r")
+;; set is 4 on both its alternatives: the singleton-bundle one (issue all, the
+;; SAB registers) and the BCU2 one.  It was typed all/branch2 and so took
+;; their 5, which is wfxl/wfxm's, not its own.
+(define_insn_reservation "lvx_sysset_all" 4 (and (eq_attr "type" "sysset") (eq_attr "issue" "all")) "lvx_all_r")
+(define_insn_reservation "lvx_sysset_bcu2" 4 (and (eq_attr "type" "sysset") (eq_attr "issue" "bcu2")) "lvx_bcu2_r")
 (define_insn_reservation "lvx_branch_bcu_brrp_nd" 1 (and (eq_attr "type" "branch") (eq_attr "issue" "bcu_brrp") (match_test "!TARGET_DUAL_BCU")) "lvx_bcu_brrp_r + lvx_bcu_x2_u")
 (define_insn_reservation "lvx_branch_bcu_brrp2_nd" 1 (and (eq_attr "type" "branch") (eq_attr "issue" "bcu_brrp2") (match_test "!TARGET_DUAL_BCU")) "lvx_bcu_brrp2_r + lvx_bcu_x2_u")
 (define_insn_reservation "lvx_jump_bcu_xfer_nd" 1 (and (eq_attr "type" "jump") (eq_attr "issue" "bcu_xfer") (match_test "!TARGET_DUAL_BCU")) "lvx_bcu_xfer_r + lvx_bcu_x2_u")

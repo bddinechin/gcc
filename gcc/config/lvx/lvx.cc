@@ -9257,7 +9257,8 @@ static const int lvx_type_latency[] = {
   3,   /* TYPE_ALOAD    */  3,   /* TYPE_ALOADC   */  15,  /* TYPE_ATOMIC   */
   3,   /* TYPE_COPY     */  1,   /* TYPE_CACHE    */  1,   /* TYPE_PREFETCH */
   1,   /* TYPE_BRANCH   */  5,   /* TYPE_BRANCH2  */  1,   /* TYPE_JUMP     */
-  1,   /* TYPE_IJUMP    */  1,   /* TYPE_SYSGET   */  1,   /* TYPE_XMOVETO  */
+  1,   /* TYPE_IJUMP    */  1,   /* TYPE_SYSGET   */  2,   /* TYPE_SYSIGET  */
+  4,   /* TYPE_SYSSET   */  1,   /* TYPE_XMOVETO  */
   3,   /* TYPE_XMOVEF   */  3,   /* TYPE_XCOPY    */  1,   /* TYPE_EXT      */
   3,   /* TYPE_EXT_INT  */  3,   /* TYPE_EXT_FLOAT */
 };
@@ -9845,7 +9846,9 @@ lvx_insn_cost (rtx_insn *insn, bool speed)
   const struct lvx_issue_resources *r
     = &lvx_issue_table[(int) get_attr_issue (insn)];
   int weight = 1;
-  if (get_attr_type (insn) == TYPE_ALL)
+  /* The singleton-bundle class: issue all, whatever the type (set is typed
+     sysset for its latency and still empties a bundle).  */
+  if (get_attr_issue (insn) == ISSUE_ALL)
     weight = 4;
   else if (r->full || r->lsu || r->bcu || r->ext)
     weight = COST_FACTOR (4);

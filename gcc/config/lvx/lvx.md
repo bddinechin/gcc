@@ -53,6 +53,7 @@
          (eq_attr "masked" "yes")
          (eq_attr "type" "branch")
          (eq_attr "type" "sysget")
+         (eq_attr "type" "sysiget")
          (eq_attr "type" "jump")
          (eq_attr "type" "ijump"))
      (const_string "yes")
@@ -481,7 +482,7 @@
    "@
     get %0 = %1
     iget %0"
-  [(set_attr "type" "sysget")
+  [(set_attr "type" "sysget,sysiget")
    (set_attr "issue" "bcu2_tiny_lsu")
    (set_attr "predicable" "no")]
 )
@@ -491,7 +492,7 @@
          (match_operand:ALLP 1 "register_operand" "r,r"))]
    ""
    "set %0 = %1"
-  [(set_attr "type" "all, branch2")
+  [(set_attr "type" "sysset")
    (set_attr "issue" "all, bcu2")
    (set_attr "predicable" "no")]
 )
@@ -501,7 +502,7 @@
          (unspec_volatile:DI [(match_operand:DI 1 "register_operand" "r,r")] UNSPEC_SET))]
    ""
    "set %0 = %1"
-  [(set_attr "type" "all, branch2")
+  [(set_attr "type" "sysset")
    (set_attr "issue" "all, bcu2")
    (set_attr "predicable" "no")]
 )
