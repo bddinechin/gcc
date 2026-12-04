@@ -4161,6 +4161,30 @@ lvx_lms_hold_range (const auto_vec<lvx_lms_lrange_part *> &lr, int root,
 }
 
 
+/* THE RELAXATIONS A LOOP CAN BE ANALYSED AGAIN WITHOUT.  §7tricies.250,
+   §7tricies.252.
+
+   Each removes a constraint the graph used to carry -- an arc, or a range
+   held in its register -- and each can make a loop worse as well as better:
+   a lower RecMII starts the II ladder where no kernel colours, and a
+   renamed range needs a register per instance in flight.  So each is
+   counted per loop (only where it changed the answer), and a loop that
+   fails BEFORE emission while one of them was in effect is analysed again
+   without it, newest first, until it is the graph it had before.  A
+   relaxation can then only help a loop, never cost it one.  */
+static bool lvx_lms_delayed_war_drop_on = true;
+static int lvx_lms_delayed_war_drops;
+static bool lvx_lms_wide_inside_on = true;
+static int lvx_lms_wide_inside_releases;
+static bool lvx_lms_retry_wanted;
+
+static bool
+lvx_lms_relaxed_p (void)
+{
+  return ((lvx_lms_delayed_war_drop_on && lvx_lms_delayed_war_drops > 0)
+	  || (lvx_lms_wide_inside_on && lvx_lms_wide_inside_releases > 0));
+}
+
 static void
 lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		       auto_vec<lvx_lms_lrange_part *> &lr, int *ntie_out,
@@ -4985,6 +5009,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
       for (unsigned e = 0; e < lr[k]->effects.length (); e++)
 	{
 	  unsigned base, top;
+	  bool inside;
 	  int rk;
 
 	  if (lr[k]->effects[e].slot == LVX_LMS_SLOT_INDIRECT)
@@ -4994,6 +5019,23 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  base = lr[k]->regno + lr[k]->effects[e].offset;
 	  top = base + MAX (lr[k]->effects[e].nregs, 1);
 	  rk = lvx_lms_lrange_root (lr, (int) k);
+	  /* A REFERENCE INSIDE ITS OWN RANGE'S SPAN REACHES NOTHING NEW.
+	     §7tricies.252.  This guard exists for a reference WIDER than the
+	     range it is attached to, whose other words nothing accounts.  One
+	     that lies within [regno, regno + nregs) of its own range overlaps
+	     another range only where the two RANGES overlap, and the span loop
+	     above already judges that: an exact overlap is two values of one
+	     tuple and is fine, a partial one is held.  Holding it here as well
+	     held every 256-bit value whose 128-bit halves are read or updated
+	     in place -- `lo' a quad, `mulwq' each pair, `so' the quad --
+	     because the next value of the same quad overlaps the halves'
+	     references; so the store's read stayed ordered before the next
+	     iteration's load, a 17-19 cycle circuit on every vectorized
+	     streaming loop.  Counted, because renaming them costs registers
+	     and the loop may then find no colourable kernel; see
+	     lvx_lms_wide_inside_on.  */
+	  inside = (base >= lr[k]->regno
+		    && top <= lr[k]->regno + MAX (lr[k]->nregs, 1));
 	  for (unsigned j = 0; j < lr.length (); j++)
 	    {
 	      unsigned jlo, jhi;
@@ -5006,6 +5048,11 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		continue;
 	      jlo = lr[j]->regno;
 	      jhi = jlo + MAX (lr[j]->nregs, 1);
+	      if (jlo < top && base < jhi && inside && lvx_lms_wide_inside_on)
+		{
+		  lvx_lms_wide_inside_releases++;
+		  continue;
+		}
 	      if (jlo < top && base < jhi)
 		{
 		  if (dump_file && lvx_lms_probe
@@ -5580,10 +5627,9 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
    respected (s314, s316).  So the drop is counted per loop, and a loop that
    fails in either way BEFORE anything is emitted is analysed once more with
    the drop disabled, which is the graph it had before.  The drop can then
-   only help a loop, never cost it one.  */
-static bool lvx_lms_delayed_war_drop_on = true;
-static int lvx_lms_delayed_war_drops;
-static bool lvx_lms_retry_without_delayed_war;
+   only help a loop, never cost it one.  The state is declared with
+   lvx_lms_relaxed_p, before lvx_lms_build_lranges, which has a relaxation
+   of its own.  */
 
 /* IS A REGISTER ANTI-DEPENDENCE WORTH KEEPING?  §7tricies.29.
 
@@ -13863,8 +13909,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    seq.length (), arcs.length (), hw ? " hwloop" : "",
 		    last_bad ? " -- converged but unverified: " : "",
 		    last_bad ? last_bad : "");
-      if (lvx_lms_delayed_war_drop_on && lvx_lms_delayed_war_drops > 0)
-	lvx_lms_retry_without_delayed_war = true;
+      if (lvx_lms_relaxed_p ())
+	lvx_lms_retry_wanted = true;
       return;
     }
 
@@ -13935,13 +13981,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* §7tricies.250: a schedule the delayed-read WAR drop made too deep for a
      dropped safelen is abandoned here, before emission, and the loop is
      analysed again without the drop.  */
-  if (!drop_ok && lvx_lms_delayed_war_drop_on && lvx_lms_delayed_war_drops > 0)
+  if (!drop_ok && lvx_lms_relaxed_p ())
     {
       lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d nstages=%d exceeds"
-		    " dropped safelen %d after the delayed-read WAR drop\n",
+		    " dropped safelen %d after a relaxation\n",
 		    current_function_name (), loop->num, found, nstageslat,
 		    dropped_safelen);
-      lvx_lms_retry_without_delayed_war = true;
+      lvx_lms_retry_wanted = true;
       return;
     }
 
@@ -17013,20 +17059,37 @@ lvx_lms_pipeline_loops (void)
 			current_function_name (), loop->num,
 			cfeas ? "feasible" : cwhy);
 	  lvx_lms_delayed_war_drops = 0;
-	  lvx_lms_retry_without_delayed_war = false;
+	  lvx_lms_wide_inside_releases = 0;
+	  lvx_lms_retry_wanted = false;
 	  lvx_lms_pipeline_loop (loop, body);
-	  /* §7tricies.250.  Not with -mlms-tied-copy, whose copies are already
-	     in the body and would be inserted a second time.  */
-	  if (lvx_lms_retry_without_delayed_war && !lvx_lms_tied_copy)
+	  /* §7tricies.250, §7tricies.252: newest relaxation first.  Not with
+	     -mlms-tied-copy, whose copies are already in the body and would be
+	     inserted a second time.  */
+	  if (lvx_lms_retry_wanted && !lvx_lms_tied_copy
+	      && lvx_lms_wide_inside_releases > 0)
+	    {
+	      lvx_lms_dump (";; lvx cms: fn=%s loop %d retry holding the %d"
+			    " wide range(s) referenced in parts\n",
+			    current_function_name (), loop->num,
+			    lvx_lms_wide_inside_releases);
+	      lvx_lms_wide_inside_on = false;
+	      lvx_lms_delayed_war_drops = 0;
+	      lvx_lms_retry_wanted = false;
+	      lvx_lms_pipeline_loop (loop, body);
+	    }
+	  if (lvx_lms_retry_wanted && !lvx_lms_tied_copy
+	      && lvx_lms_delayed_war_drops > 0)
 	    {
 	      lvx_lms_dump (";; lvx cms: fn=%s loop %d retry without the %d"
 			    " delayed-read WAR drop(s)\n",
 			    current_function_name (), loop->num,
 			    lvx_lms_delayed_war_drops);
 	      lvx_lms_delayed_war_drop_on = false;
+	      lvx_lms_wide_inside_on = false;
 	      lvx_lms_pipeline_loop (loop, body);
-	      lvx_lms_delayed_war_drop_on = true;
 	    }
+	  lvx_lms_delayed_war_drop_on = true;
+	  lvx_lms_wide_inside_on = true;
 	}
 
       free (body);
