@@ -2370,7 +2370,7 @@
         (unspec:V16HF [(match_operand:V16HF 1 "register_operand" "")
                       (match_operand:V16HF 2 "register_operand" "")
                       (match_operand 3 "" "")] UNSPEC_FMUL))]
-  "HAVE_LVX_MULT_V8HF && reload_completed"
+  "reload_completed"
   [(set (subreg:V8HF (match_dup 0) 0)
         (unspec:V8HF [(subreg:V8HF (match_dup 1) 0)
                       (subreg:V8HF (match_dup 2) 0)
@@ -2398,7 +2398,7 @@
         (unspec:V8SF [(match_operand:V8SF 1 "register_operand" "")
                       (match_operand:V8SF 2 "register_operand" "")
                       (match_operand 3 "" "")] UNSPEC_FMUL))]
-  "HAVE_LVX_MULT_V4SF && reload_completed"
+  "reload_completed"
   [(set (subreg:V4SF (match_dup 0) 0)
         (unspec:V4SF [(subreg:V4SF (match_dup 1) 0)
                       (subreg:V4SF (match_dup 2) 0)
@@ -2449,7 +2449,7 @@
         (unspec:V2SF [(match_operand:V2SF 1 "register_operand" "r")
                       (match_operand:V2SF 2 "register_operand" "r")
                       (match_operand 3 "" "")] UNSPEC_FMULC))]
-  "HAVE_LVX_CPLX_MULT_V2SF"
+  ""
   "fmulwc%3 %0 = %1, %2"
   [(set_attr "type" "fmuld")
    (set_attr "issue" "lite")]
@@ -2469,7 +2469,7 @@
         (unspec:V8SF [(match_operand:V8SF 1 "register_operand" "")
                       (match_operand:V8SF 2 "register_operand" "")
                       (match_operand 3 "" "")] UNSPEC_FMULC))]
-  "HAVE_LVX_CPLX_MULT_V2SF && reload_completed"
+  "reload_completed"
   [(set (subreg:V2SF (match_dup 0) 0)
         (unspec:V2SF [(subreg:V2SF (match_dup 1) 0)
                       (subreg:V2SF (match_dup 2) 0)

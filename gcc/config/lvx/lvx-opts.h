@@ -35,37 +35,9 @@ enum lvx_arch_type
 #define LVX_1 (lvx_arch_name == LVX_ARCH_LVX_1)
 #define LVX_2 (lvx_arch_name == LVX_ARCH_LVX_2)
 
-/* FNARROWWHO and FNARROWDWQ, the vector narrowings: one instruction for a
-   128-bit result, where the scalar FNARROWWH / FNARROWDW take one per lane.
-   Three ISA-description bugs held this at (0) until 2026-09-11 -- a 64-bit
-   destination class for a 128-bit result, a shared encoding, and an
-   execution block that converted lanes 0..3 of eight -- each found by
-   validation/tests/micro/simdfp.c's narrow/widen round trip on the ISS, and
-   each fixed in lvx-mds.  Put this back to (0) and the lane-at-a-time path
-   in trunc<wide><mode>2 takes over.  */
-#define HAVE_LVX_FP_NARROW_VECTOR (1) // fnarrowwho, fnarrowdwq
-
 #define HAVE_LVX_ADDRESSING_XS (0)
 
-/* ABDD/ABDW take registerY or upper27_lower5 and nothing wider, on both
-   cores, so this is unconditional like MULD below.  It used to be (LVX_1),
-   which is how -march=lvx-2 reached the s10/s37/s64 abd patterns.  */
-#define HAVE_LVX_ABD_ONLY_I32_IMMEDIATE (1)
-#define HAVE_LVX_MULD_ONLY_I32_IMMEDIATE (1)
-/* COMPD and CMOVED take one immediate form, upper27_lower5, and they take it
-   on both cores -- Opcode.table has COMPD/CMOVED _registerY_ and
-   _upper27_lower5_ and nothing wider for either lvx_1 or lvx_2.  Gating
-   these on LVX_1 let -march=lvx-2 select the 64-bit-immediate alternatives,
-   which gas rejects ("expected one of [Immediate_lvx_2_wrapped32,
-   RegClass_lvx_2_singleReg]").  */
-#define HAVE_LVX_COMPD_ONLY_I32_IMMEDIATE (1)
-#define HAVE_LVX_CMOVED_MAX_IMMEDIATE_I32 (1)
-
-/* The two CPLX macros a pattern still names: the v2sf complex multiply,
-   which is scalar and real (fmulwc), and the v4sf one whose (0) tells its
-   pattern the ISA no longer has it.  The other CPLX macros went with the
-   64-bit SIMD family or were never read.  */
-#define HAVE_LVX_CPLX_MULT_V2SF (1)
+/* fmulwcp: there is no v4sf complex multiply, only the v2sf fmulwc.  */
 #define HAVE_LVX_CPLX_MULT_V4SF (0)
 
 #define HAVE_LVX_MA_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmma222w -- removed from the ISA
@@ -73,11 +45,6 @@ enum lvx_arch_type
 #define HAVE_LVX_MS_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmms222w -- removed from the ISA
 
 #define HAVE_LVX_MULT_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmm222w -- removed from the ISA
-#define HAVE_LVX_MULT_V2DF (1) // fmuldp
-#define HAVE_LVX_MULT_V4SF (1) // fmulwq
-#define HAVE_LVX_MULT_V8HF (1) // fmulho
-
-#define HAVE_LVX_EXT_CACHED_LOAD (1)
 
 #define HAVE_LVX_EXT_COPY_V1OI (1)
 #define HAVE_LVX_EXT_COPY_V2OI (0) // xcopyx -- removed from the ISA

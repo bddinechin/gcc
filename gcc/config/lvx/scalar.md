@@ -153,7 +153,7 @@
         (minus:SIDI (smax:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>"))
                     (smin:SIDI (match_dup 1) (match_dup 2))))]
-  "HAVE_LVX_ABD_ONLY_I32_IMMEDIATE"
+  ""
   "abd<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -165,7 +165,7 @@
         (minus:SIDI (smax:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
                                (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>"))
                     (smin:SIDI (match_dup 2) (match_dup 1))))]
-  "HAVE_LVX_ABD_ONLY_I32_IMMEDIATE"
+  ""
   "abd<suffix><_sx> %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -1605,7 +1605,7 @@
   [(set (match_operand:DI 0 "register_operand" "=r,r")
         (mult:DI (match_operand:DI 1 "register_operand" "r,r")
                  (match_operand:DI 2 "register_s32_operand" "r,I32")))]
-  "HAVE_LVX_MULD_ONLY_I32_IMMEDIATE"
+  ""
   "muld %0 = %1, %2"
   [(set_attr "type" "imul, imul")
    (set_attr "issue" "lite, lite_x")
