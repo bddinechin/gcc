@@ -18,6 +18,7 @@
   fmuld,
   fmaddd,
   fcvt,
+  fcvts,
   fdotp,
   fdmda,
   fdiv,

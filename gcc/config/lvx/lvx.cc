@@ -9250,7 +9250,8 @@ static const int lvx_type_latency[] = {
   1,   /* TYPE_ALU      */  2,   /* TYPE_IMUL     */  2,   /* TYPE_IMADD    */
   11,  /* TYPE_IDIV     */  3,   /* TYPE_FMULS    */  3,   /* TYPE_FMADDS   */
   4,   /* TYPE_FMULD    */
-  4,   /* TYPE_FMADDD   */  4,   /* TYPE_FCVT     */  4,   /* TYPE_FDOTP    */
+  4,   /* TYPE_FMADDD   */  4,   /* TYPE_FCVT     */  3,   /* TYPE_FCVTS    */
+  4,   /* TYPE_FDOTP    */
   4,   /* TYPE_FDMDA    */  13,  /* TYPE_FDIV     */  3,   /* TYPE_LOAD     */
   3,   /* TYPE_XLOAD    */  1,   /* TYPE_STORE    */  1,   /* TYPE_XSTORE   */
   3,   /* TYPE_ALOAD    */  3,   /* TYPE_ALOADC   */  15,  /* TYPE_ATOMIC   */
@@ -9549,8 +9550,12 @@ lvx_rtx_costs (rtx x, machine_mode mode, int outer_code,
 	bool conversion = (code == FLOAT_EXTEND || code == FLOAT_TRUNCATE
 			   || code == FIX || code == FLOAT
 			   || code == UNSIGNED_FIX || code == UNSIGNED_FLOAT);
+	/* f16 <-> i16 is a cycle faster than the wider conversions.  */
+	bool narrow = (conversion && GET_MODE_UNIT_SIZE (mode) == 2
+		       && GET_MODE_UNIT_SIZE (GET_MODE (XEXP (x, 0))) == 2);
 	*total = float_mode_p || conversion
-	  ? lvx_op_cost (conversion ? TYPE_FCVT : TYPE_ALU, ISSUE_LITE,
+	  ? lvx_op_cost (!conversion ? TYPE_ALU : narrow ? TYPE_FCVTS : TYPE_FCVT,
+			 ISSUE_LITE,
 			 nwords, speed)
 	  : lvx_op_cost (TYPE_ALU, ISSUE_TINY, nwords, speed);
       }

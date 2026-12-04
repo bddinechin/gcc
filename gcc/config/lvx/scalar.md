@@ -3361,7 +3361,7 @@
                         (match_operand 2 "" "")] UNSPEC_FRINT))]
   ""
   "frint<fmode>%2 %0 = %1"
-  [(set_attr "type" "fcvt")
+  [(set_attr "type" "<fcvt_type>")
    (set_attr "issue" "lite")]
 )
 
@@ -3383,7 +3383,7 @@
                         (match_operand 2 "" "")] UNSPEC_FROUND))]
   ""
   "fround<fmode>%2 %0 = %1"
-  [(set_attr "type" "fcvt")
+  [(set_attr "type" "<fcvt_type>")
    (set_attr "issue" "lite")]
 )
 
