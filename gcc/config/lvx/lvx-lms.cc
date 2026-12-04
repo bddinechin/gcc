@@ -8913,7 +8913,8 @@ static bool
 lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 		    const auto_vec<lvx_lms_slot> &slots,
 		    const auto_vec<lvx_lms_lrange_part *> &lr, int loopback,
-		    auto_vec<int> &order, bool *any_rw = NULL)
+		    auto_vec<int> &order, bool *any_rw,
+		    const auto_vec<lvx_lms_node> &nodes)
 {
   /* ANY_RW: did ANY cycle hold a reader-writer pair on one register, cyclic
      or not?  §7tricies.182.  The return value answers the CYCLIC question --
@@ -8980,6 +8981,66 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 	}
       srd.safe_push (rd);
       swr.safe_push (wr);
+    }
+
+  /* A READER ON A LATER NODE OF THE SAME CYCLE CANNOT BE ORDERED.
+     §7tricies.253.
+
+     The runs below are (node, date), and read-before-write is enforced
+     inside one.  A cycle's slots are spread over several nodes, each closed
+     by its jump, and the nodes are emitted in this order: across two of
+     them the pair is a sequential stream, as the comment on the edge set
+     says, and nothing can move the reader across the jump.  So a slot that
+     reads a register a slot on an EARLIER node of the same date writes
+     reads the new value.  The colouring allowed it -- a live interval is
+     [def + 1, last], so a range may be defined in the cycle another is last
+     read -- on the bundle's read-before-write, which a jump in between
+     takes away.
+
+     s315 at -O3 -fno-unroll-loops (TSVC2) is the case: `fcompd r38' on the
+     node of the exit test and `slld ... = r38' reading the previous
+     `zxwd r38' on the node after it, both at one date.  The zxwd's value
+     was then dead in the sequential stream, DCE deleted all sixteen
+     instances, and the loop returned the maximum of the first n - 1
+     elements.
+
+     Reported as the unorderable case, which the colouring answers by
+     CLAIMING the definition cycle -- touching intervals then interfere and
+     the two ranges get different registers.  Slots are in date order, so
+     the scan is over each date's stretch.
+
+     ONLY THE MAIN WALK IS ONE STREAM.  Prologue and kernel nodes follow one
+     another through the not-taken side of each jump; an EPILOGUE node is
+     entered by an exit jump instead, so it is an alternative to the walk's
+     next node, and the same instance can sit on both.  A pair with an
+     epilogue end is not ordered by node number and is left alone -- the
+     first version of this test counted those, and reported an instance
+     reading its own write across the two paths.  */
+  for (unsigned a = 0; a < slots.length (); )
+    {
+      unsigned b = a;
+      while (b < slots.length () && slots[b].date == slots[a].date)
+	b++;
+      for (unsigned p = a; p < b; p++)
+	for (unsigned q = p + 1; q < b; q++)
+	  if (slots[q].node != slots[p].node && (srd[q] & swr[p]) != 0
+	      && slots[p].node >= 0 && slots[q].node >= 0
+	      && (unsigned) slots[p].node < nodes.length ()
+	      && (unsigned) slots[q].node < nodes.length ()
+	      && nodes[slots[p].node].kind != LVX_LMS_NODE_EPILOGUE
+	      && nodes[slots[q].node].kind != LVX_LMS_NODE_EPILOGUE)
+	    {
+	      if (any_rw)
+		*any_rw = true;
+	      if (lvx_lms_probe)
+		lvx_lms_dump (";; lvx cms:   slot order: %d/%d on node %d"
+			      " reads a register %d/%d writes on node %d,"
+			      " date %d\n", slots[q].insn, slots[q].iter,
+			      slots[q].node, slots[p].insn, slots[p].iter,
+			      slots[p].node, slots[p].date);
+	      return false;
+	    }
+      a = b;
     }
 
   /* Each run of slots sharing (node, date), topologically sorted.  */
@@ -10168,7 +10229,8 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
     auto_vec<bool> closed;
 
     *why = "a cycle's reads and writes cannot be linearised";
-    if (!lvx_lms_slot_order (seq, slots, lr, loopback, probe_order))
+    if (!lvx_lms_slot_order (seq, slots, lr, loopback, probe_order, NULL,
+			     nodes))
       return false;
 
     auto_vec<int> closedby, closedat;
@@ -10255,7 +10317,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
   auto_vec<int> order;
 
   *why = "a cycle's reads and writes cannot be linearised";
-  if (!lvx_lms_slot_order (seq, slots, lr, loopback, order))
+  if (!lvx_lms_slot_order (seq, slots, lr, loopback, order, NULL, nodes))
     return false;
   for (unsigned oq = 0; oq < order.length (); oq++)
     {
@@ -14693,7 +14755,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			      loop->num_nodes, &tp, &tslots, &tnodes);
 	  bool torw = false;
 	  bool tlin = lvx_lms_slot_order (seq, tslots, klr, klb, torder,
-					  &torw);
+					  &torw, tnodes);
 	  /* THE TWO TESTS SIDE BY SIDE.  §7tricies.182.  CYCLIC is what
 	     decides today; PAIR is the direct allocation condition.  Reported
 	     per attempt so the two sets can be compared loop by loop before
@@ -15913,7 +15975,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		  auto_vec<int> probe_order;
 
 		  lok = lvx_lms_slot_order (seq, plslots, cglr, cgloopback,
-					    probe_order);
+					    probe_order, NULL, plnodes);
 		}
 		rok2 = lvx_lms_rename_lr_dryrun (seq, plslots, cglr, &subst,
 						 &refused);
