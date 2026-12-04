@@ -35,8 +35,6 @@ enum lvx_arch_type
 #define LVX_1 (lvx_arch_name == LVX_ARCH_LVX_1)
 #define LVX_2 (lvx_arch_name == LVX_ARCH_LVX_2)
 
-#define HAVE_LVX_ADDRESSING_XS (0)
-
 /* fmulwcp: there is no v4sf complex multiply, only the v2sf fmulwc.  */
 #define HAVE_LVX_CPLX_MULT_V4SF (0)
 
@@ -49,32 +47,5 @@ enum lvx_arch_type
 #define HAVE_LVX_EXT_COPY_V1OI (1)
 #define HAVE_LVX_EXT_COPY_V2OI (0) // xcopyx -- removed from the ISA
 #define HAVE_LVX_EXT_COPY_V4OI (0) // xcopyv -- removed from the ISA
-
-/* On the kv3-1 (not applicable to LVX), the instruction fmin/fmax and its derivatives are not compliant
-   with the IEEE-754-2008 definition and should be avoided unless the code does
-   not care about signaling NaNs.
-
-   OpenCL:
-    - fmax: Returns y if x < y, otherwise it returns x. If one
-            argument is a NaN, fmax() returns the other
-            argument. If both arguments are NaNs, fmax()
-            returns a NaN.
-
-    - fmin: Returns y if y < x, otherwise it returns x. If one
-            argument is a NaN, fmin() returns the other argument.
-            If both arguments are NaNs, fmin() returns a NaN.
-
-The implementation guarantees:
-  fmin(sNaN1, sNaN2) = sNaN1
-  fmin(qNaN1, qNaN2) = qNaN1
-  fmin(sNaN, qNaN) = fmin(qNaN, sNaN) = sNaN
-  fmin(sNaN, x) = fmin(x, sNaN) = sNaN
-  fmin(qNaN, x) = fmin(x, qNaN) = x
-  fmin(+0, -0) = fmin(-0, +0) = -0
-  if (x, y) != (0, 0), then fmin(x, y) = fmin(y, x) = (x < y) ? x : y
-which means that unless compliance with signaling NaNs is required we can select
-the instruction.  */
-#define HAVE_LVX_BUG_FMIN (0)
-#define HAVE_LVX_BUG_FMAX (0)
 
 #endif

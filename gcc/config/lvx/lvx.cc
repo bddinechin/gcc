@@ -5712,7 +5712,7 @@ lvx_uniform_lane_imm_value (rtx x)
   return lvx_const_vector_value (x, 0) & 0xFFFFFFFF;
 }
 
-/* Test if X is of the form reg[reg] or .xs reg = reg[reg] or signed10bits[reg]
+/* Test if X is of the form reg[reg] or signed10bits[reg]
  */
 bool
 lvx_has_10bit_imm_or_reg_p (rtx x)
@@ -5727,15 +5727,6 @@ lvx_has_10bit_imm_or_reg_p (rtx x)
    * ld reg = reg[reg]
    */
   if (GET_CODE (x) == PLUS && REG_P (XEXP (x, 0)) && REG_P (XEXP (x, 1)))
-    return true;
-
-  /*
-   * ld.xs reg = reg[reg]
-   */
-  if (HAVE_LVX_ADDRESSING_XS
-      && GET_CODE (x) == PLUS && GET_CODE (XEXP (x, 0)) == MULT
-      && GET_CODE (XEXP (XEXP (x, 0), 1)) == CONST_INT
-      && INTVAL (XEXP (XEXP (x, 0), 1)) > HOST_WIDE_INT_1)
     return true;
 
   return lvx_has_10bit_immediate_p (x);
@@ -7858,19 +7849,6 @@ lvx_legitimate_address_p (machine_mode mode, rtx x, bool strict, code_helper ch 
       && lvx_legitimate_address_register_p (XEXP (x, 1), strict))
     return true;
 
-  /*
-   * ld.xs reg = reg[reg]
-   */
-  if (HAVE_LVX_ADDRESSING_XS
-      && GET_CODE (x) == PLUS
-      && lvx_legitimate_address_register_p (XEXP (x, 1), strict)
-      && GET_CODE (XEXP (x, 0)) == MULT
-      && GET_CODE (XEXP (XEXP (x, 0), 1)) == CONST_INT
-      && INTVAL (XEXP (XEXP (x, 0), 1)) == GET_MODE_SIZE (mode)
-      && lvx_legitimate_address_register_p (XEXP (XEXP (x, 0), 0), strict))
-    // The .xs addressing mode applies to object sizes 2, 4, 8, 16, 32.
-    return GET_MODE_SIZE (mode) > 1 && GET_MODE_SIZE (mode) <= 32;
-
   return false;
 }
 
@@ -7907,26 +7885,6 @@ lvx_legitimize_address (rtx x, rtx oldx ATTRIBUTE_UNUSED,
 
 #undef TARGET_LEGITIMIZE_ADDRESS
 #define TARGET_LEGITIMIZE_ADDRESS lvx_legitimize_address
-
-/* Return true for the .xs addressing modes, else false.  */
-static bool
-lvx_mode_dependent_address_p (const_rtx addr,
-			      addr_space_t space ATTRIBUTE_UNUSED)
-{
-  const_rtx x = addr;
-
-  // Same logic as .xs addressing mode in lvx_print_operand
-  if (HAVE_LVX_ADDRESSING_XS
-      && GET_CODE (x) == PLUS && GET_CODE (XEXP (x, 0)) == MULT
-      && GET_CODE (XEXP (XEXP (x, 0), 1)) == CONST_INT
-      && INTVAL (XEXP (XEXP (x, 0), 1)) > HOST_WIDE_INT_1)
-    return true;
-
-  return false;
-}
-
-#undef TARGET_MODE_DEPENDENT_ADDRESS_P
-#define TARGET_MODE_DEPENDENT_ADDRESS_P lvx_mode_dependent_address_p
 
 static bool
 lvx_legitimate_constant_p (enum machine_mode mode ATTRIBUTE_UNUSED, rtx x)
@@ -9764,14 +9722,8 @@ lvx_address_cost (rtx x, machine_mode mode ATTRIBUTE_UNUSED,
   // RISC-style offset[reg] addressing mode, default cost is zero.
   int cost = 0;
 
-  // Case of .xs reg[reg] addressing mode.
-  if (HAVE_LVX_ADDRESSING_XS
-      && GET_CODE (x) == PLUS && GET_CODE (XEXP (x, 0)) == MULT
-      && GET_CODE (XEXP (XEXP (x, 0), 1)) == CONST_INT)
-    cost = 1;
-
   // Case of reg[reg] addressing mode.
-  else if (GET_CODE (x) == PLUS && REG_P (XEXP (x, 0)) && REG_P (XEXP (x, 1)))
+  if (GET_CODE (x) == PLUS && REG_P (XEXP (x, 0)) && REG_P (XEXP (x, 1)))
     cost = 2;
 
   // Case of 0[reg] addressing mode, prefer reg[reg] if possible.
@@ -11478,18 +11430,9 @@ lvx_print_operand (FILE *file, rtx x, int code)
       return;
 
     case MEM:
-      if (addr_mode)
-	{
-	  if (HAVE_LVX_ADDRESSING_XS)
-	    {
-	      x = XEXP (x, 0);
-	      if (GET_CODE (x) == PLUS && GET_CODE (XEXP (x, 0)) == MULT
-		  && GET_CODE (XEXP (XEXP (x, 0), 1)) == CONST_INT
-		  && INTVAL (XEXP (XEXP (x, 0), 1)) > HOST_WIDE_INT_1)
-		fprintf (file, ".xs");
-	    }
-	}
-      else
+      /* %X, and %V after the variant, would print an addressing-mode
+	 modifier here; LVX has none (no opcode takes the scaled-index .xs).  */
+      if (!addr_mode)
 	{
 	  x = XEXP (x, 0);
 	  if (GET_CODE (x) == UNSPEC)
