@@ -5568,6 +5568,23 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
   return nconf == 0;
 }
 
+/* THE DELAYED-READ WAR DROP OF §7tricies.250, AND ITS WAY BACK.
+
+   Dropping that arc lowers RecMII, which lowers the bound the II ladder
+   starts from, and the ladder climbs only eight intervals.  A loop whose
+   schedules near the new bound all need more registers than there are then
+   finds none, although the interval it had before -- with the arc -- worked:
+   s1244, s251 and s3251 at -O3 went from pipelined at II 47, 24 and 29 to
+   "NO schedule through II=23/24/26 -- kernel not colourable".  The deeper
+   schedule can also overrun a dropped safelen that the shallower one
+   respected (s314, s316).  So the drop is counted per loop, and a loop that
+   fails in either way BEFORE anything is emitted is analysed once more with
+   the drop disabled, which is the graph it had before.  The drop can then
+   only help a loop, never cost it one.  */
+static bool lvx_lms_delayed_war_drop_on = true;
+static int lvx_lms_delayed_war_drops;
+static bool lvx_lms_retry_without_delayed_war;
+
 /* IS A REGISTER ANTI-DEPENDENCE WORTH KEEPING?  §7tricies.29.
 
    The arc is real when the two references END IN THE SAME REGISTER, and the
@@ -5693,8 +5710,12 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 		    && lr[ra]->effects[e].is_def)
 		  db = lr[ra]->effects[e].delayed, hb = true;
 	      }
-	  if (ha && hb && da && !db && lr[ra]->renamed)
-	    return false;
+	  if (lvx_lms_delayed_war_drop_on
+	      && ha && hb && da && !db && lr[ra]->renamed)
+	    {
+	      lvx_lms_delayed_war_drops++;
+	      return false;
+	    }
 	  return true;
 	}
       /* The expansion separates them, which is CHECKED rather than assumed:
@@ -13825,6 +13846,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    seq.length (), arcs.length (), hw ? " hwloop" : "",
 		    last_bad ? " -- converged but unverified: " : "",
 		    last_bad ? last_bad : "");
+      if (lvx_lms_delayed_war_drops > 0)
+	lvx_lms_retry_without_delayed_war = true;
       return;
     }
 
@@ -13891,6 +13914,19 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      as a side effect of a makespan definition, and spanlat >= span always.  */
   int nstageslat = (spanlat + found - 1) / found;
   bool drop_ok = (dropped_safelen == 0 || dropped_safelen >= nstageslat);
+
+  /* §7tricies.250: a schedule the delayed-read WAR drop made too deep for a
+     dropped safelen is abandoned here, before emission, and the loop is
+     analysed again without the drop.  */
+  if (!drop_ok && lvx_lms_delayed_war_drops > 0)
+    {
+      lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d nstages=%d exceeds"
+		    " dropped safelen %d after the delayed-read WAR drop\n",
+		    current_function_name (), loop->num, found, nstageslat,
+		    dropped_safelen);
+      lvx_lms_retry_without_delayed_war = true;
+      return;
+    }
 
   /* Empty modulo cycles.  Bundle formation on LVX is an annotation: asm output
      closes a bundle only where LVX_SCHED2_INSN_STOP is set, and nothing
@@ -16945,7 +16981,21 @@ lvx_lms_pipeline_loops (void)
 	  lvx_lms_dump (";; lvx cms: fn=%s loop %d codegen %s\n",
 			current_function_name (), loop->num,
 			cfeas ? "feasible" : cwhy);
+	  lvx_lms_delayed_war_drops = 0;
+	  lvx_lms_retry_without_delayed_war = false;
 	  lvx_lms_pipeline_loop (loop, body);
+	  /* §7tricies.250.  Not with -mlms-tied-copy, whose copies are already
+	     in the body and would be inserted a second time.  */
+	  if (lvx_lms_retry_without_delayed_war && !lvx_lms_tied_copy)
+	    {
+	      lvx_lms_dump (";; lvx cms: fn=%s loop %d retry without the %d"
+			    " delayed-read WAR drop(s)\n",
+			    current_function_name (), loop->num,
+			    lvx_lms_delayed_war_drops);
+	      lvx_lms_delayed_war_drop_on = false;
+	      lvx_lms_pipeline_loop (loop, body);
+	      lvx_lms_delayed_war_drop_on = true;
+	    }
 	}
 
       free (body);
