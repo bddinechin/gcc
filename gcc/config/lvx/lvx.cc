@@ -10033,9 +10033,12 @@ lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources)
    lvx_sched_resources_full_bundles above, with every demand multiplied by U.
    Kept beside it because the two must round the same way -- the whole point
    of comparing them is the CEILING, and a second spelling of the ceiling is
-   how that goes wrong.  §7tricies.255.  */
+   how that goes wrong.  Which is why this OUTLIVED -munroll-resmii, the
+   decision it was written for: the pipeliner's own unroll analysis was
+   computing the same scaled ceiling with its own macro loop, and that was the
+   second spelling.  It now calls this.  §7tricies.255.  */
 
-static unsigned
+unsigned
 lvx_sched_resources_full_bundles_at (const struct lvx_sched_resources *r,
 				     unsigned u)
 {
@@ -10055,56 +10058,6 @@ lvx_sched_resources_full_bundles_at (const struct lvx_sched_resources *r,
   return result;
 }
 
-/* THE UNROLL FACTOR THAT AMORTISES THE ResMII ROUNDING, or 1 when there is
-   none to amortise.  §7tricies.255 (author).
-
-   ResMII is a ceiling: a counter with demand d and availability a bounds the
-   interval at ceil (d/a), and when a does not divide d that wastes
-   a * ceil (d/a) - d slots in every cycle of every iteration.  Unrolling U
-   times amortises the one rounding over U iterations, so the cost per
-   iteration becomes ResMII (U) / U and descends towards d / a.  Three LSU
-   against an availability of two is 2 cycles per iteration and 3 per two, so
-   a factor of two buys a cycle in four.
-
-   COMPARED PER ITERATION, cross-multiplied to stay in integers, ties to the
-   smaller factor: a factor of 4 saving two cycles per four iterations is
-   worth exactly what a factor of 2 saving one per two is, while costing
-   twice the code and twice the live ranges.
-
-   FACTORS 2 AND 4 ONLY (author): beyond that the peel and the register
-   pressure are paid in full while the amortisation is already most of the way
-   to its limit, the sequence being dominated by its first step.
-
-   WHAT THIS CANNOT SEE, and it matters.  There is no dependence graph here --
-   this runs inside loop2_unroll, BEFORE register allocation -- so RecMII is
-   unknown, and a recurrence-bound loop whose resources happen to round badly
-   looks identical to one that unrolling would help.  Which is why the caller
-   only ever CAPS a factor the unroller already chose and never enables
-   unrolling on its own: being wrong then costs a factor choice among loops
-   that were going to be unrolled anyway, rather than code growth on loops
-   that were not.  The pipeliner's own `unroll=' report is the one that knows
-   RecMII, and it is what says whether this lever paid.  */
-
-static unsigned
-lvx_resmii_unroll_factor (const struct lvx_sched_resources *r)
-{
-  unsigned base = lvx_sched_resources_full_bundles_at (r, 1);
-  unsigned best = 1, best_mii = 0;
-
-  if (base == 0)
-    return 1;
-  for (unsigned u = 2; u <= 4; u <<= 1)
-    {
-      unsigned mii = lvx_sched_resources_full_bundles_at (r, u);
-
-      /* Strictly cheaper per iteration than not unrolling, and than the
-	 factor already chosen: mii/u < base is mii < u * base.  */
-      if (mii < u * base
-	  && (best == 1 || mii * best < best_mii * u))
-	best = u, best_mii = mii;
-    }
-  return best;
-}
 /* Utils }}} */
 
 int
@@ -14645,35 +14598,6 @@ lvx_loop_unroll_adjust (unsigned nunroll, struct loop *loop)
 	  loop->lpt_decision.decision = LPT_UNROLL_STUPID;
 	  loop->lpt_decision.times = nunroll - 1;
 	}
-    }
-
-  /* THE ResMII ROUNDING CAP.  §7tricies.255 (author).  The factor above is a
-     CODE-SIZE target -- fill max_full_bundles worth of bundles -- which is
-     the right instinct for a scalar machine and the wrong one for a modulo
-     schedule: what unrolling buys a pipelined loop is the amortisation of
-     the ResMII CEILING, and that is exhausted at 2 or 4.  Unrolling past the
-     factor the rounding justifies adds code, live ranges and a longer
-     residual peel for no change in the bound.
-
-     A CAP AND NEVER AN ENABLE.  There is no dependence graph here, so RecMII
-     is invisible and a recurrence-bound loop cannot be told from a
-     resource-bound one; capping keeps the cost of that blindness to a factor
-     choice among loops already being unrolled.  When the rounding justifies
-     nothing, nunroll is left exactly as it was rather than forced to 1.  */
-  if (lvx_unroll_resmii && nunroll > 1)
-    {
-      unsigned want = lvx_resmii_unroll_factor (&resources);
-
-      if (want > 1 && want < nunroll)
-	{
-	  if (dump_file)
-	    fprintf (dump_file, "lvx_loop_unroll_adjust: ResMII rounding caps"
-		     " nunroll %d -> %d\n", nunroll, want);
-	  nunroll = want;
-	}
-      else if (dump_file)
-	fprintf (dump_file, "lvx_loop_unroll_adjust: ResMII rounding justifies"
-		 " %d, nunroll %d left alone\n", want, nunroll);
     }
 
   if (dump_file)
