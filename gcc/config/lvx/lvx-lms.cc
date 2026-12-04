@@ -13989,23 +13989,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     int best_mii = 0;
     for (int u = 2; u <= 4; u <<= 1)
       {
-	unsigned resmii = 0;
-
-	if (rate > 0)
-	  resmii = ((unsigned) u * rdem.ninsns_count + rate - 1) / rate;
-#define LVX_LMS_URES(R)							\
-	{								\
-	  unsigned avail = lvx_issue_availability.R;			\
-	  if (avail > 0)						\
-	    {								\
-	      unsigned need = ((unsigned) u * rdem.R##_count + avail - 1)	\
-			      / avail;					\
-	      if (need > resmii)					\
-		resmii = need;						\
-	    }								\
-	}
-	LVX_ISSUE_RESOURCES (LVX_LMS_URES)
-#undef LVX_LMS_URES
+	/* ONE SPELLING OF THE SCALED CEILING.  This used to repeat
+	   lvx_sched_resources_full_bundles_at's macro loop here, which is the
+	   duplication that outlived -munroll-resmii: two places rounding the
+	   same quantity, when the whole comparison IS the rounding.  */
+	unsigned resmii = lvx_sched_resources_full_bundles_at (&rdem,
+							       (unsigned) u);
 	int mii_u = MAX (u * k, (int) resmii);
 	int gain = u * lower - mii_u;
 
@@ -14183,6 +14172,130 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       if (lvx_lms_relaxed_p ())
 	lvx_lms_retry_wanted = true;
       return;
+    }
+
+  /* WHAT WOULD UNFOLDING ACTUALLY BUY?  §7tricies.255 (author).
+     MEASUREMENT ONLY -- it schedules a graph it never emits.
+
+     `unroll=' above predicts from the BOUND: it says MII(u)/u < MII(1), and
+     a bound is not a schedule.  This answers the question the bound cannot,
+     by handing the REAL engine a graph over u iterations and reading back the
+     interval it reaches.  The comparison is II(u)/u against the II this loop
+     actually got, both from the same scheduler.
+
+     THE UNFOLD.  Node (i, c) is instruction i of copy c, 0 <= c < u.  An arc
+     i -> j at distance w becomes, out of copy c, an arc to copy (c + w) mod u
+     at distance (c + w) / u -- the standard retiming of a cyclic graph by u,
+     and the reason u must divide nothing in particular: every arc lands
+     somewhere.  A distance of one becomes an INTRA-BODY arc for u - 1 of the
+     u copies and keeps distance one only where it wraps, which is exactly
+     the freedom unfolding exists to create.
+
+     WHY IT IS MEASURED TWICE, and this is the whole difficulty of doing this
+     AFTER register allocation (§7tricies.255).  Post-RA the u copies name the
+     same hard registers, so copy c + 1's write to r5 collides with copy c's
+     read of it.  Those collisions are already in the graph as REG_WAR and
+     REG_WAW arcs at distance one, and the retiming above faithfully turns
+     them into distance-zero arcs BETWEEN copies -- which serialises the
+     copies and makes the unfold buy nothing at all.  That is not a modelling
+     artefact, it is what the hardware would do to un-renamed code.  So:
+
+       ufii   keeps them: what unfolding alone achieves, with no renaming.
+       ufiir  drops the inter-copy ones: what unfolding achieves if modulo
+              variable expansion renames across copies as well as across
+              stages, which is the transformation the codegen would need.
+
+     The pair brackets the answer, and the gap between them IS the cost of the
+     renaming work.  Dropping an arc is sound only as a measurement: an
+     engine handed ufiir's graph and asked to EMIT would produce code in which
+     copy c + 1 clobbers a value copy c still wants.  Hence no emission here.
+
+     The register pool is not modelled at all, so ufiir is optimistic by
+     whatever renaming cannot be afforded -- an upper bound on an upper
+     bound, which is the honest direction for a figure deciding whether to
+     build the transformation.  */
+  int ufii = 0, ufiir = 0, ufu = 0;
+  if (lvx_lms_unfold_probe && found > 0 && uroll > 1
+      && seq.length () * (unsigned) uroll <= 4096)
+    {
+      int u = uroll;
+      unsigned n = seq.length ();
+
+      ufu = u;
+      for (int pass = 0; pass < 2; pass++)
+	{
+	  bool rename = (pass == 1);
+	  auto_vec<rtx_insn *> useq;
+	  auto_vec<lvx_lms_arc> uarcs;
+	  auto_vec<int> uheight, uprio;
+	  auto_vec<bool> uexit;
+
+	  for (int c = 0; c < u; c++)
+	    for (unsigned i = 0; i < n; i++)
+	      {
+		useq.safe_push (seq[i]);
+		uheight.safe_push (height[i]);
+		uexit.safe_push (c == u - 1 ? exitlive[i] : false);
+	      }
+	  for (unsigned a = 0; a < arcs.length (); a++)
+	    for (int c = 0; c < u; c++)
+	      {
+		struct lvx_lms_arc e = arcs[a];
+		HOST_WIDE_INT t = (HOST_WIDE_INT) c + e.omega;
+		HOST_WIDE_INT dc, dw;
+
+		if (e.src >= n || e.dst >= n || e.omega < 0)
+		  continue;
+		dc = t % u, dw = t / u;
+		/* The renaming arm drops exactly the register anti-arcs the
+		   retiming made intra-body: those are the ones a second name
+		   would remove.  One that still wraps (dw > 0) is the real
+		   loop-carried collision and is kept in both arms.  */
+		if (rename && dw == 0 && dc != c
+		    && (e.kind == LVX_ARC_REG_WAR || e.kind == LVX_ARC_REG_WAW))
+		  continue;
+		e.src = (unsigned) c * n + e.src;
+		e.dst = (unsigned) dc * n + e.dst;
+		e.omega = dw;
+		uarcs.safe_push (e);
+	      }
+
+	  /* The unfolded bound: RecMII scales with u by construction, so only
+	     the resource half can improve.  Start the ladder there.  */
+	  struct lvx_sched_resources udem;
+	  memset (&udem, 0, sizeof (udem));
+	  for (unsigned i = 0; i < useq.length (); i++)
+	    lvx_lms_resources_add (&udem, useq[i]);
+	  int ulower = MAX (u * k, (int) lvx_sched_resources_full_bundles (&udem));
+
+	  struct lvx_lms_problem uprob;
+	  auto_vec<int> ucrit;
+	  memset (&uprob, 0, sizeof (uprob));
+	  uprob.seq = &useq, uprob.arcs = &uarcs, uprob.height = &uheight;
+	  uprob.crit = &ucrit, uprob.livein = prob.livein;
+	  uprob.delta = lvx_lms_delta (uarcs);
+	  uprob.lower = ulower;
+	  uprob.exitlive = &uexit;
+	  uprob.pool = prob.pool;
+
+	  auto_vec<int> usigma;
+	  const char *ubad = NULL;
+	  int upasses = 0, ufound = 0;
+	  void *ust = eng->prepare (&uprob);
+	  for (int t = ulower; t <= ulower + 8 && !ufound; t++)
+	    if (eng->schedule_at_ii (ust, t, usigma, &ubad, &upasses))
+	      ufound = t;
+	  eng->finish (ust);
+	  if (rename)
+	    ufiir = ufound;
+	  else
+	    ufii = ufound;
+	}
+      lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLD u=%d II=%d -> %d/%d"
+		    " (per iter %.2f -> %.2f no-rename, %.2f renamed)\n",
+		    current_function_name (), loop->num, u, found, ufii, ufiir,
+		    (double) found, ufii ? (double) ufii / u : 0.0,
+		    ufiir ? (double) ufiir / u : 0.0);
     }
 
   /* The telling figure is not II against its lower bound but II against ONE

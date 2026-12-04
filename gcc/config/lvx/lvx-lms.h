@@ -376,6 +376,13 @@ lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn);
 extern unsigned
 lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources);
 
+/* The same bound with every demand multiplied by U: ResMII for a body
+   unrolled U times.  One spelling of the scaled ceiling, shared by the
+   pipeliner's unroll analysis.  */
+extern unsigned
+lvx_sched_resources_full_bundles_at (const struct lvx_sched_resources *r,
+				     unsigned u);
+
 extern bool
 lvx_speculatable_p (rtx_insn *insn);
 
