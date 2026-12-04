@@ -102,19 +102,19 @@
 (define_insn_reservation "lvx_xstore_lsu_memw_accr" 1 (and (eq_attr "type" "xstore") (eq_attr "issue" "lsu_memw_accr")) "lvx_lsu_memw_accr_r")
 (define_insn_reservation "lvx_xstore_lsu_memw_accr_x" 1 (and (eq_attr "type" "xstore") (eq_attr "issue" "lsu_memw_accr_x")) "lvx_lsu_memw_accr_x_r")
 (define_insn_reservation "lvx_xstore_lsu_memw_accr_x2" 1 (and (eq_attr "type" "xstore") (eq_attr "issue" "lsu_memw_accr_x2")) "lvx_lsu_memw_accr_x2_r")
-;; The atomics' 24 is the same stale figure the uncached loads had, and is not
-;; yet fixed.  The description's latencies (write - read) on lvx_2:
+;; The atomics' latencies are the description's (write - read) on lvx_2:
 ;;   aload   alb/alh/alw/ald                      3  (write at CR)
 ;;   aloadc  alclr{b,h,w,d}                       3  (write at CR)
 ;;   atomic  returning, ..._auxw: acswap*, aswap*,
 ;;           al{add,and,ior,eor,min,max,minu,maxu,dus}*   15 (write at SR)
 ;;   atomic  non-returning, ..._auxr: as<op>*     no register result
-;; check-scheduling lists the first three as over-estimates.  lvx_type_latency[]
-;; in lvx.cc (TYPE_ALOAD/ALOADC/ATOMIC, all 24) must move with these rows.
-(define_insn_reservation "lvx_aload_lsu_memw_auxw" 24 (and (eq_attr "type" "aload") (eq_attr "issue" "lsu_memw_auxw")) "lvx_lsu_memw_auxw_r")
-(define_insn_reservation "lvx_aload_lsu_memw_auxw_x" 24 (and (eq_attr "type" "aload") (eq_attr "issue" "lsu_memw_auxw_x")) "lvx_lsu_memw_auxw_x_r")
-(define_insn_reservation "lvx_aloadc_lsu2_memw_auxw" 24 (and (eq_attr "type" "aloadc") (eq_attr "issue" "lsu2_memw_auxw")) "lvx_lsu2_memw_auxw_r")
-(define_insn_reservation "lvx_aloadc_lsu2_memw_auxw_x" 24 (and (eq_attr "type" "aloadc") (eq_attr "issue" "lsu2_memw_auxw_x")) "lvx_lsu2_memw_auxw_x_r")
+;; All three were 24 until 2026-12-04, the same stale figure the uncached loads
+;; had.  lvx_type_latency[] in lvx.cc (TYPE_ALOAD/ALOADC/ATOMIC) must move with
+;; these rows.
+(define_insn_reservation "lvx_aload_lsu_memw_auxw" 3 (and (eq_attr "type" "aload") (eq_attr "issue" "lsu_memw_auxw")) "lvx_lsu_memw_auxw_r")
+(define_insn_reservation "lvx_aload_lsu_memw_auxw_x" 3 (and (eq_attr "type" "aload") (eq_attr "issue" "lsu_memw_auxw_x")) "lvx_lsu_memw_auxw_x_r")
+(define_insn_reservation "lvx_aloadc_lsu2_memw_auxw" 3 (and (eq_attr "type" "aloadc") (eq_attr "issue" "lsu2_memw_auxw")) "lvx_lsu2_memw_auxw_r")
+(define_insn_reservation "lvx_aloadc_lsu2_memw_auxw_x" 3 (and (eq_attr "type" "aloadc") (eq_attr "issue" "lsu2_memw_auxw_x")) "lvx_lsu2_memw_auxw_x_r")
 ;; The non-returning atomics: as<op> and the min/max/dus store forms write no
 ;; register, so MDS gives them LSU2_MEMW_AUXR with no AUXW.  Reserving AUXW as
 ;; well -- which they did when they first reused the al<op> issue value -- is
@@ -122,23 +122,23 @@
 ;; These three must be written by hand: md-scheduling.pl generates the
 ;; automaton units and the issue attribute, never which `type' an issue class
 ;; pairs with.
-(define_insn_reservation "lvx_atomic_lsu2_memw_auxr" 24 (and (eq_attr "type" "atomic") (eq_attr "issue" "lsu2_memw_auxr")) "lvx_lsu2_memw_auxr_r")
-(define_insn_reservation "lvx_atomic_lsu2_memw_auxr_x" 24 (and (eq_attr "type" "atomic") (eq_attr "issue" "lsu2_memw_auxr_x")) "lvx_lsu2_memw_auxr_x_r")
-(define_insn_reservation "lvx_atomic_lsu2_memw_auxr_auxw" 24 (and (eq_attr "type" "atomic") (eq_attr "issue" "lsu2_memw_auxr_auxw")) "lvx_lsu2_memw_auxr_auxw_r")
-(define_insn_reservation "lvx_atomic_lsu2_memw_auxr_auxw_x" 24 (and (eq_attr "type" "atomic") (eq_attr "issue" "lsu2_memw_auxr_auxw_x")) "lvx_lsu2_memw_auxr_auxw_x_r")
+(define_insn_reservation "lvx_atomic_lsu2_memw_auxr" 15 (and (eq_attr "type" "atomic") (eq_attr "issue" "lsu2_memw_auxr")) "lvx_lsu2_memw_auxr_r")
+(define_insn_reservation "lvx_atomic_lsu2_memw_auxr_x" 15 (and (eq_attr "type" "atomic") (eq_attr "issue" "lsu2_memw_auxr_x")) "lvx_lsu2_memw_auxr_x_r")
+(define_insn_reservation "lvx_atomic_lsu2_memw_auxr_auxw" 15 (and (eq_attr "type" "atomic") (eq_attr "issue" "lsu2_memw_auxr_auxw")) "lvx_lsu2_memw_auxr_auxw_r")
+(define_insn_reservation "lvx_atomic_lsu2_memw_auxr_auxw_x" 15 (and (eq_attr "type" "atomic") (eq_attr "issue" "lsu2_memw_auxr_auxw_x")) "lvx_lsu2_memw_auxr_auxw_x_r")
 (define_insn_reservation "lvx_imul_lite" 2 (and (eq_attr "type" "imul") (eq_attr "issue" "lite")) "lvx_lite_r")
 (define_insn_reservation "lvx_imul_lite_x" 2 (and (eq_attr "type" "imul") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
 (define_insn_reservation "lvx_imul_lite2" 2 (and (eq_attr "type" "imul") (eq_attr "issue" "lite2")) "lvx_lite2_r")
-(define_insn_reservation "lvx_fmuls_lite" 4 (and (eq_attr "type" "fmuls") (eq_attr "issue" "lite")) "lvx_lite_r")
-(define_insn_reservation "lvx_fmuls_lite_x" 4 (and (eq_attr "type" "fmuls") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
+(define_insn_reservation "lvx_fmuls_lite" 3 (and (eq_attr "type" "fmuls") (eq_attr "issue" "lite")) "lvx_lite_r")
+(define_insn_reservation "lvx_fmuls_lite_x" 3 (and (eq_attr "type" "fmuls") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
 (define_insn_reservation "lvx_fmuld_lite" 4 (and (eq_attr "type" "fmuld") (eq_attr "issue" "lite")) "lvx_lite_r")
 (define_insn_reservation "lvx_fmuld_lite_x" 4 (and (eq_attr "type" "fmuld") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
 (define_insn_reservation "lvx_fcvt_lite" 4 (and (eq_attr "type" "fcvt") (eq_attr "issue" "lite")) "lvx_lite_r")
 (define_insn_reservation "lvx_imadd_lite" 2 (and (eq_attr "type" "imadd") (eq_attr "issue" "lite")) "lvx_lite_r")
 (define_insn_reservation "lvx_imadd_lite_x" 2 (and (eq_attr "type" "imadd") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
 (define_insn_reservation "lvx_imadd_lite2" 2 (and (eq_attr "type" "imadd") (eq_attr "issue" "lite2")) "lvx_lite2_r")
-(define_insn_reservation "lvx_fmadds_lite" 4 (and (eq_attr "type" "fmadds") (eq_attr "issue" "lite")) "lvx_lite_r")
-(define_insn_reservation "lvx_fmadds_lite_x" 4 (and (eq_attr "type" "fmadds") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
+(define_insn_reservation "lvx_fmadds_lite" 3 (and (eq_attr "type" "fmadds") (eq_attr "issue" "lite")) "lvx_lite_r")
+(define_insn_reservation "lvx_fmadds_lite_x" 3 (and (eq_attr "type" "fmadds") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
 (define_insn_reservation "lvx_fmaddd_lite" 4 (and (eq_attr "type" "fmaddd") (eq_attr "issue" "lite")) "lvx_lite_r")
 (define_insn_reservation "lvx_fmaddd_lite_x" 4 (and (eq_attr "type" "fmaddd") (eq_attr "issue" "lite_x")) "lvx_lite_x_r")
 (define_insn_reservation "lvx_branch_bcu_brrp" 1 (and (eq_attr "type" "branch") (eq_attr "issue" "bcu_brrp") (match_test "TARGET_DUAL_BCU")) "lvx_bcu_brrp_r")
