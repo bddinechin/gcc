@@ -5655,9 +5655,48 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 	 path.  Now they are one live range, and dropping their output
 	 dependence let two writers of one register share a cycle -- an
 	 intra-cycle circuit, which is the symptom that went from nine loops
-	 to thirteen.  */
+	 to thirteen.
+
+	 BUT OMEGA ZERO IS NOT ALWAYS THE SAME INSTANCE.  §7tricies.250.  A
+	 DELAYED read in iteration I reads instance I - 1 -- the value the
+	 previous iteration's write left -- so a WAR from it to an undelayed
+	 killing write later in the same body relates instance I - 1 to
+	 instance I: one iteration apart, exactly the loop-carried case the
+	 expansion separates.  That is the ordinary induction variable whose
+	 increment closes the body, `ld = r7[r2]; ...; sd r7[r3] = ...;
+	 r7 = r7 + 8': the WAR from the store's read to the increment was
+	 kept, and it closed a circuit load -> fmul -> store -> increment ->
+	 next load of 19 cycles (RecMII 19 against ResMII 1) that only RTL
+	 unrolling amortised.  Base+displacement bodies escaped because sched2
+	 had already hoisted the increment above the uses, adjusting their
+	 displacements, which makes the reads undelayed; an index use has no
+	 displacement, so the increment stays last.
+
+	 The general statement is the distance between the instances, D =
+	 OMEGA + DELAYED (src) - DELAYED (dst).  Only the one case that was
+	 kept and is D = 1 is admitted here: OMEGA 0, the source delayed and
+	 the destination not.  Every other disagreement stays as
+	 §7tricies.115 decides it below, and the drop is verified like every
+	 same-range drop, by LIFE <= P2UNROLL * II in
+	 lvx_lms_verify_lr_antidep (§7tricies.79).  */
       if (omega == 0)
-	return true;
+	{
+	  bool da = false, db = false, ha = false, hb = false;
+
+	  if (ia != ~0u && ib != ~0u)
+	    for (unsigned e = 0; e < lr[ra]->effects.length (); e++)
+	      {
+		if (lr[ra]->effects[e].insn == ia && !ha
+		    && lr[ra]->effects[e].is_def == src_is_def)
+		  da = lr[ra]->effects[e].delayed, ha = true;
+		if (lr[ra]->effects[e].insn == ib && !hb
+		    && lr[ra]->effects[e].is_def)
+		  db = lr[ra]->effects[e].delayed, hb = true;
+	      }
+	  if (ha && hb && da && !db && lr[ra]->renamed)
+	    return false;
+	  return true;
+	}
       /* The expansion separates them, which is CHECKED rather than assumed:
 	 lvx_lms_verify_lr_antidep requires LIFE <= P2UNROLL * II for every
 	 renamed live range, and that inequality is exactly the statement that
