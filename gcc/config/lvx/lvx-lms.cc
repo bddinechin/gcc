@@ -15352,7 +15352,21 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      threaded in from before make_nodes, not a null check -- a null check
      would silently drop a range's exit_live flag and miscompile instead of
      crashing.  So the default waits for the boundary, not for another patch.  */
-  if (lvx_lms_codegen && pl.ok && nstages >= 2)
+  /* AN UNSOUND SCHEDULE IS NOT EMITTED.  §7tricies.251.
+
+     DROP_OK was written on 2026-10-21, when this framework only analysed:
+     "the probe REJECTS the schedule unless safelen >= nstages" meant the
+     verdict word at the end of the summary line.  Codegen arrived a week
+     later (4540f05f79a) with this gate, and DROP_OK never joined it, so a
+     schedule that had dropped a memory dependence nearer than the
+     iterations it keeps in flight was emitted all the same.  The loop stays
+     unpipelined instead -- slower, never wrong.  */
+  if (lvx_lms_codegen && pl.ok && nstages >= 2 && !drop_ok)
+    lvx_lms_dump (";; lvx cms: fn=%s loop %d not emitted: II=%d nstages=%d"
+		  " overlaps a memory dependence dropped at distance %d\n",
+		  current_function_name (), loop->num, found, nstageslat,
+		  dropped_safelen);
+  if (lvx_lms_codegen && pl.ok && nstages >= 2 && drop_ok)
     {
       /* RECORD, do not transform: the loop structures are finalized before
 	 anything is built (§7quinquies.10), so what is captured is raw basic
