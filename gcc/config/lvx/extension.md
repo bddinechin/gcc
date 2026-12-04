@@ -133,7 +133,7 @@
 (define_insn "*mov<mode>"
   [(set (match_operand:X256 0 "nonimmediate_operand" "=x,x,x,x,a,b,m,r,x,r")
         (match_operand:X256 1 "nonimmediate_operand"  "x,a,b,m,x,x,x,x,r,r"))]
-  "LVX_2 && (HAVE_LVX_EXT_CACHED_LOAD)"
+  "LVX_2"
   {
     switch (which_alternative)
       {

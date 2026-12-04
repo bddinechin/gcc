@@ -33,8 +33,7 @@
           (match_operand:DI 3 "lvx_r_s10_s32_s64_operand" "")]))]
   ""
   {
-    if (HAVE_LVX_COMPD_ONLY_I32_IMMEDIATE
-        && !register_s32_operand (operands[3], VOIDmode))
+    if (!register_s32_operand (operands[3], VOIDmode))
       {
         rtx operand_3 = gen_reg_rtx (DImode);
         emit_move_insn (operand_3, operands[3]);
@@ -48,7 +47,7 @@
         (match_operator:DI 1 "comparison_operator"
          [(match_operand:DI 2 "register_operand" "r,r")
           (match_operand:DI 3 "register_s32_operand" "r,I32")]))]
-  "HAVE_LVX_COMPD_ONLY_I32_IMMEDIATE"
+  ""
   "compd.%1 %0 = %2, %3"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -104,7 +103,7 @@
             (match_operand:DI 1 "register_operand" "r,r")
             (match_operand:DI 2 "register_s32_operand" "r,I32"))
           (const_int 0)))]
-  "HAVE_LVX_COMPD_ONLY_I32_IMMEDIATE"
+  ""
   "compd.any %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -133,7 +132,7 @@
             (match_operand:DI 1 "register_operand" "r,r")
             (match_operand:DI 2 "register_s32_operand" "r,I32"))
           (const_int 0)))]
-  "HAVE_LVX_COMPD_ONLY_I32_IMMEDIATE"
+  ""
   "compd.none %0 = %1, %2"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -1050,7 +1049,7 @@
                                                 (const_int 0)])
                              (match_operand:FITGPR 1 "<FITGPR:imm32pred>" "r,<FITGPR:imm32cons>")
                              (match_operand:FITGPR 4 "register_operand" "0,0")))]
-  "HAVE_LVX_CMOVED_MAX_IMMEDIATE_I32"
+  ""
   "cmoved.<SIDI:suffix>%2z %3? %0 = %1"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -1065,7 +1064,7 @@
                                    (const_int 0))
                              (match_operand:FITGPR 1 "<FITGPR:imm32pred>" "r,<FITGPR:imm32cons>")
                              (match_operand:FITGPR 3 "register_operand" "0,0")))]
-  "HAVE_LVX_CMOVED_MAX_IMMEDIATE_I32"
+  ""
   "cmoved.<EQNE:evenodd> %2? %0 = %1"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -1617,7 +1616,7 @@
        (const_int 0)])
      (set (match_operand:FITGPR 0 "register_operand" "=r,r")
           (match_operand:FITGPR 1 "<FITGPR:imm32pred>" "r,<FITGPR:imm32cons>")))]
-  "HAVE_LVX_CMOVED_MAX_IMMEDIATE_I32"
+  ""
   "cmoved.<SIDI:suffix>%2z %3? %0 = %1"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
@@ -1633,7 +1632,7 @@
            (const_int 0))
      (set (match_operand:FITGPR 0 "register_operand" "=r,r")
           (match_operand:FITGPR 1 "<FITGPR:imm32pred>" "r,<FITGPR:imm32cons>")))]
-  "HAVE_LVX_CMOVED_MAX_IMMEDIATE_I32"
+  ""
   "cmoved.<EQNE:evenodd> %2? %0 = %1"
   [(set_attr "type" "alu, alu")
    (set_attr "issue" "tiny, tiny_x")
