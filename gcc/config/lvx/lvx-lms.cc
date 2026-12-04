@@ -5512,7 +5512,38 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
 	     Still skipping the invariant check below, and that is not an
 	     oversight: a held range's P2UNROLL is 1 by construction rather
 	     than derived from its LIFE, so LIFE <= P2UNROLL * II is not a
-	     statement about it.  §7tricies.92.  */
+	     statement about it.  §7tricies.92.
+
+	     BUT ONE NAME FOR A LIFE LONGER THAN II IS A COLLISION WITH
+	     ITSELF.  §7tricies.254.  The occupancy below lays the range out at
+	     every iteration offset, and a life above II makes instance I + 1's
+	     definition land inside instance I's life -- in its one register.
+	     The test that follows reports only a DIFFERENT root, so that went
+	     unseen, and the paragraph above, true about the invariant, was
+	     read as if it were true about this.  TSVC2 s123 vectorized at -O3:
+	     `ld r7 = c[i]', a guarded `faddd r7 = r7, r0', a guarded
+	     `sd a[j] = r7', held because the predicated write is a partial
+	     definition, life 26 at II 20 -- the next iteration's load
+	     overwrote r7 six cycles before the store read it, and every fourth
+	     odd element of a[] was stored as c[i] without its product.  A range
+	     the body never defines is one value for the whole loop and cannot
+	     collide with itself, so only a defined one is tested.  */
+	  {
+	    bool defined = false;
+
+	    for (unsigned e = 0; e < g->effects.length () && !defined; e++)
+	      defined = g->effects[e].is_def;
+	    if (defined && life > ii)
+	      {
+		if (nconf == 0)
+		  {
+		    *first_a = *first_b = root;
+		    *first_reg = (int) g->regno;
+		    *first_cycle = d;
+		  }
+		nconf++, nheld++;
+	      }
+	  }
 	  for (int cp = 0; cp < kunroll; cp++)
 	    for (int t = 0; t < life; t++)
 	      {
@@ -12499,66 +12530,80 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	  if (lvx_insn_defs_regno_p (seq[q], regno))
 	    continue;
 
-	  for (unsigned i = q + 1; i < n && p < 0; i++)
-	    if (lvx_insn_defs_regno_p (seq[i], regno))
-	      p = (int) i;
-	  if (p < 0)
+	  /* THE KILLING DEFINITION, AND PAST IT WHILE ITS ARC IS DROPPED.
+	     §7tricies.254.  An arc to the killing definition only is enough
+	     because that definition is ordered before every later one by the
+	     output dependences -- but only while the arc to it EXISTS.  When
+	     renaming gives the killing write a name of its own the arc is
+	     dropped (§7tricies.126), rightly for that write, and the next
+	     write to reuse the register is then ordered after this read by
+	     nothing: the WAW from the renamed write to it is dropped too, or
+	     never relates this read at all.  TSVC2 s123 vectorized: the store
+	     `sd a[j] = r7' (insn 15) read a held range whose killing write was
+	     a renamed one at insn 57 of a later unrolled copy, and the write
+	     that really reused r7 -- the next iteration's load at insn 3 --
+	     overtook the store.  So the walk goes on to the next definition
+	     whenever an arc is dropped, and stops at the first it keeps, or
+	     after one turn of the body.  */
+	  for (unsigned k = 1; k < n; k++)
 	    {
-	      for (unsigned i = 0; i < n && p < 0; i++)
-		if (lvx_insn_defs_regno_p (seq[i], regno))
-		  p = (int) i;
-	      w = 1;
-	    }
-	  if (p < 0)
-	    continue;
+	      unsigned i = (q + k) % n;
 
-	  /* A PARTIAL KILLING WRITE KEEPS ITS ARC, AS ON THE WAW PATH.
-	     §7tricies.116.  That path has guarded against this since
-	     §7tricies.29 -- a partial write "leaves part of the old value in
-	     place, which no live range question captures" -- and this one
-	     never did, though the reasoning is the same and does not depend on
-	     the arc's kind.  A partial write does not fully define its name's
-	     instance: the bytes it does not write still hold what that name
-	     held before, which belongs to a DIFFERENT instance, so the
-	     expansion does not separate the two references however far apart
-	     their iterations are.  */
-	  {
-	    bool wpartial = false;
-
-	    lvx_insn_defs_regno_p (seq[p], regno, &wpartial);
-	    if (wpartial)
-	      {
-		awhy[2]++;
-		lvx_lms_push_arc (arcs, q, (unsigned) p,
-				  lvx_arc_latency (seq[q], seq[p],
-						   REG_DEP_ANTI),
-				  w, LVX_ARC_REG_WAR);
+	      if (!lvx_insn_defs_regno_p (seq[i], regno))
 		continue;
+	      p = (int) i;
+	      w = (i < q) ? 1 : 0;
+
+	      /* A PARTIAL KILLING WRITE KEEPS ITS ARC, AS ON THE WAW PATH.
+		 §7tricies.116.  That path has guarded against this since
+		 §7tricies.29 -- a partial write "leaves part of the old value
+		 in place, which no live range question captures" -- and this
+		 one never did, though the reasoning is the same and does not
+		 depend on the arc's kind.  A partial write does not fully
+		 define its name's instance: the bytes it does not write still
+		 hold what that name held before, which belongs to a DIFFERENT
+		 instance, so the expansion does not separate the two
+		 references however far apart their iterations are.  */
+	      {
+		bool wpartial = false;
+
+		lvx_insn_defs_regno_p (seq[p], regno, &wpartial);
+		if (wpartial)
+		  {
+		    awhy[2]++;
+		    lvx_lms_push_arc (arcs, q, (unsigned) p,
+				      lvx_arc_latency (seq[q], seq[p],
+						       REG_DEP_ANTI),
+				      w, LVX_ARC_REG_WAR);
+		    break;
+		  }
 	      }
-	  }
 
-	  /* Only where renaming cannot remove it, which is a question about
-	     the LIVE RANGES the two references belong to (§7tricies.29) and not
-	     about the killing instruction's shape.  It was
-	     `lvx_insn_def_reads_dest_p (seq[p])', an approximation of
-	     `one live range' -- and that predicate was answering FALSE for every
-	     instruction, so no register anti-dependence was kept at all.  */
-	  if (!lvx_lms_antidep_real_p
-		 (lrange,
-		  lvx_lms_lrange_of (lrange, q,
-				     lvx_lms_reg_index (PATTERN (seq[q]),
-							DF_REF_LOC (use)),
-				     NULL),
-		  lvx_lms_lrange_def_of (lrange, (unsigned) p, regno), awhy,
-		  w, q, (unsigned) p))
-	    {
-	      ndrop++;
-	      continue;
+	      /* Only where renaming cannot remove it, which is a question
+		 about the LIVE RANGES the two references belong to
+		 (§7tricies.29) and not about the killing instruction's shape.
+		 It was `lvx_insn_def_reads_dest_p (seq[p])', an approximation
+		 of `one live range' -- and that predicate was answering FALSE
+		 for every instruction, so no register anti-dependence was
+		 kept at all.  */
+	      if (!lvx_lms_antidep_real_p
+		     (lrange,
+		      lvx_lms_lrange_of (lrange, q,
+					 lvx_lms_reg_index (PATTERN (seq[q]),
+							    DF_REF_LOC (use)),
+					 NULL),
+		      lvx_lms_lrange_def_of (lrange, (unsigned) p, regno),
+		      awhy, w, q, (unsigned) p))
+		{
+		  ndrop++;
+		  continue;
+		}
+
+	      lvx_lms_push_arc (arcs, q, (unsigned) p,
+				lvx_arc_latency (seq[q], seq[p], REG_DEP_ANTI),
+				w, LVX_ARC_REG_WAR);
+	      break;
 	    }
-
-	  lvx_lms_push_arc (arcs, q, (unsigned) p,
-			    lvx_arc_latency (seq[q], seq[p], REG_DEP_ANTI),
-			    w, LVX_ARC_REG_WAR);
 	}
     }
 
@@ -12579,45 +12624,49 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	  int q = -1;
 	  HOST_WIDE_INT w = 0;
 
-	  for (unsigned i = p + 1; i < n && q < 0; i++)
-	    if (lvx_insn_defs_regno_p (seq[i], regno))
+	  /* PAST A DROPPED ONE, AS ON THE WAR PATH.  §7tricies.254.  Chaining
+	     consecutive definitions orders them all only while every link
+	     exists; a link dropped because the next write is renamed leaves
+	     the write after it -- the one that reuses this register --
+	     unordered against this one.  */
+	  for (unsigned k = 1; k < n; k++)
+	    {
+	      unsigned i = (p + k) % n;
+
+	      if (!lvx_insn_defs_regno_p (seq[i], regno))
+		continue;
 	      q = (int) i;
-	  if (q < 0)
-	    {
-	      for (unsigned i = 0; i < n && q < 0; i++)
-		if (lvx_insn_defs_regno_p (seq[i], regno))
-		  q = (int) i;
-	      w = 1;
+	      w = (i < p) ? 1 : 0;
+
+	      /* Only where renaming cannot remove it.  Two full, unconditional
+	         writes to one register with no read between them are independent
+	         once each has its own register; it is only when a write reads its
+	         own destination that the later result depends on the earlier --
+	         and `reads its own destination' is what puts the two references in
+	         ONE LIVE RANGE, which is the question actually asked (§7tricies.29).
+
+	         The shape test was also an OR over the two instructions, so one
+	         in-place write kept the arc to a plain full write that the
+	         expansion does separate: 20 of 113 kept arcs on the PolyBench
+	         loops were of that kind.  A partial write still keeps its arc
+	         unconditionally -- it leaves part of the old value in place,
+	         which no live range question captures.  */
+	      if (!partial
+		  && !lvx_lms_antidep_real_p
+			(lrange, lvx_lms_lrange_def_of (lrange, p, regno),
+			 lvx_lms_lrange_def_of (lrange, (unsigned) q, regno),
+			 awhy, w, p, (unsigned) q, true))
+		{
+		  ndrop++;
+		  continue;
+		}
+
+	      lvx_lms_push_arc (arcs, p, (unsigned) q,
+				lvx_arc_latency (seq[p], seq[q],
+						 REG_DEP_OUTPUT),
+				w, LVX_ARC_REG_WAW);
+	      break;
 	    }
-	  if (q < 0 || (unsigned) q == p)
-	    continue;
-
-	  /* Only where renaming cannot remove it.  Two full, unconditional
-	     writes to one register with no read between them are independent
-	     once each has its own register; it is only when a write reads its
-	     own destination that the later result depends on the earlier --
-	     and `reads its own destination' is what puts the two references in
-	     ONE LIVE RANGE, which is the question actually asked (§7tricies.29).
-
-	     The shape test was also an OR over the two instructions, so one
-	     in-place write kept the arc to a plain full write that the
-	     expansion does separate: 20 of 113 kept arcs on the PolyBench
-	     loops were of that kind.  A partial write still keeps its arc
-	     unconditionally -- it leaves part of the old value in place,
-	     which no live range question captures.  */
-	  if (!partial
-	      && !lvx_lms_antidep_real_p
-		    (lrange, lvx_lms_lrange_def_of (lrange, p, regno),
-		     lvx_lms_lrange_def_of (lrange, (unsigned) q, regno),
-		     awhy, w, p, (unsigned) q, true))
-	    {
-	      ndrop++;
-	      continue;
-	    }
-
-	  lvx_lms_push_arc (arcs, p, (unsigned) q,
-			    lvx_arc_latency (seq[p], seq[q], REG_DEP_OUTPUT),
-			    w, LVX_ARC_REG_WAW);
 	}
     }
 
