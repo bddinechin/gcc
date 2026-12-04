@@ -13894,6 +13894,166 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   }
   LVX_ISSUE_RESOURCES (LVX_LMS_TIGHT)
 #undef LVX_LMS_TIGHT
+
+  /* WOULD UNROLLING LOWER THE II PER ITERATION?  §7tricies.255 (author).
+     MEASUREMENT ONLY: this decides nothing, it sizes the opportunity.
+
+     THE ONE REASON UNROLLING CAN HELP A MODULO SCHEDULE is that ResMII is a
+     CEILING.  A resource with demand d and availability a bounds II at
+     ceil (d / a), and when a does not divide d that ceiling wastes
+     a * ceil (d/a) - d slots in every single cycle of every iteration,
+     for ever.  Unrolling u times amortises the one rounding over u
+     iterations: the bound becomes ceil (u*d / a) and the cost per iteration
+     ceil (u*d / a) / u, which falls towards d / a.  A loop demanding 3 LSU
+     of 2 pays 2 cycles per iteration and 3 per two iterations, so unrolling
+     by two buys a cycle in four -- 25%, from nothing but arithmetic.
+
+     AND THE ONE REASON IT CANNOT is that RecMII is NOT a ceiling of that
+     kind.  Unrolling u times multiplies a recurrence circuit's latency by u
+     and its distance in unrolled iterations stays 1, so RecMII (u) = u *
+     RecMII and the cost per iteration is unchanged.  Nothing is amortised
+     because nothing was rounded.
+
+     Both facts fall out of ONE comparison and need no special case, which is
+     why it is written this way:
+
+         gain (u) = u * MII (1) - MII (u),   MII (u) = max (u*k, ResMII (u))
+
+     A recurrence-bound loop has MII (1) = k, so u * MII (1) = u*k <= MII (u)
+     and the gain is never positive -- the test refuses it without being told
+     to.  A resource-bound loop with no rounding waste has ResMII (u) = u*r
+     exactly, and again no gain.  So a positive gain IS "ResMII-bound with a
+     demand that is not a multiple of the availability", stated once.
+
+     FACTORS 2 AND 4 ONLY (author).  Beyond that the residual peel, the
+     register pressure and the code growth are paid in full while the
+     amortisation is already most of the way to its limit: the sequence
+     ceil (u*d/a) / u is dominated by its first step, and u = 4 reaches
+     within a quarter of the d/a floor for every a this machine has (a <= 4).
+     The factor must also stay a power of two for the existing kernel to
+     work at all -- the preheader peels count % kunroll with a mask and takes
+     count / kunroll trips with a shift (§7quater.5), and the interference
+     graph's name counts must divide it.
+
+     THE WIDER-ACCESS CASE IS DIFFERENT IN KIND and is reported separately.
+     If a unit-stride access steps by exactly its own width, then u
+     consecutive iterations touch u CONTIGUOUS elements, and the unrolled
+     body can issue one access of u * width instead of u accesses: 2 x 64 ->
+     128 (ld/sd -> lq/sq), 2 x 128 -> 256 (lq/sq -> lo/so).  That removes
+     u - 1 LSU slots per access per u iterations, which is a second,
+     multiplicative reduction on top of the rounding one -- but only where
+     the LSU class is what binds ResMII, since removing demand from a counter
+     that is not the maximum buys nothing.  So UCOAL is reported beside the
+     binding resource, and UWIDE is what the coalescing alone would take off
+     the binding counter.
+
+     WHAT THIS DELIBERATELY DOES NOT CLAIM.  Alignment: the peel aligns the
+     TRIP COUNT, not the address, so a 2 x 64 -> 128 coalesce needs the base
+     to be 16-byte aligned and this does not know that.  So UCOAL counts
+     accesses whose STRIDE permits coalescing and says nothing about whether
+     the wider form is legal on the actual pointer.  It is an upper bound on
+     the opportunity, which is the honest direction for a figure that exists
+     to decide whether to build the transformation.  */
+  int uroll = 1, ugain = 0, ucoal = 0, uwide = 0;
+  const char *ubind_name = "none";
+  bool ulsu = false;
+  {
+    unsigned rate = (unsigned) lvx_sched_issue_rate ();
+
+    /* Which counter attains ResMII at u = 1.  The issue rate takes part: it
+       bounds the bundle the same way and rounds the same way, and a body of
+       9 instructions against a rate of 8 is exactly the 2-for-1 case.  */
+    const char *bind = "none";
+    unsigned bindmax = 0;
+    if (rate > 0 && rdem.ninsns_count > 0)
+      {
+	bindmax = (rdem.ninsns_count + rate - 1) / rate;
+	bind = "issue";
+      }
+#define LVX_LMS_UBIND(R)						\
+    {									\
+      unsigned avail = lvx_issue_availability.R;			\
+      if (avail > 0 && rdem.R##_count > 0)				\
+	{								\
+	  unsigned need = (rdem.R##_count + avail - 1) / avail;	\
+	  if (need > bindmax)						\
+	    bindmax = need, bind = #R;					\
+	}								\
+    }
+    LVX_ISSUE_RESOURCES (LVX_LMS_UBIND)
+#undef LVX_LMS_UBIND
+    ulsu = (!strcmp (bind, "lsu") || !strcmp (bind, "memw"));
+    ubind_name = bind;
+
+    /* gain (u) = u * MII (1) - MII (u), over the two admissible factors. */
+    int best_mii = 0;
+    for (int u = 2; u <= 4; u <<= 1)
+      {
+	unsigned resmii = 0;
+
+	if (rate > 0)
+	  resmii = ((unsigned) u * rdem.ninsns_count + rate - 1) / rate;
+#define LVX_LMS_URES(R)							\
+	{								\
+	  unsigned avail = lvx_issue_availability.R;			\
+	  if (avail > 0)						\
+	    {								\
+	      unsigned need = ((unsigned) u * rdem.R##_count + avail - 1)	\
+			      / avail;					\
+	      if (need > resmii)					\
+		resmii = need;						\
+	    }								\
+	}
+	LVX_ISSUE_RESOURCES (LVX_LMS_URES)
+#undef LVX_LMS_URES
+	int mii_u = MAX (u * k, (int) resmii);
+	int gain = u * lower - mii_u;
+
+	/* COMPARED PER ITERATION, not per unrolled trip.  MII(u)/u is the
+	   throughput, and a factor of 4 saving two cycles per four iterations
+	   is worth exactly what a factor of 2 saving one per two is -- while
+	   costing twice the code, twice the live ranges and a longer residual
+	   peel.  Comparing the absolute gain instead made 4 win every such
+	   tie, which is how this was first written: 180 loops chose 4 and not
+	   one chose 2, a distribution too clean to be real.
+	   Cross-multiplied to stay in integers: MII(a)/a < MII(b)/b is
+	   MII(a) * b < MII(b) * a.  Ties go to the SMALLER factor, so the
+	   comparison is strict and 2 is tried first.  */
+	if (gain > 0
+	    && (uroll == 1 || mii_u * uroll < best_mii * u))
+	  ugain = gain, uroll = u, best_mii = mii_u;
+      }
+
+    /* The accesses a unit stride would let the unrolled body widen, and what
+       that takes off the LSU counter at the chosen factor.  Only meaningful
+       when the LSU class binds, which is why it is reported with ULSU.  */
+    if (uroll > 1 || ulsu)
+      {
+	auto_vec<lvx_mem_iv> uivs;
+	lvx_lms_collect_mem_ivs (loop, seq, uivs);
+	for (unsigned i = 0; i < seq.length () && i < uivs.length (); i++)
+	  {
+	    const struct lvx_mem_iv *iv = &uivs[i];
+	    int u = MAX (uroll, 2);
+
+	    if (!iv->valid || iv->size <= 0)
+	      continue;
+	    /* Unit stride in units of the access itself: u iterations then
+	       touch u * size CONTIGUOUS bytes.  A negative step is the same
+	       run walked downwards and coalesces identically.  */
+	    if (iv->step != iv->size && iv->step != -iv->size)
+	      continue;
+	    /* The wider form has to exist: 128- and 256-bit accesses do,
+	       anything else does not.  */
+	    HOST_WIDE_INT wide = iv->size * u;
+	    if (wide != 16 && wide != 32)
+	      continue;
+	    ucoal++;
+	    uwide += u - 1;	/* LSU slots removed per u iterations */
+	  }
+      }
+  }
+
   auto_vec<int> sigma;
   int found = 0;
   const char *last_bad = NULL;
@@ -16483,6 +16643,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" mcrllife=" HOST_WIDE_INT_PRINT_DEC " mcrlsigma=" HOST_WIDE_INT_PRINT_DEC
 		" mcrl2=%d mcrlmake2=%d mcrllife2=" HOST_WIDE_INT_PRINT_DEC
 		" emptycyc=%d pfxops=%d pfxshared=%d"
+		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d"
 		" delta=%d safelen=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
@@ -16501,6 +16662,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		mcrl, mcrlbad, mcrldep, mcrlmake, mcrlnn, mcrlne,
 		mcrllife, mcrlsigma, mcrl2, mcrlmake2, mcrllife2,
 		emptycyc, pfxops, pfxshared,
+		uroll, ugain, ubind_name, ucoal, uwide,
 		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",
