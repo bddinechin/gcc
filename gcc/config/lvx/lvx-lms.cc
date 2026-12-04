@@ -12587,6 +12587,23 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     SAFELEN is a floor on the distance, not the distance: the stride
 	     test below scans upward from it for the first distance that can
 	     actually conflict.  */
+	  /* ONLY A PAIR THAT GETS AN ARC CAN BE DROPPED.  §7tricies.251.
+
+	     The two branches below report a distance they decline to carry
+	     as DROPPED_SAFELEN, which the caller checks against NSTAGES.  They
+	     ran before the kind test at the bottom of this loop, so a pair of
+	     two READS -- an input dependence, which "constrains nothing and is
+	     not built" -- was reported as a dropped dependence whenever the
+	     stride test could not place it within LVX_LMS_MAX_DELTA.  Every
+	     loop TSVC2 marked "UNSOUND: dropped safelen below nstages" was of
+	     that kind: s3113, s4116, s314 and s316 read memory and write
+	     none.  The predicate is the arc kinds pushed below, exactly, so no
+	     arc changes; only the report does.  */
+	  if (!((a_w && b_r)
+		|| (a_w && b_w && p != q)
+		|| (a_r && b_w && p != q)))
+	    continue;
+
 	  int sl = lvx_lms_assume_ivdep ? INT_MAX
 		   : (loop->safelen > 1 ? loop->safelen : 1);
 
