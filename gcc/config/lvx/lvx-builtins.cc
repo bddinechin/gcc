@@ -35,6 +35,7 @@
 #include "expmed.h"
 #include "optabs.h"
 #include "recog.h"
+#include "regs.h"
 #include "diagnostic-core.h"
 #include "fold-const.h"
 #include "stor-layout.h"
@@ -1143,16 +1144,76 @@ verify_const_field_arg (rtx arg, int bits, const char *name, const char *where)
   return const0_rtx;
 }
 
+/* The system registers a system instruction can encode, as the union of the
+   register classes its formats accept -- a NO_REGS-terminated list, since SET
+   has three (BCU_SET, BCU_SETA and BCU_SETRA share one opcode and differ only
+   in the class of their system-register operand).  These classes come from the
+   MDS description, in the generated lvx-registers.h, and their unions match
+   what the assembler accepts register for register over all 192 SFRs.  */
+static const enum reg_class lvx_sfr_get_classes[] = { ONLYGET_REGS, NO_REGS };
+static const enum reg_class lvx_sfr_set_classes[] = { SAB_REGS, ONLYRA_REGS,
+						      ONLYSET_REGS, NO_REGS };
+static const enum reg_class lvx_sfr_fx_classes[] = { SAB_REGS, ONLYFX_REGS,
+						     NO_REGS };
+
+/* The lowest-numbered member of CLASSES: what to return once the index has
+   been diagnosed, so that the rest of the expansion builds an insn that at
+   least recognizes.  Compilation stops on the error either way; what this
+   avoids is a later pass tripping over an operand no pattern accepts.  */
 static int
-verify_sfr_regno (int regno, const char *name, const char *where)
+lvx_first_regno_in_classes (const enum reg_class *classes)
+{
+  for (int regno = LVX_SFR_FIRST_REGNO; regno <= LVX_SFR_LAST_REGNO; regno++)
+    for (const enum reg_class *c = classes; *c != NO_REGS; ++c)
+      if (TEST_HARD_REG_BIT (reg_class_contents[*c], regno))
+	return regno;
+  gcc_unreachable ();
+}
+
+/* Check REGNO, the SFR index a system builtin was passed, against both the
+   range of the system register file and the classes the instruction can
+   encode, and return the GCC regno for it.
+
+   The class check is the point: an index can be in range and still name a
+   register the instruction has no encoding for -- 83 of the 192 for GET, 84
+   for SET, 149 for WFXL/WFXM, which is most of the file.  Those used to
+   compile and then fail in the assembler ("Instruction `get' expected one of
+   [RegClass_lvx_1_onlygetReg]"), so the diagnostic belongs here, where the
+   index is still a source-level constant and can be named.  */
+static int
+verify_sfr_regno (int regno, const char *name, const char *where,
+		  const enum reg_class *classes)
 {
   int gcc_regno = LVX_SFR_FIRST_REGNO + regno;
   if (gcc_regno  > LVX_SFR_LAST_REGNO) {
     error ("%<%s%> passed %d as %s argument: expects a SFR register index between 0 and %d",
 	   name, regno, where, LVX_SFR_LAST_REGNO - LVX_SFR_FIRST_REGNO);
+    return lvx_first_regno_in_classes (classes);
   }
 
-  return gcc_regno;
+  /* One SFR is not the SFR the ISA says it is: BE/GCC picks the first
+     reserved one as FRAME_POINTER_REGNUM, so index 40 ($res40) is the virtual
+     frame pointer here.  GET does encode it, but LRA eliminates the register
+     to $r12 plus an offset, so the SFR alternative no longer matches and the
+     insn becomes an `iget' of whatever that GPR holds -- silently wrong code
+     rather than an assembler error.  Refuse it: a builtin cannot name a
+     register the back end has repurposed.  */
+  if (gcc_regno == LVX_FRAME_POINTER_VIRT_REGNO)
+    {
+      error ("%<%s%> passed %d as %s argument: %qs is the virtual frame "
+	     "pointer and cannot be named", name, regno, where,
+	     reg_names[gcc_regno]);
+      return lvx_first_regno_in_classes (classes);
+    }
+
+  for (const enum reg_class *c = classes; *c != NO_REGS; ++c)
+    if (TEST_HARD_REG_BIT (reg_class_contents[*c], gcc_regno))
+      return gcc_regno;
+
+  error ("%<%s%> passed %d as %s argument: %qs is not a system register "
+	 "that %<%s%> can name", name, regno, where,
+	 reg_names[gcc_regno], name);
+  return lvx_first_regno_in_classes (classes);
 }
 
 unsigned long lvx_builtin_undef_counter;
@@ -1230,7 +1291,8 @@ lvx_expand_builtin_get (rtx target, tree args)
   if (verify_const_uint_arg (arg1, 9, "get", "first", false) != NULL_RTX)
     {
       arg1 = verify_const_uint_arg (arg1, 9, "get", "first", false);
-      regno = verify_sfr_regno (INTVAL (arg1), "get", "first");
+      regno = verify_sfr_regno (INTVAL (arg1), "get", "first",
+				lvx_sfr_get_classes);
       sys_reg = gen_rtx_REG (DImode, regno);
     }
   else
@@ -1267,7 +1329,8 @@ lvx_expand_builtin_set (rtx target ATTRIBUTE_UNUSED, tree args)
   rtx arg2 = expand_normal (CALL_EXPR_ARG (args, 1));
   arg1 = verify_const_uint_arg (arg1, 9, "set", "first", true);
   arg2 = force_reg (DImode, arg2);
-  int regno = verify_sfr_regno (INTVAL (arg1), "set", "first");
+  int regno = verify_sfr_regno (INTVAL (arg1), "set", "first",
+				lvx_sfr_set_classes);
   rtx sys_reg = gen_rtx_REG (DImode, regno);
   emit_insn (gen_lvx_set (sys_reg, arg2));
   return NULL_RTX;
@@ -1280,7 +1343,8 @@ lvx_expand_builtin_wfxl (rtx target ATTRIBUTE_UNUSED, tree args)
   rtx arg2 = expand_normal (CALL_EXPR_ARG (args, 1));
   arg1 = verify_const_uint_arg (arg1, 9, "wfxl", "first", true);
   arg2 = force_reg (DImode, arg2);
-  int regno = verify_sfr_regno (INTVAL (arg1), "wfxl", "first");
+  int regno = verify_sfr_regno (INTVAL (arg1), "wfxl", "first",
+				lvx_sfr_fx_classes);
   rtx sys_reg = gen_rtx_REG (DImode, regno);
   emit_insn (gen_lvx_wfxl (sys_reg, arg2));
   return NULL_RTX;
@@ -1293,7 +1357,8 @@ lvx_expand_builtin_wfxm (rtx target ATTRIBUTE_UNUSED, tree args)
   rtx arg2 = expand_normal (CALL_EXPR_ARG (args, 1));
   arg1 = verify_const_uint_arg (arg1, 9, "wfxm", "first", true);
   arg2 = force_reg (DImode, arg2);
-  int regno = verify_sfr_regno (INTVAL (arg1), "wfxm", "first");
+  int regno = verify_sfr_regno (INTVAL (arg1), "wfxm", "first",
+				lvx_sfr_fx_classes);
   rtx sys_reg = gen_rtx_REG (DImode, regno);
   emit_insn (gen_lvx_wfxm (sys_reg, arg2));
   return NULL_RTX;
