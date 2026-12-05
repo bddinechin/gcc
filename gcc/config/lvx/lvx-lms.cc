@@ -3560,6 +3560,39 @@ struct lvx_lms_effect
 
 #define LVX_LMS_MAX_KUNROLL 32
 
+/* WHY A PART CANNOT TAKE A STACK OF NAMES.  §7tricies.261.  The three sites
+   that set `noname' run BEFORE `renamed' is optimistically reset, so they
+   leave their answer on the part rather than the root -- and until now they
+   left only the bit, so a refusal could say which part carried the mark but
+   never which of the three put it there.  They are not interchangeable: a
+   widening fallback is a representation limit that an out-of-tree rebase
+   would lift, a partial or predicated write breaks the expansion's own
+   assumption and cannot be lifted at all, and a different-bases union is
+   held only because the case has never been shown to occur.  */
+
+enum lvx_lms_noname_cause
+{
+  LVX_NONAME_NONE = 0,
+  /* A reference CONTAINS an already-open range rather than sitting inside
+     it; widening mid-walk would move every offset already recorded against
+     it.  §7tricies.71.  */
+  LVX_NONAME_WIDEN,
+  /* A DF_REF_PARTIAL or COND_EXEC write: expansion assumes each name is
+     wholly produced each iteration, and the unwritten bytes (or the whole
+     value under a false guard) would belong to instance I - p2unroll rather
+     than I - 1.  §7tricies.117.  */
+  LVX_NONAME_PARTIAL,
+  /* A union of parts whose bases differ: the members' offsets are measured
+     from the wrong base, so a substitution would write the wrong register.
+     §7tricies.118.  */
+  LVX_NONAME_REBASE
+};
+
+static const char *const lvx_lms_noname_cause_name[] = {
+  "none", "widen", "partial", "rebase"
+};
+
+
 /* A PART OF A LIVE RANGE, NOT A LIVE RANGE.  §7tricies.98.
 
    The renaming unit -- the thing that gets P2UNROLL names, one occupancy and
@@ -3606,6 +3639,13 @@ struct lvx_lms_lrange_part
 			   verifier cannot recompute a different one.  §7tricies.90 */
   bool capped;			/* p2unroll was forced to 1 by LVX_LMS_MAX_KUNROLL,
 			   not derived from LIFE.  §7tricies.92 */
+  /* WHY `noname' was set, because the bit alone is not actionable.
+     §7tricies.261.  Three sites set it and they call for three different
+     responses, but a range held through it reported only "noname on part
+     lrN" -- which says where the mark came from and nothing about what to
+     do.  FIRST WINS, the same rule lvx_lms_hold_range uses for guards: the
+     earliest cause is the one that would have to be lifted first.  */
+  unsigned char noname_why;	/* enum lvx_lms_noname_cause */
   bool noname;			/* this PART cannot take a stack of names, so its
 			   union cannot either.  Sticky because `renamed' is
 			   RESET optimistically once the unions are final:
@@ -4147,16 +4187,35 @@ lvx_lms_lrange_invariant_p (const auto_vec<lvx_lms_lrange_part *> &lr,
    optimistic reset and the colouring is silent, so a range that comes out
    held names no reason; this makes the first one that clears it say so.  */
 
+/* Mark a PART unrenameable and record why, first cause winning.  */
+
+static void
+lvx_lms_set_noname (lvx_lms_lrange_part *p, enum lvx_lms_noname_cause why)
+{
+  if (p->noname_why == LVX_NONAME_NONE)
+    p->noname_why = (unsigned char) why;
+  p->noname = true;
+}
+
 static void
 lvx_lms_hold_range (const auto_vec<lvx_lms_lrange_part *> &lr, int root,
 		    int guard)
 {
   if (root < 0 || root >= (int) lr.length ())
     return;
-  if (lr[root]->renamed && dump_file && lvx_lms_probe
-      && lvx_lms_lrange_invariant_p (lr, root))
-    lvx_lms_dump (";; lvx cms:   HELDBY guard=%d lr%d r%u+%d\n", guard, root,
-		  lr[root]->regno, lr[root]->nregs);
+  /* REPORT EVERY HOLD, not only the invariant ones.  §7tricies.260.  The
+     invariance gate was here because §7tricies.167 wanted the relocation
+     candidates, and the side effect is that a range with a definition -- which
+     is most of them, and every range that has ever appeared in an antidep
+     refusal -- is held silently.  That silence cost a wrong attribution in
+     §7tricies.257: the HELDBY lines present in a loop belonged to a different
+     range than the conflict, and reading them as the conflict's reason was
+     only possible because the conflict's own reason was never printed.  INV
+     keeps the old distinction without suppressing anything.  */
+  if (lr[root]->renamed && dump_file && lvx_lms_probe)
+    lvx_lms_dump (";; lvx cms:   HELDBY guard=%d lr%d r%u+%d inv=%d\n", guard,
+		  root, lr[root]->regno, lr[root]->nregs,
+		  lvx_lms_lrange_invariant_p (lr, root) ? 1 : 0);
   lr[root]->renamed = false;
 }
 
@@ -4315,7 +4374,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		{
 		  if (nwiden)
 		    (*nwiden)++;
-		  lr[open[r]]->noname = true;
+		  lvx_lms_set_noname (lr[open[r]], LVX_NONAME_WIDEN);
 		  e.offset = 0;
 		}
 	    }
@@ -4533,7 +4592,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	      if (r < FIRST_PSEUDO_REGISTER)
 		{
 		  if (open[r] >= 0)
-		    lr[open[r]]->noname = true;
+		    lvx_lms_set_noname (lr[open[r]], LVX_NONAME_PARTIAL);
 		  nofull = true;	/* and the range it may OPEN below */
 		}
 	    }
@@ -4625,7 +4684,16 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  n->use_first = false;
 	  n->exit_live = false;
 	  n->renamed = false;
-	  n->noname = nofull;
+	  /* NOFULL IS THE PARTIAL WRITE'S OTHER HALF.  §7tricies.261.  The
+	     site that sets `noname' on an already-open range also sets
+	     NOFULL "and the range it may OPEN below", which is this one -- so
+	     a range opened by a partial or predicated write carried the bit
+	     with no cause recorded.  Twenty of the thirty `noname=none'
+	     parts in the corpus came through here.  */
+	  n->noname = false;
+	  n->noname_why = LVX_NONAME_NONE;
+	  if (nofull)
+	    lvx_lms_set_noname (n, LVX_NONAME_PARTIAL);
 	  n->p2unroll = 1;
 	  n->ec = false;
 	  n->capped = false;
@@ -4706,7 +4774,14 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	 that holds the other name returned the previous iteration's value.
 	 searchexit.c in validation/cms is the pin.  */
       lr[last]->exit_live |= lr[first]->exit_live;
-      lr[last]->noname |= lr[first]->noname;
+      /* THE CAUSE TRAVELS WITH THE BIT.  §7tricies.261.  This used to OR the
+	 bit alone, so a part that inherited `noname' through a union reported
+	 no cause -- the rest of the thirty `noname=none' parts.  First wins
+	 here too: if LAST already has a cause it keeps it, since that one
+	 fired earlier.  */
+      if (lr[first]->noname)
+	lvx_lms_set_noname (lr[last],
+			    (enum lvx_lms_noname_cause) lr[first]->noname_why);
       lr[first]->effects.truncate (0);
     }
 
@@ -4822,7 +4897,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	 would do; until the case is shown to occur it is held, which is
 	 sound, and NWIDEN-style counting is what would show it.  */
       if (lr[k]->regno != lr[root]->regno)
-	lr[k]->noname = true;
+	lvx_lms_set_noname (lr[k], LVX_NONAME_REBASE);
       lr[root]->nregs = MAX (lr[root]->nregs, lr[k]->nregs);
       lr[root]->use_first |= lr[k]->use_first;
     }
@@ -4845,7 +4920,29 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      applied to the root here.  */
   for (unsigned k = 0; k < lr.length (); k++)
     if (lr[k]->noname)
-      lr[lvx_lms_lrange_root (lr, (int) k)]->renamed = false;
+      {
+	/* GUARD 8 IS NOT A GUARD BUT THE NONAME CARRIER, and it reports
+	   because it did not.  §7tricies.260.  The three guards that run
+	   before the optimistic reset set `noname' on the part and have it
+	   applied to the root here, so they never passed through
+	   lvx_lms_hold_range and never named themselves: the widening
+	   fallback (§7tricies.71), the different-bases union, and the
+	   partial or predicated write (§7tricies.117).  Which of the three it
+	   was is still not distinguished -- `noname' is one bit -- but a
+	   range held THIS way is now distinguishable from one held by a
+	   numbered guard, which is what the antidep refusals needed.  */
+	int rt = lvx_lms_lrange_root (lr, (int) k);
+
+	if (lr[rt]->renamed && dump_file && lvx_lms_probe)
+	  lvx_lms_dump (";; lvx cms:   HELDBY guard=8 lr%d r%u+%d inv=%d"
+			" noname=%s (on part lr%u)\n", rt, lr[rt]->regno,
+			lr[rt]->nregs,
+			lvx_lms_lrange_invariant_p (lr, rt) ? 1 : 0,
+			lvx_lms_noname_cause_name[lr[k]->noname_why
+						  < 4 ? lr[k]->noname_why : 0],
+			k);
+	lr[rt]->renamed = false;
+      }
   /* STILL USE-HEADED MEANS THE BODY NEVER WRITES IT.  §7tricies.91.
 
      This looks like a refusal to rename the loop-carried values, which are
@@ -12379,7 +12476,29 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
 				     lvx_lms_sigma_min (sigma),
 				     favail, fborrowable, &fnn, &fst, &fmx,
 				     &fkun, &fpin, &fpinf, &fwide,
-				     false, &fstuck, 0, NULL,
+				     /* THE CLAIM, SO ACCEPTANCE PREDICTS THE
+					ALLOCATION IT IS PREDICTING.
+					§7tricies.259.  This slot is
+					claim_def_cycle and it was `false',
+					so acceptance decided feasibility on
+					the EXACT interval [def + !ec, last]
+					while codegen recolours with
+					`plclaimed' and allocates on [def,
+					last] -- one cycle per range more
+					permissive than the thing it is
+					meant to predict.  The floor is the
+					minimum the negotiation can settle
+					on, so it is the honest value to
+					assume before the negotiation has
+					run.  Measured as its own arm,
+					because the optimism was never
+					confined to the held-against-held
+					check: the pressure acceptance tests
+					and the intervals it admits were on
+					the narrow interval too.  */
+				     lvx_lms_acceptance_claim
+				     ? (int) lvx_lms_claim_floor : 0,
+				     &fstuck, 0, NULL,
 				     &fborrowed, &fnborrow))
 	{
 
@@ -12417,6 +12536,65 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
 		if (i < n)
 		  (*blame)[i]++, (*culprit)[i]++;
 	      }
+	    }
+	}
+      /* HELD AGAINST HELD, ASKED HERE INSTEAD OF AFTER EMISSION.
+	 §7tricies.258 (author's option 1).
+
+	 A held range is excluded from the colouring's interference graph
+	 entirely -- lvx_lms_colour_lranges skips every root that is not
+	 renamed -- and its register is kept out of AVAIL instead.  That
+	 protects RENAMED ranges from landing on it and is all it does: two
+	 HELD ranges are invisible to each other, since neither is a node and
+	 each is the thing being excluded rather than the thing being placed.
+	 So nothing between register allocation and emission asks whether two
+	 held ranges' registers overlap -- and they can, because the overlap is
+	 TUPLE CONTAINMENT rather than register equality: a narrow range at a
+	 register belonging to a wider one.  Sequentially they do not conflict;
+	 pipelining is what makes their instances concurrent.
+
+	 Asked here, the ladder absorbs it: this interval is refused and the
+	 next is tried, which is what already happens for `the live ranges do
+	 not colour'.  Asked after emission is planned -- which is where
+	 lvx_lms_verify_lr_antidep runs today -- the loop is lost instead.
+	 A CHECK MOVING EARLIER, NOT A DEPENDENCE MOVING LATER: the graph is
+	 untouched, so RecMII is computed from the same arc set as before and
+	 no earlier decision is invalidated.  That distinction is the author's
+	 and it is what makes this sound where reinstating a dropped arc is
+	 not.
+
+	 NARROW BY CHOICE: only the HELD count gates.  The verifier separates
+	 three causes (§7tricies.92) and the other two are already handled --
+	 an invariant breach is our own arithmetic and asserts, and a plain
+	 occupancy collision is what the colouring just decided.  Gating on the
+	 whole verdict would also catch the self-overlaps, whose requirement is
+	 `life <= II' for a range that cannot be expanded; forcing that through
+	 the ladder means raising the interval to 14, 15 and 10 against 3, 7
+	 and 7 on the measured loops, which lands as `no gain' and recovers
+	 nothing.  §7tricies.257.
+
+	 The same interval convention as the allocator, necessarily: the
+	 verifier and the colouring both use [def + !earlyclobber, last], and
+	 a check that models the schedule differently from the allocator tests
+	 a different program.  */
+      if (why == NULL && lvx_lms_held_interfere)
+	{
+	  int hnconf = 0, hca = -1, hcb = -1, hcreg = -1, hccyc = -1;
+	  int hnheld = 0, hninv = 0, hnocc = 0;
+
+	  if (!lvx_lms_verify_lr_antidep (seq, flr, ii,
+					  lvx_lms_sigma_min (sigma),
+					  fkun > 0 ? fkun : 1, &hnconf,
+					  &hca, &hcb, &hcreg, &hccyc,
+					  &hnheld, &hninv, &hnocc)
+	      && hnheld > 0 && hca != hcb)
+	    {
+	      why = "two held live ranges share a register";
+	      if (dump_file && lvx_lms_probe)
+		lvx_lms_dump (";; lvx cms:   HELDSHARE fn=%s ii=%d lr%d/lr%d"
+			      " r%d@%d held=%d inv=%d occ=%d\n",
+			      current_function_name (), ii, hca, hcb, hcreg,
+			      hccyc, hnheld, hninv, hnocc);
 	    }
 	}
       for (unsigned k = 0; k < flr.length (); k++)
