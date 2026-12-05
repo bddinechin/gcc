@@ -14210,11 +14210,29 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      engine handed ufiir's graph and asked to EMIT would produce code in which
      copy c + 1 clobbers a value copy c still wants.  Hence no emission here.
 
-     The register pool is not modelled at all, so ufiir is optimistic by
-     whatever renaming cannot be afforded -- an upper bound on an upper
-     bound, which is the honest direction for a figure deciding whether to
-     build the transformation.  */
+     THE REGISTER POOL *IS* MODELLED, and this correction matters because the
+     first version of this comment said it was not.  schedule_at_ii colours
+     the kernel's live ranges against the real 64 hard registers less the
+     reserved ones (lvx_lms_lrange_reserved over livein) and refuses the II
+     outright when they do not fit -- and it builds those ranges by POSITION
+     in the sequence, so the u copies each open their own range on the same
+     hard register, which is exactly the post-RA truth.  So ufii/ufiir are
+     not optimistic about pressure: they are intervals at which the unfolded
+     kernel was actually coloured.
+
+     Which turned the one failure in 95 into the informative case.  bitzz32
+     loop 1 comes back "kernel not colourable" in both arms, not "ladder
+     exhausted": the unfold is REGISTER-limited there, not packing-limited
+     and not anti-dependence-limited.  That is the opposite of what this
+     probe was built to find -- the anti-dependences it measures turn out not
+     to bind on 91 of 94 loops, while pressure, which needed no new
+     modelling, is what refuses.  */
   int ufii = 0, ufiir = 0, ufu = 0;
+  /* WHY a ladder came back empty.  Without this the probe reports a bare
+     zero, which is indistinguishable between a hard packing, a pressure
+     refusal and a bug in the unfold itself -- and the first guess was wrong
+     twice before the reason was printed.  */
+  const char *ufiiwhy = NULL, *ufiirwhy = NULL;
   if (lvx_lms_unfold_probe && found > 0 && uroll > 1
       && seq.length () * (unsigned) uroll <= 4096)
     {
@@ -14234,7 +14252,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    for (unsigned i = 0; i < n; i++)
 	      {
 		useq.safe_push (seq[i]);
-		uheight.safe_push (height[i]);
+		uheight.safe_push (0);
 		uexit.safe_push (c == u - 1 ? exitlive[i] : false);
 	      }
 	  for (unsigned a = 0; a < arcs.length (); a++)
@@ -14259,6 +14277,20 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		e.omega = dw;
 		uarcs.safe_push (e);
 	      }
+
+	  /* THE HEIGHTS MUST BE RECOMPUTED ON THE UNFOLDED GRAPH, and getting
+	     this wrong is how the probe first reported a failure that was its
+	     own.  Copying the original body's heights into every copy makes
+	     all u copies equally urgent to the priority function, which for a
+	     zero-slack packing is fatal: the retiming has just turned the
+	     loop-carried arcs into INTRA-body arcs from copy c to copy c + 1,
+	     so copy 3's work genuinely sits a chain behind copy 0's, and a
+	     priority that cannot see that orders them arbitrarily.  bitzz32
+	     loop 1 then found no schedule at II=40, an interval where one
+	     provably exists -- four copies of its own achieved II=10 schedule.
+	     A heuristic failing where a solution is exhibitable is a defect in
+	     what it was handed, not a hard instance.  */
+	  lvx_lms_recompute_heights (uarcs, uheight);
 
 	  /* The unfolded bound: RecMII scales with u by construction, so only
 	     the resource half can improve.  Start the ladder there.  */
@@ -14287,15 +14319,19 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	      ufound = t;
 	  eng->finish (ust);
 	  if (rename)
-	    ufiir = ufound;
+	    ufiir = ufound, ufiirwhy = ubad;
 	  else
-	    ufii = ufound;
+	    ufii = ufound, ufiiwhy = ubad;
 	}
       lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLD u=%d II=%d -> %d/%d"
-		    " (per iter %.2f -> %.2f no-rename, %.2f renamed)\n",
+		    " (per iter %.2f -> %.2f no-rename, %.2f renamed)%s%s%s%s\n",
 		    current_function_name (), loop->num, u, found, ufii, ufiir,
 		    (double) found, ufii ? (double) ufii / u : 0.0,
-		    ufiir ? (double) ufiir / u : 0.0);
+		    ufiir ? (double) ufiir / u : 0.0,
+		    ufii ? "" : " norename-why=",
+		    ufii ? "" : (ufiiwhy ? ufiiwhy : "ladder exhausted"),
+		    ufiir ? "" : " renamed-why=",
+		    ufiir ? "" : (ufiirwhy ? ufiirwhy : "ladder exhausted"));
     }
 
   /* The telling figure is not II against its lower bound but II against ONE
