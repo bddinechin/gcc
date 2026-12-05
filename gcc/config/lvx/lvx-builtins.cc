@@ -1238,9 +1238,13 @@ lvx_expand_builtin_get (rtx target, tree args)
       if (GET_MODE (arg1) == VOIDmode)
         error ("%<__builtin_lvx_gets%> expects a 9-bit immediate or a register.");
 
-      /* If sys_reg > LVX_SFR_LAST_REGNO-LVX_SFR_FAKE_GPR_COUNT (this is 175
-         at the moment of writing, it will uses iget because the constraint on
-         SFR will fail due to some registers being unavailable.  */
+      /* A run-time index lands in a GPR, so lvx_get's second alternative --
+         the one tied to operand 0, with no SFR constraint to satisfy -- is
+         what matches, and that is `iget'.  (This used to be attributed to the
+         top 16 SFR regnos being excluded from SFR_REGS by the generated
+         LVX_SFR_FAKE_GPR_* macros; they are gone, and they never had anything
+         to do with it -- the alternative is chosen by where the index is, not
+         by which SFR it names.)  */
       sys_reg = force_reg (GET_MODE (arg1), arg1);
       sys_reg = simplify_gen_subreg (DImode, sys_reg, SImode, 0);
     }
