@@ -1746,6 +1746,22 @@ struct GTY (()) lvx_frame_info
   /* Padding size between register save and outgoing args */
   HOST_WIDE_INT padding3;
 
+  /* THE MODULO SCHEDULER'S BORROW AREA.  §7tricies.256 (author).
+     -mlms-borrow-slots words for the pipeliner to park registers that only
+     PASS THROUGH a loop, so the kernel may borrow them.  Reserved at
+     frame-layout time rather than when a loop needs it, which is the only
+     time it CAN be: the prologue is emitted by
+     pass_late_thread_prologue_and_epilogue and the pipeliner runs later at
+     pass_machine_reorg, by which point the frame is final and SP is already
+     adjusted.  Moving SP around the loop instead is not an option -- every
+     SP-relative reference in the body has its offset baked in, so moving SP
+     moves every local the body touches -- and this target documents no red
+     zone to write below SP.  So the area is reserved whenever the borrow is
+     enabled, used or not: a fixed cost per function for the ability to decide
+     per loop.  Zero when -mlms-borrow-livethrough is off.  */
+  poly_int64 lms_spill_offset;
+  HOST_WIDE_INT lms_spill_size;
+
   bool laid_out;
 };
 
@@ -2195,7 +2211,13 @@ lvx_compute_frame_info (void)
   if (cfun->machine->static_chain_needed)
     inc_sp_offset += UNITS_PER_WORD;
 
-  HOST_WIDE_INT local_vars_sz = get_frame_size ();
+  /* The borrow area, reserved with the locals so the prologue's one SP
+     adjustment covers it and no second adjustment is ever needed.  */
+  frame->lms_spill_size
+    = (lvx_lms_borrow_livethrough && lvx_lms_pipeline
+       ? lvx_lms_borrow_slots * UNITS_PER_WORD : 0);
+
+  HOST_WIDE_INT local_vars_sz = get_frame_size () + frame->lms_spill_size;
   frame->padding1 = 0;
 
   if (local_vars_sz > 0)
@@ -2260,9 +2282,14 @@ lvx_compute_frame_info (void)
   frame->hard_frame_pointer_offset = frame->saved_reg_sp_offset
     = crtl->outgoing_args_size + frame->padding3;
 
-  frame->static_chain_offset = frame->virt_frame_pointer_offset
+  /* The borrow area sits between the register save area and the locals, so
+     every local keeps the offset it would have had without it.  */
+  frame->lms_spill_offset
     = frame->saved_reg_sp_offset + frame->saved_regs_size + frame->padding2
     + get_frame_size ();
+
+  frame->static_chain_offset = frame->virt_frame_pointer_offset
+    = frame->lms_spill_offset + frame->lms_spill_size;
 
   frame->arg_pointer_offset
     = frame->virt_frame_pointer_offset + frame->padding1
@@ -2488,6 +2515,32 @@ lvx_expand_epilogue (void)
       RTX_FRAME_RELATED_P (insn) = 1;
       add_reg_note (insn, REG_CFA_ADJUST_CFA, copy_rtx (PATTERN (insn)));
     }
+}
+
+/* SLOT K OF THE BORROW AREA, AS A MEMORY REFERENCE.  §7tricies.256.
+
+   Addressed from the STACK POINTER, which is the idiom the prologue's own
+   register saves use (lvx_expand_prologue's gen_mem_ref over
+   plus_constant (Pmode, stack_pointer_rtx, ...)) and the only base that is
+   certainly constant here: the pipeliner runs after the prologue, so SP has
+   been adjusted once and will not move again, while a frame pointer exists
+   only when one is needed.
+
+   The area is inside the frame the prologue already reserved, so no SP
+   adjustment is emitted and none is possible -- see lvx_frame_info's
+   lms_spill_offset for why reserving at layout time is the only option.  */
+
+rtx
+lvx_lms_borrow_slot_mem (int k)
+{
+  struct lvx_frame_info *frame = &cfun->machine->frame;
+
+  gcc_assert (k >= 0 && k < lvx_lms_borrow_slots);
+  gcc_assert (maybe_ne (frame->lms_spill_size, (HOST_WIDE_INT) 0));
+  return gen_rtx_MEM (DImode,
+		      plus_constant (Pmode, stack_pointer_rtx,
+				     frame->lms_spill_offset
+				     + (HOST_WIDE_INT) k * UNITS_PER_WORD));
 }
 
 /* Function Entry and Exit }}} */
@@ -11709,6 +11762,19 @@ TARGET_GNU_ATTRIBUTES (lvx_attribute_table,
 static void
 lvx_option_override (void)
 {
+  /* THE BORROW AREA IS CAPPED AT 32 WORDS.  §7tricies.256.  The area is
+     reserved in every frame the borrow is enabled for, used or not, so an
+     unbounded value would be an unbounded cost paid by functions that never
+     borrow a register.  32 is twice the default and already far above the
+     measured median loan of 4; a loop short of more than that is short of
+     something the pool cannot supply.  */
+  if (lvx_lms_borrow_slots > 32)
+    {
+      error ("%<-mlms-borrow-slots=%d%> exceeds the maximum of 32",
+	     lvx_lms_borrow_slots);
+      lvx_lms_borrow_slots = 32;
+    }
+
   int i;
   cl_deferred_option *opt;
   vec < cl_deferred_option > *v =
