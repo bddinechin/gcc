@@ -373,6 +373,12 @@ lvx_sched_issue_rate (void);
 extern void
 lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn);
 
+/* Slot K of the frame area the pipeliner may park live-through registers in,
+   as a memory reference.  Lives in lvx.cc because only that file sees
+   lvx_frame_info.  §7tricies.256.  */
+extern rtx
+lvx_lms_borrow_slot_mem (int k);
+
 extern unsigned
 lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources);
 

@@ -5918,6 +5918,89 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
   return true;
 }
 
+/* THE REGISTERS A LOOP COULD BORROW, AND WHAT BORROWING ONE COSTS.
+   §7tricies.256 (author).
+
+   lvx_lms_lrange_reserved below excludes from the pool every register live
+   into the header, unconditionally.  Such a register holds a value some
+   consumer after the loop still wants, so the kernel may not use it as
+   scratch -- but a register the BODY NEVER MENTIONS could be lent to the
+   kernel for the price of one store before the loop and one load after it,
+   which a pipelined loop amortises over its whole trip count.  Nothing in
+   the loop reads or writes it, so the only thing that must be preserved is
+   its value across the loop, and a frame slot preserves that.
+
+   That is a different repair from the two §7duovicies/§7unvicies model: those
+   spill a value the KERNEL computes, so the store and the reload must land in
+   a cycle inside the producer-latency window with a free slot, and the
+   measurement found that window admits them exactly where they are not
+   needed.  A live-through register is not in any window -- it is spilled
+   OUTSIDE the loop, where there is no interval to fit and no latency to
+   absorb.  That is the whole reason this one can work where those cannot.
+
+   WHICH REGISTERS.  Live into the header, not fixed, and mentioned by no
+   instruction of the body.  The body test is over df refs rather than over
+   the live ranges, because a register the body merely READS has a def-less
+   range the colouring does not rewrite and must not be lent.  */
+
+static void
+lvx_lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
+			 HARD_REG_SET *out)
+{
+  HARD_REG_SET touched;
+
+  CLEAR_HARD_REG_SET (*out);
+  CLEAR_HARD_REG_SET (touched);
+  for (unsigned i = 0; i < seq.length (); i++)
+    {
+      df_ref r;
+
+      if (!NONDEBUG_INSN_P (seq[i]))
+	continue;
+      FOR_EACH_INSN_DEF (r, seq[i])
+	if (DF_REF_REGNO (r) < FIRST_PSEUDO_REGISTER)
+	  SET_HARD_REG_BIT (touched, DF_REF_REGNO (r));
+      FOR_EACH_INSN_USE (r, seq[i])
+	if (DF_REF_REGNO (r) < FIRST_PSEUDO_REGISTER)
+	  SET_HARD_REG_BIT (touched, DF_REF_REGNO (r));
+    }
+  if (!livein)
+    return;
+  {
+    bitmap_iterator bi;
+    unsigned r;
+
+    EXECUTE_IF_SET_IN_BITMAP (livein, 0, r, bi)
+      if (r < 64 && r < FIRST_PSEUDO_REGISTER
+	  && !TEST_HARD_REG_BIT (fixed_reg_set, r)
+	  && !TEST_HARD_REG_BIT (touched, r)
+	  /* NEVER THE REGISTERS THE SPILL ITSELF STANDS ON (author).  The
+	     stack pointer is r12 and IS fixed on this target, but the HARD
+	     FRAME POINTER IS r14 AND IS NOT -- position 14 of
+	     LVX_ABI_REGULAR_FIXED_REGISTERS is 0 -- so fixed_reg_set alone
+	     would have lent it, and the store and the load that pay for the
+	     loan are addressed through the frame.  Lending the frame pointer
+	     would corrupt the frame it is being saved into.  Spelled out
+	     rather than left to the fixed set, because the fixed set is
+	     generated from the ABI description and a future core could move
+	     any of these.  */
+	  && r != STACK_POINTER_REGNUM
+	  && r != HARD_FRAME_POINTER_REGNUM
+	  && r != FRAME_POINTER_REGNUM
+	  && r != (unsigned) PC_REGNUM
+	  /* A register the user declared global, or one holding the static
+	     chain, is not this loop's to lend either.  */
+	  && !global_regs[r]
+	  /* It must be a register the ABI lets this function write at all:
+	     a call-saved one the function never touches would need a
+	     prologue save of its own, which is the caller's business and not
+	     a loop's.  */
+	  && (df_regs_ever_live_p (r)
+	      || crtl->abi->clobbers_full_reg_p (r)))
+	SET_HARD_REG_BIT (*out, r);
+  }
+}
+
 /* THE REGISTERS THE RANGE MODEL HOLDS.  §7tricies.26.
 
    lvx_lms_reserved_regs had to count definitions per register and compare the
@@ -6827,6 +6910,99 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
     }
   return nn > 0 && stuck.is_empty () && pinfail == 0 && wide == 0
 	 && unres == 0;
+}
+
+
+/* COLOUR THE KERNEL, RAISING THE BORROWED SET UNTIL IT FITS.  §7tricies.256.
+
+   The sequence is the author's and the order matters: modulo schedule first,
+   then try to allocate with the pool as it stands, and only when that fails
+   lend registers one at a time until the allocation succeeds.  So a loop that
+   colours borrows nothing, and a loop that cannot colour borrows the FEWEST
+   registers that let it -- never a fixed quota, and never a spill decided
+   before the schedule that would need it.
+
+   BORROWED is the set lent, empty when the base pool sufficed.  The caller
+   must emit a store before the loop and a load after it for exactly that set,
+   and must emit NOTHING if the pipeline is declined later for any other
+   reason: the spill exists to serve a pipeline, so a declined pipeline leaves
+   the loop as it was.  That is why this returns the set rather than emitting
+   anything itself.
+
+   Registers are lent in register-number order, which is arbitrary but
+   DETERMINISTIC -- the alternative, lending by some measure of usefulness,
+   makes the output depend on a heuristic nobody can reproduce from the dump.  */
+
+/* BORROWING IS A LAST RESORT, AND THIS FLAG IS WHAT MAKES IT ONE.
+   §7tricies.256.
+
+   The escalation below sits inside a colouring, so left ungated it can be
+   taken on the FIRST attempt at the first interval -- and then the Squeaky
+   Wheel search stops at a schedule that colours WITH a loan instead of
+   carrying on to one that colours without.  Measured: three loops of
+   turbopfor's fp.c took loans of 1, 4 and 2 registers while being built
+   identically in both arms, `cgcolour ok' either way.  A loan that buys
+   nothing is still two instructions and a frame slot, so that is a
+   regression wearing a feature's clothes.
+
+   So the driver runs its interval ladder twice: once with this false, which
+   is the ordinary search, and only if that finds nothing again with it true.
+   `try to allocate, and then raise the number of freed registers until
+   allocation succeeds' (author) -- where `try to allocate' means the whole
+   ordinary attempt, not its first pass.  */
+
+static bool lvx_lms_borrow_allowed;
+
+static bool
+lvx_lms_colour_borrowing (const auto_vec<rtx_insn *> &seq,
+			  auto_vec<lvx_lms_lrange_part *> &lr,
+			  int ii, int lo, unsigned HOST_WIDE_INT avail,
+			  HARD_REG_SET borrowable, int *nn, int *stuck,
+			  int *mx, int *kun, int *pin, int *pinf, int *wide,
+			  int split_wide, auto_vec<int> *stuckv,
+			  unsigned HOST_WIDE_INT entry,
+			  unsigned HOST_WIDE_INT *avail_out,
+			  HARD_REG_SET *borrowed, int *nborrow)
+{
+  CLEAR_HARD_REG_SET (*borrowed);
+  *nborrow = 0;
+  if (avail_out)
+    *avail_out = avail;
+  if (lvx_lms_colour_lranges (seq, lr, ii, lo, avail, nn, stuck, mx, kun,
+			      pin, pinf, wide, split_wide, stuckv, entry))
+    return true;
+  if (!lvx_lms_borrow_livethrough || !lvx_lms_borrow_allowed)
+    return false;
+  for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
+    {
+      if (!TEST_HARD_REG_BIT (borrowable, r))
+	continue;
+      if ((avail >> r) & 1)			/* already in the pool */
+	continue;
+      /* NEVER MORE THAN THE FRAME RESERVED.  Each borrowed register needs a
+	 word of the borrow area to be parked in, and that area was sized at
+	 frame-layout time; lending past it would leave the emission with a
+	 register to spill and nowhere to spill it.  This loop lent every
+	 borrowable register before the bound was added.  */
+      if (*nborrow >= lvx_lms_borrow_slots)
+	break;
+      avail |= (unsigned HOST_WIDE_INT) 1 << r;
+      SET_HARD_REG_BIT (*borrowed, r);
+      (*nborrow)++;
+      if (lvx_lms_colour_lranges (seq, lr, ii, lo, avail, nn, stuck, mx, kun,
+				  pin, pinf, wide, split_wide, stuckv, entry))
+	{
+	  if (avail_out)
+	    *avail_out = avail;
+	  return true;
+	}
+    }
+  /* Every borrowable register lent and still no colouring: give them all
+     back, so a caller that ignores the return value cannot emit spills for
+     a loop that is about to be declined.  */
+  CLEAR_HARD_REG_SET (*borrowed);
+  *nborrow = 0;
+  return false;
 }
 
 /* THE RANGE A REFERENCE BELONGS TO.  Mirrors
@@ -8499,6 +8675,90 @@ lvx_lms_jump_exit_dest (const struct lvx_lms_site *site, rtx_insn *jmp)
     if (!flow_bb_inside_loop_p (site->loop, e->dest))
       return e->dest;
   return NULL;
+}
+
+
+/* SAVE THE BORROWED REGISTERS BEFORE THE LOOP AND RESTORE THEM AFTER IT.
+   §7tricies.256 (author).  Returns how many registers were saved, or -1 when
+   the area is too small -- which the escalation already prevents, so -1 is a
+   bug rather than a configuration.
+
+   WHERE.  One store at the end of the PREHEADER, which every path into the
+   pipeline passes through exactly once, and one load at the end of EVERY
+   epilogue, which is where every path out of it converges.  The pipeliner
+   builds those epilogues itself -- one per early exit plus the main one -- and
+   already fills them with the parallel copies that move each live-out range
+   back to the register the code after the loop reads, so a restore is the
+   same kind of insertion into the same block.  That is what makes this
+   cheap: no dominance question to settle, because the transformation has
+   already interposed a block on every exit path.
+
+   WHY THE RESTORE GOES LAST.  An epilogue is drain code, and the drain may
+   use a borrowed register as scratch -- that is the whole point of borrowing
+   it.  So the reload must follow every instruction in the block that still
+   wants the borrowed value gone; appending it is what guarantees that.  The
+   live-out copies are already in the block when this runs, so appending puts
+   the reload after them too, which is right: a live-out copy reads a kernel
+   name, never the borrowed register's incoming value.  */
+
+/* APPEND TO A BLOCK, BEFORE ITS CONTROL TRANSFER IF IT HAS ONE.  §7tricies.256.
+
+   emit_insn_after_noloc on BB_END is wrong whenever the block ends in a jump,
+   and both of this feature's insertion points do: a preheader falls through
+   via a jump the layout gave it, and every pipeline epilogue is REDIRECTED to
+   the loop's exit, so it ends in one by construction.  Appending there put an
+   instruction after the control transfer and the CFG checker said so --
+   "flow control insn inside a basic block" -- which aborted the compile at
+   the first loop that borrowed and silently cost 56 of 150 loops their bound
+   report in the arm before this.  JUMP_P rather than control_flow_insn_p
+   because that is the predicate this file already tests BB_END with, and
+   cfgbuild.h is not included here.  */
+
+static void
+lvx_lms_emit_at_block_end (rtx pat, basic_block bb)
+{
+  rtx_insn *last = BB_END (bb);
+
+  if (last != NULL && JUMP_P (last))
+    emit_insn_before_noloc (pat, last, bb);
+  else
+    emit_insn_after_noloc (pat, last, bb);
+}
+
+static int
+lvx_lms_emit_borrow_saves (const struct lvx_lms_site *site,
+			   const auto_vec<lvx_lms_node> &nodes,
+			   const auto_vec<basic_block> &blocks,
+			   HARD_REG_SET borrowed)
+{
+  int k = 0, n = 0;
+
+  if (hard_reg_set_empty_p (borrowed))
+    return 0;
+  if (site->preheader == NULL)
+    return -1;
+  for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
+    {
+      rtx reg, mem;
+
+      if (!TEST_HARD_REG_BIT (borrowed, r))
+	continue;
+      if (k >= lvx_lms_borrow_slots)
+	return -1;
+      reg = gen_rtx_REG (DImode, r);
+      mem = lvx_lms_borrow_slot_mem (k);
+      /* The save: at the end of the preheader, so it precedes the prologue
+	 stages that may already be using the register.  */
+      lvx_lms_emit_at_block_end (gen_rtx_SET (mem, reg), site->preheader);
+      /* The restore: appended to every epilogue.  */
+      for (unsigned q = 0; q < nodes.length () && q < blocks.length (); q++)
+	if (nodes[q].kind == LVX_LMS_NODE_EPILOGUE && blocks[q] != NULL)
+	  lvx_lms_emit_at_block_end (gen_rtx_SET (gen_rtx_REG (DImode, r),
+						  lvx_lms_borrow_slot_mem (k)),
+				     blocks[q]);
+      k++, n++;
+    }
+  return n;
 }
 
 /* Does this jump CONTINUE the loop when taken?  The early-exit emission has to
@@ -12095,14 +12355,50 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
 	if (!TEST_HARD_REG_BIT (fresv, r))
 	  favail |= (unsigned HOST_WIDE_INT) 1 << r;
 
-      if (!lvx_lms_colour_lranges (seq, flr, ii,
-				   lvx_lms_sigma_min (sigma),
-				   favail, &fnn, &fst, &fmx,
-				   &fkun, &fpin, &fpinf, &fwide,
-				   false, &fstuck))
+      /* THE BORROW MUST BE HERE TOO, AND THIS IS THE SITE THAT MATTERS FOR
+	 THE INTERVAL.  §7tricies.256.  Wiring it only into the codegen
+	 colouring left it never firing: by then the ladder has already moved
+	 past the interval the loan would have rescued, and the wider interval
+	 colours without any loan.  Acceptance is what refuses an interval, so
+	 acceptance is where lending has to be tried -- measured on
+	 turbopfor's fp2dfcmenc64 loop 4, short by one live range at interval
+	 12 with 29 idle live-through registers, which stayed at 13 until this
+	 call escalated.
+
+	 The loan taken here is ADVISORY: it decides the interval, and the
+	 codegen colouring re-derives its own over the live ranges it will
+	 actually emit.  They can differ, and codegen's is the one that is
+	 spilled; if codegen needs more than the frame reserved, its
+	 escalation stops and the loop is refused, which is the safe
+	 direction.  */
+      HARD_REG_SET fborrowable, fborrowed;
+      int fnborrow = 0;
+
+      lvx_lms_borrowable_regs (seq, livein, &fborrowable);
+      if (!lvx_lms_colour_borrowing (seq, flr, ii,
+				     lvx_lms_sigma_min (sigma),
+				     favail, fborrowable, &fnn, &fst, &fmx,
+				     &fkun, &fpin, &fpinf, &fwide,
+				     false, &fstuck, 0, NULL,
+				     &fborrowed, &fnborrow))
 	{
 
 	  why = "kernel not colourable";
+	  /* THE NUMBERS BEHIND THE REFUSAL.  §7tricies.255c.  Without them the
+	     string is unfalsifiable: "not colourable" is equally consistent
+	     with a pressure that just misses the pool and one that is multiples
+	     of it, and those call for opposite remedies -- borrow a couple of
+	     registers, or abandon the schedule.  The success path has dumped
+	     nodes/stuck/maxreg/avail all along; the failure path, which is the
+	     one anybody reads, dumped nothing.  */
+	  if (dump_file && lvx_lms_probe)
+	    lvx_lms_dump (";; lvx cms:   NOCOLOUR fn=%s ii=%d nodes=%d"
+			  " stuck=%d maxreg=%d avail=%d kunroll=%d"
+			  " pinned=%d\n", current_function_name (), ii,
+			  fnn, fst, fmx,
+			  (int) __builtin_popcountll ((unsigned long long)
+						      favail),
+			  fkun, fpin);
 	  /* Blame the DEFINING instruction of every live range left
 	     uncoloured.  Its range is what interferes, and the
 	     release lever below moves a task later -- which
@@ -14136,9 +14432,45 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   prob.lower = lower;
 
   void *est = eng->prepare (&prob);
+  /* TWICE: the ordinary ladder, then the same ladder with live-through
+     borrowing permitted.  §7tricies.256.  A loop that schedules without a
+     loan never takes one, which is what keeps the loan from being spent on
+     loops that did not need it.  */
+  /* INTERVAL OUTER, LOAN INNER, and that nesting is the whole decision.
+     §7tricies.256.
+
+     At each interval the ordinary attempt comes first, so a loop that
+     schedules without a loan never takes one.  Only when that interval is
+     refused is it retried with borrowing, BEFORE the ladder moves up -- which
+     is what makes the loan worth taking: a lower interval bought with two
+     instructions outside the loop beats a higher one, since the two are paid
+     once and the cycle is paid every iteration.
+
+     Nesting it the other way round -- whole ladder without, then whole ladder
+     with -- looks equivalent and is not: it only ever lends to a loop that
+     NO interval can schedule, so the case the loan exists for, an interval
+     one register short, never reaches it.  Measured: turbopfor's
+     fp2dfcmenc64 loop 4 is refused at 12 and schedules at 13, so the outer
+     form left it at 13 with 29 idle live-through registers unused.  */
+  bool found_borrowing = false;
   for (int try_ii = first_ii; try_ii <= first_ii + 8 && !found; try_ii++)
-    if (eng->schedule_at_ii (est, try_ii, sigma, &last_bad, &passes))
-      found = try_ii;
+    for (int borrow = 0; borrow <= 1 && !found; borrow++)
+      {
+	if (borrow && !lvx_lms_borrow_livethrough)
+	  break;
+	lvx_lms_borrow_allowed = (borrow != 0);
+	if (eng->schedule_at_ii (est, try_ii, sigma, &last_bad, &passes))
+	  found = try_ii, found_borrowing = (borrow != 0);
+      }
+  /* THE PERMISSION HAS TO SURVIVE INTO CODEGEN, and only for a schedule that
+     needed it.  The codegen colouring runs below, long after this ladder, and
+     it is the authoritative one -- so if the accepted schedule only colours
+     with a loan, codegen must be allowed the same loan or it refuses a
+     schedule acceptance just approved.  Conversely a schedule found WITHOUT
+     borrowing must not be allowed one later, or the spurious loans this
+     two-pass structure exists to remove would come back at the second
+     colouring instead of the first.  */
+  lvx_lms_borrow_allowed = found_borrowing;
   eng->finish (est);
 
   /* BLAMED= IS RETIRED.  §7tricies.188.  It named the counter that cost the
@@ -14227,6 +14559,56 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      probe was built to find -- the anti-dependences it measures turn out not
      to bind on 91 of 94 loops, while pressure, which needed no new
      modelling, is what refuses.  */
+  /* THE REGISTERS RESERVED ONLY BECAUSE THEY PASS THROUGH.  §7tricies.255b.
+     MEASUREMENT ONLY.
+
+     lvx_lms_lrange_reserved excludes from the pool, besides the fixed ones
+     and the call-saved ones this function never touches, EVERY register live
+     into the loop header -- unconditionally, with no test for whether the
+     body mentions it.  Such a register holds a value some consumer after the
+     loop still wants, so the kernel may not use it as scratch, and nothing
+     saves it anywhere: it is simply unavailable.
+
+     But a register the body NEVER REFERENCES could be made available for one
+     store and one load OUTSIDE the loop -- spill it in the preheader, reload
+     it in the epilogue -- which a pipelined loop amortises over its whole
+     trip count.  LTUNREF counts exactly those: live into the header, not
+     fixed, and not mentioned by any instruction of the body.  It is the
+     headroom that save-and-restore would hand the colouring, and it is
+     reported because `kernel not colourable' is the commonest refusal and the
+     pool it is measured against is 36 of 64 on the loop that provoked this.
+
+     Not implemented, only sized.  Doing it means emitting the save and the
+     restore, and proving the restore dominates every exit -- a loop with an
+     early exit has more than one place to put it.  */
+  int ltunref = 0;
+  {
+    HARD_REG_SET touched;
+
+    CLEAR_HARD_REG_SET (touched);
+    for (unsigned i = 0; i < seq.length (); i++)
+      {
+	df_ref r;
+	FOR_EACH_INSN_DEF (r, seq[i])
+	  if (DF_REF_REGNO (r) < FIRST_PSEUDO_REGISTER)
+	    SET_HARD_REG_BIT (touched, DF_REF_REGNO (r));
+	FOR_EACH_INSN_USE (r, seq[i])
+	  if (DF_REF_REGNO (r) < FIRST_PSEUDO_REGISTER)
+	    SET_HARD_REG_BIT (touched, DF_REF_REGNO (r));
+      }
+    if (prob.livein)
+      {
+	bitmap_iterator bi;
+	unsigned r;
+
+	EXECUTE_IF_SET_IN_BITMAP (prob.livein, 0, r, bi)
+	  if (r < FIRST_PSEUDO_REGISTER
+	      && !TEST_HARD_REG_BIT (fixed_reg_set, r)
+	      && !TEST_HARD_REG_BIT (touched, r))
+	    ltunref++;
+      }
+  }
+
   int ufii = 0, ufiir = 0, ufu = 0;
   /* WHY a ladder came back empty.  Without this the probe reports a bare
      zero, which is indistinguishable between a hard packing, a pressure
@@ -14314,9 +14696,24 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  const char *ubad = NULL;
 	  int upasses = 0, ufound = 0;
 	  void *ust = eng->prepare (&uprob);
-	  for (int t = ulower; t <= ulower + 8 && !ufound; t++)
-	    if (eng->schedule_at_ii (ust, t, usigma, &ubad, &upasses))
-	      ufound = t;
+	  /* THE LADDER IS AS LONG AS THE OPTION SAYS, and the length is the
+	     question rather than a detail.  Raising II is what ordinarily
+	     relieves a modulo schedule's register pressure -- fewer iterations
+	     in flight, so fewer names per value -- so a refusal that SURVIVES
+	     the whole ladder is evidence about which constraint binds.  With
+	     -mlms-unfold-probe=N each rung is reported when it fails, so the
+	     shape of pressure against II is read off rather than assumed.  */
+	  for (int t = ulower; t <= ulower + lvx_lms_unfold_probe && !ufound;
+	       t++)
+	    {
+	      if (eng->schedule_at_ii (ust, t, usigma, &ubad, &upasses))
+		ufound = t;
+	      else if (lvx_lms_unfold_probe > 8)
+		lvx_lms_dump (";; lvx cms:   UNFOLDII fn=%s loop %d u=%d"
+			      " ii=%d (%.2f/iter) refused: %s\n",
+			      current_function_name (), loop->num, u, t,
+			      (double) t / u, ubad ? ubad : "?");
+	    }
 	  eng->finish (ust);
 	  if (rename)
 	    ufiir = ufound, ufiirwhy = ubad;
@@ -16195,9 +16592,25 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		  for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
 		    if (bitmap_bit_p (df_get_live_in (loop->header), r))
 		      cgentry |= (unsigned HOST_WIDE_INT) 1 << r;
-		cok = lvx_lms_colour_lranges (seq, cglr, found, lo, cgavail,
-					      &nn, &nst, &mx, &kun, &pin,
-					      &pinf, &wide, 0, NULL, cgentry);
+		/* THE BORROW, AT THE AUTHORITATIVE COLOURING.  §7tricies.256.
+		   Try the pool as it stands; only on failure lend
+		   live-through registers the body never mentions, fewest
+		   first, bounded by the frame area reserved for them.  The
+		   set comes back here and is emitted BELOW, after the
+		   pipeline itself is emitted -- so a pipeline declined for
+		   any other reason leaves the loop with no spill code, which
+		   is the author's condition and the reason the loan is
+		   returned rather than acted on inside the colouring.  */
+		HARD_REG_SET cgborrowable, cgborrowed;
+		int cgnborrow = 0;
+
+		lvx_lms_borrowable_regs (seq, df_get_live_in (loop->header),
+					 &cgborrowable);
+		cok = lvx_lms_colour_borrowing (seq, cglr, found, lo, cgavail,
+						cgborrowable, &nn, &nst, &mx,
+						&kun, &pin, &pinf, &wide, 0,
+						NULL, cgentry, &cgavail,
+						&cgborrowed, &cgnborrow);
 		/* §7tricies.158: AND NO ASSIGNED REGISTER MAY LIE OUTSIDE
 		   AVAIL.  The colouring is handed AVAIL and picks within it
 		   by construction -- `(busy & want) || (~avail & want)' --
@@ -16440,6 +16853,32 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 						       plnodes, cgblocks,
 						       cglr, cgavail, &nemit,
 						       &iwhy, &hk);
+		      /* THE LOAN IS MATERIALISED ONLY NOW.  §7tricies.256.
+			 The pipeline is emitted, so the registers it was
+			 lent are genuinely in use and must be preserved
+			 around the loop.  Had the emission refused, this is
+			 not reached and the loop keeps the registers it
+			 always had -- which is the whole reason the borrow
+			 is carried as a set from the colouring to here
+			 rather than spilled at the point it was decided.  */
+		      if (emitted && cgnborrow > 0)
+			{
+			  int nsv = lvx_lms_emit_borrow_saves (&site, plnodes,
+							       cgblocks,
+							       cgborrowed);
+
+			  /* The escalation bounds the loan by the reserved
+			     area, so a short area here is a bug and not a
+			     configuration.  Refusing the loop would leave
+			     emitted code using unsaved registers, so this
+			     must be loud.  */
+			  gcc_assert (nsv == cgnborrow);
+			  lvx_lms_dump (";; lvx cms: fn=%s loop %d BORROW"
+					" %d register(s) spilled around the"
+					" pipeline, %d slot(s) reserved\n",
+					current_function_name (), loop->num,
+					nsv, lvx_lms_borrow_slots);
+			}
 		  }
 		lvx_lms_dump (";; lvx cms: fn=%s loop %d cgcolour %s nodes=%d"
 			      " maxreg=%d kunroll=%d subst=%d refused=%d"
@@ -16792,7 +17231,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" mcrllife=" HOST_WIDE_INT_PRINT_DEC " mcrlsigma=" HOST_WIDE_INT_PRINT_DEC
 		" mcrl2=%d mcrlmake2=%d mcrllife2=" HOST_WIDE_INT_PRINT_DEC
 		" emptycyc=%d pfxops=%d pfxshared=%d"
-		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d"
+		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d ltunref=%d"
 		" delta=%d safelen=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
@@ -16811,7 +17250,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		mcrl, mcrlbad, mcrldep, mcrlmake, mcrlnn, mcrlne,
 		mcrllife, mcrlsigma, mcrl2, mcrlmake2, mcrllife2,
 		emptycyc, pfxops, pfxshared,
-		uroll, ugain, ubind_name, ucoal, uwide,
+		uroll, ugain, ubind_name, ucoal, uwide, ltunref,
 		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",
