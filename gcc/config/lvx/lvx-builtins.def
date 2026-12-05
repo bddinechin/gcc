@@ -511,8 +511,14 @@ LVX_BUILTIN_DIRECT   (fsrsrdp, V2DF_FTYPE_V2DF,, lvx_2) // Vector
 LVX_BUILTIN_DIRECT   (fsrsrdq, V4DF_FTYPE_V4DF,, lvx_2) // Vector
 
 LVX_BUILTIN_INDIRECT (get, UINT64_FTYPE_INT32,, true) // Control
-LVX_BUILTIN_INDIRECT (wfxl, VOID_FTYPE_UINT8_UINT64,, true) // Control
-LVX_BUILTIN_INDIRECT (wfxm, VOID_FTYPE_UINT8_UINT64,, true) // Control
+// The SFR index is INT32, as `get' and `set' below have it, and NOT UINT8: a
+// QImode const_int is canonicalized to the signed representation of its mode,
+// so an index of 128 or more reached verify_const_uint_arg as a negative value,
+// failed its 9-bit test, and was rejected with "expects a 9-bit unsigned
+// immediate".  That put $sps (132), $es (148) and $tpcc (168) out of reach of
+// these builtins although WFXL/WFXM encode all three.
+LVX_BUILTIN_INDIRECT (wfxl, VOID_FTYPE_INT32_UINT64,, true) // Control
+LVX_BUILTIN_INDIRECT (wfxm, VOID_FTYPE_INT32_UINT64,, true) // Control
 LVX_BUILTIN_INDIRECT (set, VOID_FTYPE_INT32_UINT64,, true) // Control
 LVX_BUILTIN_INDIRECT (scall, INT64_FTYPE_INT32,_, true) // Control
 LVX_BUILTIN_INDIRECT (await, VOID_FTYPE,, true, (0_VOID,)) // Control
