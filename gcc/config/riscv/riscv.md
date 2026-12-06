@@ -701,7 +701,7 @@
 ;; Microarchitectures we know how to tune for.
 ;; Keep this in sync with enum riscv_microarchitecture.
 (define_attr "tune"
-  "generic,sifive_7,sifive_p400,sifive_p600,xiangshan,generic_ooo,mips_p8700,
+  "generic,sifive_7,sifive_p400,sifive_p600,openhw_cv64a6s,xiangshan,generic_ooo,mips_p8700,
    mips_i8500,tt_ascalon_d8,tt_ascalon_xg,andes_25_series,andes_23_series,
    andes_45_series,spacemit_x60,arcv_rmx100,arcv_rhx100,arcv_rpx100,xt_c908"
   (const (symbol_ref "((enum attr_tune) riscv_microarchitecture)")))
@@ -5615,6 +5615,7 @@
 (include "sifive-7.md")
 (include "sifive-p400.md")
 (include "sifive-p600.md")
+(include "openhw-cv64a6s.md")
 (include "generic-vector-ooo.md")
 (include "generic-ooo.md")
 (include "tt-ascalon-d8.md")

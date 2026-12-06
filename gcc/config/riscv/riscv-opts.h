@@ -57,6 +57,7 @@ enum riscv_microarchitecture_type {
   sifive_7,
   sifive_p400,
   sifive_p600,
+  openhw_cv64a6s,
   xiangshan,
   generic_ooo,
   mips_p8700,

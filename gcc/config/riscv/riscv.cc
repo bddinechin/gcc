@@ -654,6 +654,38 @@ static const struct riscv_tune_param sifive_p870_tune_info = {
   true,						/* prefer-agnostic.  */
 };
 
+/* Costs to use when optimizing for the OpenHW CVA6 in its dual-issue
+   superscalar configuration.
+
+   Values marked PROVISIONAL share the placeholder status of their counterparts
+   in openhw-cv64a6s.md and must agree with it: the DFA and these costs are two
+   descriptions of one machine, and a scheduler reading one against a cost model
+   reading the other produces a schedule neither would have chosen.  */
+static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
+  {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_add -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_mul -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (12), COSTS_N_INSNS (20)},	/* fp_div -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- one register stage */
+  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- PROVISIONAL, serdiv is iterative */
+  2,						/* issue_rate -- NrIssuePorts */
+  3,						/* branch_cost -- PROVISIONAL */
+  3,						/* memory_cost -- PROVISIONAL */
+  4,						/* fmv_cost -- PROVISIONAL */
+  false,					/* use_divmod_expansion -- open, see the .md */
+  true,						/* has_ras -- but only two deep (RASDepth) */
+  false,					/* overlap_op_by_pieces -- one LSU, unmeasured */
+  false,					/* use_zero_stride_load -- no vector unit */
+  false,					/* speculative_sched_vsetvl -- no vector unit */
+  RISCV_FUSE_NOTHING,				/* fusible_ops -- none known */
+  NULL,						/* vector cost -- RVV is 0 */
+  NULL,						/* function_align -- unmeasured */
+  NULL,						/* jump_align -- unmeasured */
+  NULL,						/* loop_align -- unmeasured */
+  false,					/* prefer-agnostic -- no vector unit */
+  0,						/* case_values_threshold */
+  2,						/* int_reassoc_width -- two issue slots */
+};
+
 /* Costs to use when optimizing for T-HEAD c906.  */
 static const struct riscv_tune_param thead_c906_tune_info = {
   {COSTS_N_INSNS (4), COSTS_N_INSNS (5)}, /* fp_add */
