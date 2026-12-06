@@ -113,7 +113,6 @@ static struct lvx_ifcvt
   int block_count;
   sbitmap block_visited;
   rtx_insn *recog_insn;
-  recog_data_d recog_data;
   // Cleared by lvx_ifcvt_reset.
   rtx_insn *then_start;
   rtx_insn *then_end;
@@ -1885,7 +1884,7 @@ static void
 lvx_emit_single_spill (rtx mem, rtx reg, bool is_load)
 {
   rtx set = gen_rtx_SET (is_load ? reg : mem, is_load ? mem : reg);
-  rtx insn = emit_insn (set);
+  rtx_insn *insn = emit_insn (set);
   if (!is_load)
     {
       RTX_FRAME_RELATED_P (insn) = 1;
@@ -1905,7 +1904,7 @@ lvx_emit_multiple_spill (rtx mem, rtx reg, int nr, bool is_load)
     lvx_expand_load_multiple (operands);
   else
     lvx_expand_store_multiple (operands);
-  rtx insn = emit_insn (operands[3]);
+  rtx_insn *insn = emit_insn (operands[3]);
 
   if (!is_load)
     {
@@ -1928,7 +1927,7 @@ static void
 lvx_save_or_restore_callee_save_registers (bool restore)
 {
   struct lvx_frame_info *frame = &cfun->machine->frame;
-  rtx insn;
+  rtx_insn *insn;
   rtx (*gen_mem_ref) (enum machine_mode, rtx) = gen_rtx_MEM;
 
   unsigned int regno;
@@ -2435,7 +2434,7 @@ lvx_expand_prologue (void)
   lvx_compute_frame_info ();
   struct lvx_frame_info *frame = &cfun->machine->frame;
   HOST_WIDE_INT size = frame->frame_size.to_constant ();
-  rtx insn;
+  rtx_insn *insn;
 
   if (flag_stack_usage_info)
     current_function_static_stack_size = size;
@@ -2488,7 +2487,7 @@ lvx_expand_epilogue (void)
 {
   struct lvx_frame_info *frame = &cfun->machine->frame;
   HOST_WIDE_INT frame_size = frame->frame_size;
-  rtx insn;
+  rtx_insn *insn;
 
   if (frame_pointer_needed)
     {
@@ -2510,8 +2509,8 @@ lvx_expand_epilogue (void)
 
   if (frame_size != 0)
     {
-      insn = GEN_INT (frame_size);
-      insn = emit_insn (gen_add2_insn (stack_pointer_rtx, insn));
+      rtx amount = GEN_INT (frame_size);
+      insn = emit_insn (gen_add2_insn (stack_pointer_rtx, amount));
       RTX_FRAME_RELATED_P (insn) = 1;
       add_reg_note (insn, REG_CFA_ADJUST_CFA, copy_rtx (PATTERN (insn)));
     }
@@ -5372,7 +5371,7 @@ lvx_expand_atomic_op (enum rtx_code code, rtx target, bool after, rtx mem,
   rtx ret = gen_reg_rtx (mode);
   rtx new_mem_val = gen_lowpart (DImode, tmp);
   rtx curr_mem_val = gen_highpart (DImode, tmp);
-  rtx (*gen) (rtx, rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx, rtx);
   rtx op_res, op_res_copy = NULL_RTX;
 
   if (target && after)
@@ -6002,7 +6001,7 @@ lvx_hwloop_fail (hwloop_info loop)
     return;
 
   rtx (*gen_add) (rtx, rtx, rtx);
-  rtx (*gen_cbranch) (rtx, rtx, rtx, rtx);
+  rtx_insn *(*gen_cbranch) (rtx, rtx, rtx, rtx);
   machine_mode mode = GET_MODE (loop->iter_reg);
   gen_add = (mode == SImode) ? gen_addsi3 : gen_adddi3;
   gen_cbranch = (mode == SImode) ? gen_cbranchsi4 : gen_cbranchdi4;
@@ -12234,7 +12233,7 @@ lvx_ifcvt_ctor (void)
   lvx_ifcvt->recog_insn = make_insn_raw (NULL_RTX);
   SET_NEXT_INSN (lvx_ifcvt->recog_insn) = 0;
   SET_PREV_INSN (lvx_ifcvt->recog_insn) = 0;
-  INSN_LOCATION (lvx_ifcvt->recog_insn) = UNKNOWN_LOCATION;
+  lvx_ifcvt->recog_insn->set_location (UNKNOWN_LOCATION);
 }
 
 static void
@@ -12286,7 +12285,9 @@ lvx_ifcvt_get_reg_cond (basic_block block, rtx *_reg)
 static int
 lvx_ifcvt_ce2_recog_pattern (rtx pattern, bool split)
 {
-  lvx_ifcvt->recog_data = recog_data;
+  /* RECOG_DATA is pointer-indirect and non-copyable upstream; this saver
+     swaps the pointer, and restores WHICH_ALTERNATIVE too.  */
+  recog_state_saver save_recog;
   PATTERN (lvx_ifcvt->recog_insn) = pattern;
   int icode = recog (pattern, lvx_ifcvt->recog_insn, 0);
   if (icode >= 0)
@@ -12299,7 +12300,6 @@ lvx_ifcvt_ce2_recog_pattern (rtx pattern, bool split)
 	}
     }
   PATTERN (lvx_ifcvt->recog_insn) = NULL_RTX;
-  recog_data = lvx_ifcvt->recog_data;
   return icode;
 }
 

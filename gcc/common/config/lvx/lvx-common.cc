@@ -48,7 +48,12 @@ static const struct default_options lvx_option_optimization_table[] =
 
 
     {OPT_LEVELS_2_PLUS, OPT_fsched2_use_superblocks, NULL, 1},
-    {OPT_LEVELS_2_PLUS, OPT_ftree_loop_if_convert, NULL, 1},
+    /* -ftree-loop-if-convert was removed upstream ("Remove
+       -ftree-loop-if-convert, tie tree-if-conv.cc to vectorization only"),
+       so tree-level if-conversion is no longer separable from the
+       vectorizer and this -O2 default cannot be expressed.  At -O2 with
+       -fno-tree-vectorize there is now no tree if-conversion at all; what
+       predication the port still gets at -O2 comes from RTL ce1/ce2/ce3.  */
 
     /* `cheap' rather than the generic -O2 default of `very-cheap'.
        very-cheap refuses a loop whose static profitability threshold exceeds

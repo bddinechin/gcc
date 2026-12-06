@@ -789,7 +789,7 @@ void lvx_profile_hook (void);
   ((PATTERN) = lvx_ifcvt_modify_insn (CE_INFO, PATTERN, INSN))
 
 #define IFCVT_MACHDEP_INIT(ce_info)                                            \
-  (lvx_ifcvt_machdep_init (ce_info, ifcvt_after_combine))
+  (lvx_ifcvt_machdep_init (ce_info, ifcvt_pass_phase != IFCVT_BEFORE_COMBINE))
 
 #define TARGET_SUPPORTS_WIDE_INT 1
 

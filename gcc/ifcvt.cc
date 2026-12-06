@@ -6087,7 +6087,7 @@ cond_exec_find_if_block (ce_if_block *ce_info)
       && single_succ (then_bb) != else_bb
       && cond_exec_absorb_forwarded_then (then_bb, else_bb))
     {
-      cond_exec_changed_p = true;
+      ifcvt_changed_p = true;
       return false;
     }
 
@@ -6200,7 +6200,7 @@ cond_exec_find_if_block (ce_if_block *ce_info)
   if (else_bb && (next = next->next_bb) != else_bb)
     {
       if (cond_exec_move_else_block (then_bb, else_bb, join_bb))
-	cond_exec_changed_p = true;
+	ifcvt_changed_p = true;
       return false;
     }
   if ((next = next->next_bb) != join_bb
