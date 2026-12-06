@@ -11060,8 +11060,22 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		 inverting it would send the CONTINUING case to the drain.  */
 	      if (lvx_lms_jump_taken_stays_p (site, seq[i]))
 		{
-		  if (!invert_jump (jj, block_label (target), 0))
+		  /* AND ONLY ONE WHOSE CONDITION EXISTS.  `invert_jump'
+		     ASSERTS rather than returning false when the pattern's
+		     SET_SRC is not an IF_THEN_ELSE -- jump.cc's
+		     invert_jump_1 does `gcc_assert (ok)' on invert_exp_1 --
+		     so an unconditional jump reaching here is an ICE in the
+		     mach pass and not the refusal this code is written to
+		     take.  lvx_lms_jump_taken_stays_p says true when the
+		     block has no non-fallthru successor, which is exactly
+		     that case.  */
+		  if (!any_condjump_p (jj)
+		      || !invert_jump (jj, block_label (target), 0))
 		    {
+		      if (dump_file && !any_condjump_p (jj))
+			fprintf (dump_file,
+				 ";; lvx cms: exit insn %u is not a"
+				 " conditional jump, cannot invert\n", i);
 		      *why = "cannot invert an early exit";
 		      return false;
 		    }
@@ -11776,8 +11790,11 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		jj = as_a <rtx_jump_insn *> (j);
 		if (lvx_lms_jump_taken_stays_p (site, seq[i]))
 		  {
+		    /* See the companion site above: invert_jump asserts on a
+		       jump with no condition, so ask first.  */
 		    *why = "cannot invert an exit of the exit-free kernel";
-		    if (!invert_jump (jj, block_label (target), 0))
+		    if (!any_condjump_p (jj)
+			|| !invert_jump (jj, block_label (target), 0))
 		      return false;
 		  }
 		else
