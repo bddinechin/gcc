@@ -1663,10 +1663,34 @@ sms_schedule (void)
 	  if (stage_count < param_sms_min_sc
 	      || (count_init && (loop_count <= stage_count))
 	      || (max_trip_count >= 0 && max_trip_count <= stage_count)
-	      || (trip_count >= 0 && trip_count <= stage_count))
+	      || (trip_count >= 0 && trip_count <= stage_count)
+	      /* A cross-iteration memory dependence dropped on the strength of
+		 safelen is only truly absent from this schedule if every pair
+		 of iterations the schedule overlaps is covered by the
+		 assertion.  cfgloop.h states safelen as: for any I and any J
+		 in [I, I + safelen), iterations I and J may be evaluated
+		 concurrently -- so separations up to SAFELEN - 1 are safe.  A
+		 kernel with STAGE_COUNT iterations in flight spans
+		 i .. i + STAGE_COUNT - 1, whose largest separation is
+		 STAGE_COUNT - 1, and soundness therefore needs
+		 STAGE_COUNT - 1 <= SAFELEN - 1, that is SAFELEN >= STAGE_COUNT.
+		 The prologue is slacker still, so the kernel binds.
+
+		 Do not weaken this to STAGE_COUNT - 1 on the argument that it
+		 "gives away one iteration": that reading mistakes the
+		 half-open range above for a closed one.  It is also the bound
+		 the LVX modulo scheduler applies, and the two must agree for
+		 a comparison between them to mean anything.  See
+		 add_inter_loop_mem_dep.  */
+	      || (g->dropped_safelen != 0
+		  && g->dropped_safelen < stage_count))
 	    {
 	      if (dump_file)
 		{
+		  if (g->dropped_safelen != 0
+		      && g->dropped_safelen < stage_count)
+		    fprintf (dump_file, "SMS safelen %d below stage count %d\n",
+			     g->dropped_safelen, stage_count);
 		  fprintf (dump_file, "SMS failed... \n");
 		  fprintf (dump_file, "SMS sched-failed (stage-count=%d,"
 			   " loop-count=", stage_count);

@@ -26,6 +26,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "rtl.h"
 #include "df.h"
 #include "insn-attr.h"
+#include "cfgloop.h"
 #include "sched-int.h"
 #include "ddg.h"
 #include "rtl-iter.h"
@@ -411,6 +412,41 @@ add_intra_loop_mem_dep (ddg_ptr g, ddg_node_ptr from, ddg_node_ptr to)
 static void
 add_inter_loop_mem_dep (ddg_ptr g, ddg_node_ptr from, ddg_node_ptr to)
 {
+  /* #pragma GCC ivdep and #pragma omp simd safelen(N) say that N iterations
+     may run concurrently with no memory dependence between them, so a
+     dependence that crosses the back edge does not exist.  This is the only
+     place such an edge is created; cross-iteration REGISTER dependences come
+     from add_cross_iteration_register_deps and are untouched, as they must be,
+     since safelen licenses nothing about registers.
+
+     The edge is DROPPED rather than widened because this function hard-codes a
+     distance of 1 and the consumers assume nothing reaches further.  Distance 1
+     is the CONSERVATIVE REPRESENTATIVE of a dependence at an unknown distance
+     >= 1, not a claim that the dependence is at distance 1: an arc (theta,
+     omega) constrains sigma (dst) - sigma (src) >= theta - omega * II, so a
+     larger omega is a WEAKER constraint and the smallest admissible distance
+     implies every larger one.  (Which is also why omega must be the distance
+     itself and never distance - 1: omega 0 is the intra-iteration constraint,
+     and it would forbid the very overlap pipelining exists to create.)
+
+     That conservatism is why safelen must be checked again later: because the
+     edge stands in for any distance, removing it is sound only while the
+     schedule keeps iterations closer together than safelen.  cfgloop.h states
+     safelen as a HALF-OPEN range -- for any I and any J in [I, I + safelen),
+     iterations I and J may be evaluated concurrently -- so separations up to
+     SAFELEN - 1 are safe.  A kernel with STAGE_COUNT iterations in flight spans
+     i .. i + STAGE_COUNT - 1, whose largest separation is STAGE_COUNT - 1, so
+     soundness needs STAGE_COUNT - 1 <= SAFELEN - 1, that is
+     SAFELEN >= STAGE_COUNT.  Record the weakest safelen relied on and let the
+     caller make that comparison.  */
+  class loop *loop = g->bb->loop_father;
+  if (loop != NULL && loop->safelen > 1)
+    {
+      if (g->dropped_safelen == 0 || loop->safelen < g->dropped_safelen)
+	g->dropped_safelen = loop->safelen;
+      return;
+    }
+
   if (!insns_may_alias_p (from->insn, to->insn))
     /* Do not create edge if memory references have disjoint alias sets.  */
     return;
