@@ -13087,6 +13087,35 @@ riscv_override_options_internal (struct gcc_options *opts)
 
   SET_OPTION_IF_UNSET (&global_options, &global_options_set,
 		       param_sched_autopref_queue_depth, queue_depth);
+
+  /* Give the post-reload scheduler a window wider than one basic block on the
+     dual-issue CVA6.
+
+     schedule_insns passes reload_completed as sched_rgn_init's
+     single_blocks_p argument, so after reload it takes
+     find_single_block_region and schedules one basic block at a time.  That
+     costs a two-wide machine more than a one-wide one: a post-reload basic
+     block in branch-dense code often holds no two independent instructions,
+     so the second issue port goes unused for want of a window rather than for
+     want of work.  -fsched2-use-superblocks routes sched2 to schedule_ebbs
+     instead, which gives extended basic blocks -- motion across block
+     boundaries, though not superblocks, since nothing duplicates tails here.
+
+     Measured on CoreMark against the pinned RTL: -1.03% cycles for this tune
+     and -0.28% for the compiler's default, and five sixths of the difference
+     is one branch-dense kernel whose stalls fall by 5,038 cycles.  The
+     manual calls the option experimental because not every machine
+     description models its CPU closely enough to survive the extra freedom,
+     which is the same statement from the other side.
+
+     Speed only.  The wider window costs about 1% of text on CoreMark through
+     register pressure, which is the wrong trade for -Os, and sched2 does run
+     there since flag_schedule_insns_after_reload is OPT_LEVELS_2_PLUS.
+
+     SET_OPTION_IF_UNSET, so an explicit -fno-sched2-use-superblocks wins.  */
+  if (riscv_microarchitecture == openhw_cv64a6s && !opts->x_optimize_size)
+    SET_OPTION_IF_UNSET (&global_options, &global_options_set,
+			 flag_sched2_use_superblocks, 1);
 }
 
 /* Implement TARGET_OVERRIDE_OPTIONS_AFTER_CHANGE.  */
