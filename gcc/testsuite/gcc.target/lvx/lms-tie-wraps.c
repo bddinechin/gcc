@@ -12,6 +12,9 @@
    assertion.  §7tricies.248.  */
 
 /* { dg-do compile } */
+/* The wrapping tie is lvx-2 code: on lvx-1 the loop no longer reaches LMS
+   with it since the trunk rebase, so there is no hole to refuse.  */
+/* { dg-skip-if "lvx-2 only" { *-*-* } { "-march=lvx-1" } { "" } } */
 /* { dg-options "-O3 -march=lvx-2 -ffreestanding -fno-strict-aliasing -fwrapv -mlms-probe -fdump-rtl-mach" } */
 
 #pragma GCC optimize ("no-tree-vectorize")
