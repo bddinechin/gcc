@@ -162,6 +162,30 @@
        (eq_attr "type" "crypto"))
   "cv64a6s_issue, cv64a6s_aes")
 
+;; The ALU0-to-ALU1 operand bypass, modelled OPTIMISTICALLY.
+;;
+;; A dependent ALU pair that co-issues costs nothing for the dependence: ALU0's
+;; result reaches ALU1's operand mux combinationally, within the cycle
+;; (docs/microarchitecture.md section 2).  Measured at 0.50 cycles per operation
+;; over a dependent addi chain, against 0.53 for an independent one.
+;;
+;; Note what the reservation split buys here: cpop and cpopw are excluded from
+;; the bypass in hardware, and because they have their own insn_reservation this
+;; bypass cannot reach them.  The exclusion is structural rather than a guard
+;; function that could drift from it.
+;;
+;; This is optimistic in the sense the LVX pipeliner's RecMII constraint names:
+;; the bypass only fires when the pair actually co-issues, producer in slot 0,
+;; and this tells the scheduler the dependence is free unconditionally.  Where
+;; the pair does not co-issue the true cost is 1 cycle and the model understates
+;; it by one.  The alternative -- pessimistic arcs plus a bonus collected at
+;; emission -- cannot be expressed in a define_bypass at all, and the adjacency
+;; half would need TARGET_SCHED_MACRO_FUSION_PAIR_P.  Measure this first,
+;; because without any bypass the model manufactures stalls: it was costing a
+;; dependent pair at 1.0 and the scheduler was trying to fill a gap that does
+;; not exist.
+(define_bypass 0 "cv64a6s_alu_op" "cv64a6s_alu_op")
+
 ;; ---------------------------------------------------------------------------
 ;; Memory -- one unit, so never two at once
 ;; ---------------------------------------------------------------------------

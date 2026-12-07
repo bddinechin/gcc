@@ -287,6 +287,18 @@ struct riscv_tune_param
   unsigned short issue_rate;
   unsigned short branch_cost;
   unsigned short memory_cost;
+  /* Load-to-use latency, where it differs from the one the pipeline model
+     states.  Zero, for every tune but the CVA6 ones, means take the pipeline
+     model's value unchanged.
+
+     It exists because load-to-use latency on CVA6 is a per-target RTL parameter
+     rather than a property of the microarchitecture: NrLoadPipeRegs adds
+     registers to the load return path, trading IPC for cycle time
+     (core/load_store_unit.sv), and the superscalar targets disagree on it.
+     Measured on the RTL, each register costs exactly one cycle of load-to-use
+     latency and changes nothing else, so one pipeline model serves every such
+     configuration and only this number moves.  */
+  unsigned short load_latency;
   unsigned short fmv_cost;
   bool use_divmod_expansion;
   /* Whether this tune assumes return-address-stack prediction.  */
@@ -315,19 +327,6 @@ struct riscv_tune_param
      A zero value disables the scaling.  */
   unsigned short scalar_units = 0;
   unsigned short vector_units = 0;
-  /* Load-to-use latency, when it differs from the one the pipeline model
-     states.  Zero means take the pipeline model's value unchanged, which is
-     what every tune but the CVA6 ones does.
-
-     This exists because load-to-use latency on CVA6 is a per-target RTL
-     parameter rather than a property of the microarchitecture: NrLoadPipeRegs
-     adds registers to the load return path, trading IPC for cycle time
-     (core/load_store_unit.sv), and the superscalar targets do not agree on it.
-     Measured on the RTL, each register costs exactly one cycle of load-to-use
-     latency and changes nothing else -- load throughput, the ALUs and stores
-     are all unaffected.  So one pipeline model serves every such
-     configuration, and only this number moves.  */
-  unsigned short load_latency = 0;
 };
 
 
@@ -509,6 +508,7 @@ static const struct riscv_tune_param generic_tune_info = {
   1,						/* issue_rate */
   4,						/* branch_cost */
   5,						/* memory_cost */
+  0,						/* load_latency */
   8,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   false,					/* has_ras */
@@ -533,6 +533,7 @@ static const struct riscv_tune_param rocket_tune_info = {
   1,						/* issue_rate */
   3,						/* branch_cost */
   5,						/* memory_cost */
+  0,						/* load_latency */
   8,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -557,6 +558,7 @@ static const struct riscv_tune_param sifive_7_tune_info = {
   2,						/* issue_rate */
   4,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   8,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -581,6 +583,7 @@ static const struct riscv_tune_param sifive_p400_tune_info = {
   3,						/* issue_rate */
   4,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   4,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -605,6 +608,7 @@ static const struct riscv_tune_param sifive_p600_tune_info = {
   4,						/* issue_rate */
   4,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   4,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -629,6 +633,7 @@ static const struct riscv_tune_param sifive_p550_tune_info = {
   3,						/* issue_rate */
   4,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   4,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -653,6 +658,7 @@ static const struct riscv_tune_param sifive_p870_tune_info = {
   6,						/* issue_rate */
   4,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   4,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   false,					/* has_ras */
@@ -688,6 +694,7 @@ static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
   2,						/* issue_rate -- NrIssuePorts */
   3,						/* branch_cost -- PROVISIONAL */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
+  0,						/* load_latency */
   4,						/* fmv_cost -- PROVISIONAL */
   false,					/* use_divmod_expansion -- open, see the .md */
   true,						/* has_ras -- but only two deep (RASDepth) */
@@ -706,36 +713,71 @@ static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
 
 /* The same core with load return-path pipeline registers.  NrLoadPipeRegs adds
    registers to the load return path, trading IPC for cycle time
-   (core/load_store_unit.sv), and the superscalar targets do not agree on it:
+   (core/load_store_unit.sv), and the superscalar targets disagree on it:
    profile_perf64_axi and cv32a65x use 0, summit_dammastock uses 2.
 
    Measured on the RTL, each register costs exactly one cycle of load-to-use
    latency and nothing else.  With one register a dependent load chain goes from
    1.91 to 2.91 cycles per load, while independent-load throughput (0.93), the
    dependent and independent ALU rates (0.50 and 0.53) and stores (1.81) are all
-   unchanged.  So these tunes share openhw-cv64a6s's pipeline model and differ in
-   one number, as sifive-p550 and sifive-p870-d share sifive_p600's.
-
-   Derived from the base by copy rather than written out, because nine fields
-   between memory_cost and load_latency take upstream's defaults: listing them
-   would duplicate those defaults and diverge silently when one changes.
+   unchanged.  So these share openhw-cv64a6s's pipeline model and differ in one
+   number, as sifive-p550 and sifive-p870-d share sifive_p600's.
 
    Note what this cannot do.  Store occupancy lives in the .md reservation,
    which genautomata fixes at build time, so a configuration with
    NrStorePipeRegs != 0 needs its own reservations rather than another tune.  */
 
-static constexpr struct riscv_tune_param
-riscv_tune_with_load_latency (struct riscv_tune_param p, unsigned short latency)
-{
-  p.load_latency = latency;
-  return p;
-}
+static const struct riscv_tune_param openhw_cv64a6s_lp1_tune_info = {
+  {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_add -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_mul -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (12), COSTS_N_INSNS (20)},	/* fp_div -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- one register stage */
+  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- PROVISIONAL, serdiv is iterative */
+  2,						/* issue_rate -- NrIssuePorts */
+  3,						/* branch_cost -- PROVISIONAL */
+  2,						/* memory_cost -- MEASURED, load-to-use is 2 */
+  3,						/* load_latency -- NrLoadPipeRegs = 1 */
+  4,						/* fmv_cost -- PROVISIONAL */
+  false,					/* use_divmod_expansion -- open, see the .md */
+  true,						/* has_ras -- but only two deep (RASDepth) */
+  false,					/* overlap_op_by_pieces -- one LSU, unmeasured */
+  false,					/* use_zero_stride_load -- no vector unit */
+  false,					/* speculative_sched_vsetvl -- no vector unit */
+  RISCV_FUSE_NOTHING,				/* fusible_ops -- none known */
+  NULL,						/* vector cost -- RVV is 0 */
+  NULL,						/* function_align -- unmeasured */
+  NULL,						/* jump_align -- unmeasured */
+  NULL,						/* loop_align -- unmeasured */
+  false,					/* prefer-agnostic -- no vector unit */
+  0,						/* case_values_threshold */
+  2,						/* int_reassoc_width -- two issue slots */
+};
 
-static const struct riscv_tune_param openhw_cv64a6s_lp1_tune_info
-  = riscv_tune_with_load_latency (openhw_cv64a6s_tune_info, 3);
-
-static const struct riscv_tune_param openhw_cv64a6s_lp2_tune_info
-  = riscv_tune_with_load_latency (openhw_cv64a6s_tune_info, 4);
+static const struct riscv_tune_param openhw_cv64a6s_lp2_tune_info = {
+  {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_add -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_mul -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (12), COSTS_N_INSNS (20)},	/* fp_div -- PROVISIONAL, cvfpu */
+  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- one register stage */
+  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- PROVISIONAL, serdiv is iterative */
+  2,						/* issue_rate -- NrIssuePorts */
+  3,						/* branch_cost -- PROVISIONAL */
+  2,						/* memory_cost -- MEASURED, load-to-use is 2 */
+  4,						/* load_latency -- NrLoadPipeRegs = 2 */
+  4,						/* fmv_cost -- PROVISIONAL */
+  false,					/* use_divmod_expansion -- open, see the .md */
+  true,						/* has_ras -- but only two deep (RASDepth) */
+  false,					/* overlap_op_by_pieces -- one LSU, unmeasured */
+  false,					/* use_zero_stride_load -- no vector unit */
+  false,					/* speculative_sched_vsetvl -- no vector unit */
+  RISCV_FUSE_NOTHING,				/* fusible_ops -- none known */
+  NULL,						/* vector cost -- RVV is 0 */
+  NULL,						/* function_align -- unmeasured */
+  NULL,						/* jump_align -- unmeasured */
+  NULL,						/* loop_align -- unmeasured */
+  false,					/* prefer-agnostic -- no vector unit */
+  0,						/* case_values_threshold */
+  2,						/* int_reassoc_width -- two issue slots */
+};
 
 
 /* Costs to use when optimizing for T-HEAD c906.  */
@@ -748,6 +790,7 @@ static const struct riscv_tune_param thead_c906_tune_info = {
   1,            /* issue_rate */
   3,            /* branch_cost */
   5,            /* memory_cost */
+  0,						/* load_latency */
   8,		/* fmv_cost */
   false,	/* use_divmod_expansion */
   true,					/* has_ras */
@@ -772,6 +815,7 @@ static const struct riscv_tune_param xiangshan_nanhu_tune_info = {
   6,						/* issue_rate */
   3,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   3,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -796,6 +840,7 @@ static const struct riscv_tune_param generic_ooo_tune_info = {
   1,						/* issue_rate */
   3,						/* branch_cost */
   4,						/* memory_cost */
+  0,						/* load_latency */
   4,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -875,6 +920,7 @@ static const struct riscv_tune_param xt_c9501_tune_info = {
   8,						/* issue_rate */
   2,						/* branch_cost */
   5,						/* memory_cost */
+  0,						/* load_latency */
   2,						/* fmv_cost */
   true,						/* use_divmod_expansion */
   true,					/* has_ras */
@@ -915,6 +961,7 @@ static const struct riscv_tune_param tt_ascalon_d8_tune_info = {
   8,						/* issue_rate */
   4,						/* branch_cost */
   4,						/* memory_cost */
+  0,						/* load_latency */
   4,						/* fmv_cost */
   true,						/* use_divmod_expansion */
   false,					/* has_ras */
@@ -939,6 +986,7 @@ static const struct riscv_tune_param optimize_size_tune_info = {
   1,						/* issue_rate */
   1,						/* branch_cost */
   2,						/* memory_cost */
+  0,						/* load_latency */
   8,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   false,					/* has_ras */
@@ -963,6 +1011,7 @@ static const struct riscv_tune_param mips_p8700_tune_info = {
   4,            /* issue_rate */
   8,            /* branch_cost */
   4,            /* memory_cost */
+  0,						/* load_latency */
   8,            /* fmv_cost */
   true,         /* use_divmod_expansion */
   true,					/* has_ras */
@@ -987,6 +1036,7 @@ static const struct riscv_tune_param mips_i8500_tune_info = {
   3,      /* issue_rate.  */
   6,      /* branch_cost.  */
   4,      /* memory_cost.  */
+  0,						/* load_latency */
   8,      /* fmv_cost.  */
   false,    /* use_divmod_expansion.  */
   true,					/* has_ras */
@@ -1011,6 +1061,7 @@ static const struct riscv_tune_param andes_25_tune_info = {
   1,						/* issue_rate */
   3,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   8,						/* fmv_cost */
   true,						/* use_divmod_expansion */
   true,					/* has_ras */
@@ -1034,6 +1085,7 @@ static const struct riscv_tune_param xt_c908_tune_info= {
   2,						/* issue_rate */
   3,						/* branch_cost */
   4,						/* memory_cost */
+  0,						/* load_latency */
   3,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -1057,6 +1109,7 @@ static const struct riscv_tune_param spacemit_x60_tune_info= {
   2,						/* issue_rate */
   3,						/* branch_cost */
   5,						/* memory_cost */
+  0,						/* load_latency */
   6,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   false,					/* has_ras */
@@ -1081,6 +1134,7 @@ static const struct riscv_tune_param spacemit_x100_tune_info = {
   4,						/* issue_rate */
   3,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   3,						/* fmv_cost */
   false,					/* use_divmod_expansion */
   true,					/* has_ras */
@@ -1106,6 +1160,7 @@ static const struct riscv_tune_param andes_23_tune_info = {
   2,						/* issue_rate */
   3,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   8,						/* fmv_cost */
   true,						/* use_divmod_expansion */
   false,					/* has_ras */
@@ -1130,6 +1185,7 @@ static const struct riscv_tune_param andes_45_tune_info = {
   2,						/* issue_rate */
   3,						/* branch_cost */
   3,						/* memory_cost */
+  0,						/* load_latency */
   8,						/* fmv_cost */
   true,						/* use_divmod_expansion */
   true,					/* has_ras */
@@ -1154,6 +1210,7 @@ static const struct riscv_tune_param arcv_rhx100_tune_info = {
   4,					       /* issue_rate */
   9,					       /* branch_cost */
   2,					       /* memory_cost */
+  0,						/* load_latency */
   8,					       /* fmv_cost */
   true,					       /* use_divmod_expansion */
   false,					/* has_ras */
@@ -1179,6 +1236,7 @@ static const struct riscv_tune_param arcv_rmx100_tune_info = {
   1,						/* issue_rate */
   4,						/* branch_cost */
   2,						/* memory_cost */
+  0,						/* load_latency */
   4,						/* fmv_cost */
   true,						/* use_divmod_expansion */
   false,					/* has_ras */
