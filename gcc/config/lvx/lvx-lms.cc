@@ -14807,6 +14807,14 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   }
 
   int ufii = 0, ufiir = 0, ufu = 0;
+  /* THE UNFOLDED SCHEDULE'S SPAN, which this probe did not report and so
+     left the code-growth half of the question unmeasured (7tricies.255d).
+     The interval alone says what unfolding BUYS; the span says what it
+     COSTS, because modulo variable expansion replicates the kernel once
+     per name and a value needs ceil (span / II) of them.  Unfolding moves
+     both terms -- II up by about u, span up by the stagger between copies
+     -- so the stage count cannot be inferred from either one.  */
+  int ufspan = 0, ufrspan = 0;
   /* WHY a ladder came back empty.  Without this the probe reports a bare
      zero, which is indistinguishable between a hard packing, a pressure
      refusal and a bug in the unfold itself -- and the first guess was wrong
@@ -14913,15 +14921,26 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    }
 	  eng->finish (ust);
 	  if (rename)
-	    ufiir = ufound, ufiirwhy = ubad;
+	    ufiir = ufound, ufiirwhy = ubad,
+	    ufrspan = ufound ? lvx_lms_sigma_span (usigma) : 0;
 	  else
-	    ufii = ufound, ufiiwhy = ubad;
+	    ufii = ufound, ufiiwhy = ubad,
+	    ufspan = ufound ? lvx_lms_sigma_span (usigma) : 0;
 	}
+      /* UFNS is the unfolded kernel's stage count, ceil (span / II) over the
+	 WHOLE unfolded body, so it counts unfolded iterations in flight -- u
+	 original ones each -- which is what modulo variable expansion will
+	 have to find names for.  Printed beside the span rather than left to
+	 the reader because the two are divided by the unfolded II and not by
+	 the original one.  */
       lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLD u=%d II=%d -> %d/%d"
-		    " (per iter %.2f -> %.2f no-rename, %.2f renamed)%s%s%s%s\n",
+		    " (per iter %.2f -> %.2f no-rename, %.2f renamed)"
+		    " ufspan=%d ufns=%d ufrspan=%d ufrns=%d%s%s%s%s\n",
 		    current_function_name (), loop->num, u, found, ufii, ufiir,
 		    (double) found, ufii ? (double) ufii / u : 0.0,
 		    ufiir ? (double) ufiir / u : 0.0,
+		    ufspan, ufii ? (ufspan + ufii - 1) / ufii : 0,
+		    ufrspan, ufiir ? (ufrspan + ufiir - 1) / ufiir : 0,
 		    ufii ? "" : " norename-why=",
 		    ufii ? "" : (ufiiwhy ? ufiiwhy : "ladder exhausted"),
 		    ufiir ? "" : " renamed-why=",
