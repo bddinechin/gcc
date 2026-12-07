@@ -883,7 +883,8 @@ lvx_lms_speculatable_after_promotion_p (rtx_insn *insn, bitmap bodydef)
 
 static int
 lvx_lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
-				 bitmap bodydef)
+				 bitmap bodydef, vec<rtx_insn *> *changed_insns,
+				 vec<rtx> *changed_mems)
 {
   int promoted = 0;
 
@@ -900,11 +901,15 @@ lvx_lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
 	    && MEM_ADDR_SPACE (**iter) == ADDR_SPACE_GENERIC)
 	  {
 	    set_mem_addr_space (**iter, LVX_ADDR_SPACE_SPECULATE);
+	    if (changed_mems)
+	      changed_mems->safe_push (**iter);
 	    changed = true;
 	  }
       if (changed)
 	{
 	  df_insn_rescan (seq[i]);
+	  if (changed_insns)
+	    changed_insns->safe_push (seq[i]);
 	  promoted++;
 	}
     }
@@ -4236,6 +4241,22 @@ static int lvx_lms_delayed_war_drops;
 static bool lvx_lms_wide_inside_on = true;
 static int lvx_lms_wide_inside_releases;
 static bool lvx_lms_retry_wanted;
+
+/* AN INTERVAL NO EMITTABLE MODEL EXISTS AT, SEARCHED PAST.  §7tricies.262.
+   The claim negotiation runs after the II search has settled, and when no
+   colouring model at that interval both linearises and survives the rename
+   dry-run, the emission is certain to refuse the loop ("a cycle's reads and
+   writes cannot be linearised") and the pipeline is lost.  Acceptance cannot
+   simply colour with the claim instead: that was measured as
+   -mlms-acceptance-claim (§7tricies.259) and raises the interval on 28
+   loops that were emitted fine, for one pipeline gained.  So the decision is
+   taken only where the loss is certain: the loop is analysed again with the
+   search starting one interval above the one that failed.  LINEAR_RETRY_II
+   is the interval the pass asks for, II_FLOOR the one the search starts at;
+   both are zero outside a retry.  */
+static int lvx_lms_ii_floor;
+static int lvx_lms_linear_retry_ii;
+#define LVX_LMS_MAX_LINEAR_RETRIES 4
 
 static bool
 lvx_lms_relaxed_p (void)
@@ -14548,7 +14569,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      question the ordinary search cannot: when two schedulers disagree only
      because one of them had to take a larger II, comparing them needs both to
      be at the SAME larger II.  §7quinvicies.  */
-  int first_ii = lower + (int) lvx_lms_ii_bias;
+  int first_ii = MAX (lower + (int) lvx_lms_ii_bias, lvx_lms_ii_floor);
 
   /* THE LADDER, AND IT IS ALL THE DRIVER DOES.  §7tricies.224.
 
@@ -15184,8 +15205,17 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     if (lvx_lms_speculated_load_p (seq[i], bodydef))
       spec++;
 
+  /* What the promotion changed, so a loop analysed again (§7tricies.262)
+     sees the body it was first given.  The address space is part of the
+     analysis: may_alias_p answers `may alias' for any two MEMs in different
+     spaces, so a reanalysis of a promoted body finds every load conflicting
+     with every store -- s211 went from 52 memory arcs to 1060 and its
+     recurrence bound from 23 to 47.  */
+  auto_vec<rtx_insn *> spec_insns;
+  auto_vec<rtx> spec_mems;
   if (lvx_lms_force_spec_loads && spec)
-    spec = -lvx_lms_force_speculative_loads (seq, bodydef);
+    spec = -lvx_lms_force_speculative_loads (seq, bodydef, &spec_insns,
+					     &spec_mems);
 
   /* Stage scheduling, if asked: shift operations by whole periods to shorten
      live ranges.  Done here, after the II search has converged and before
@@ -15654,6 +15684,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      -- it is told.  */
   int plkun = 1;
   int plclaimed = 0;
+  bool negotiated = false;
+  bool emittable = true;
   {
     auto_vec<lvx_lms_lrange_part *> klr;
     HARD_REG_SET kresv;
@@ -15742,6 +15774,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    {
 	      plkun = kkun > 0 ? kkun : 1;
 	      plclaimed = claim;
+	      negotiated = true;
 	      break;
 	    }
 	  /* Not usable at this kunroll: fall through to the next model, and
@@ -15751,9 +15784,52 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  plclaimed = claim;
 	}
       }
+    /* §7tricies.262: NO MODEL WAS ACCEPTED, so the emission will use
+       PLCLAIMED as it stands.  Ask the same two questions of it, on a
+       throwaway plan, so a refusal that is certain is known before
+       anything is built.  */
+    if (!negotiated && lvx_lms_codegen && lvx_lms_pipeline && nstages >= 2)
+      {
+	int knn = 0, kst = 0, kmx = -1, kkun = 1;
+	int kpin = 0, kpinf = 0, kwide = 0;
+
+	emittable = false;
+	if (lvx_lms_colour_lranges (seq, klr, found, lo, kavail, &knn, &kst,
+				    &kmx, &kkun, &kpin, &kpinf, &kwide,
+				    plclaimed))
+	  {
+	    struct lvx_lms_plan tp;
+	    auto_vec<lvx_lms_slot> tslots;
+	    auto_vec<lvx_lms_node> tnodes;
+	    auto_vec<int> torder;
+	    int tsubst = 0, trefused = 0;
+	    bool torw = false;
+
+	    lvx_lms_build_plan (seq, sigma, found, kkun > 0 ? kkun : 1,
+				nstages, loop->num_nodes, &tp, &tslots,
+				&tnodes);
+	    emittable = (lvx_lms_slot_order (seq, tslots, klr, klb, torder,
+					     &torw, tnodes)
+			 && lvx_lms_rename_lr_dryrun (seq, tslots, klr,
+						      &tsubst, &trefused));
+	  }
+      }
     for (unsigned z = 0; z < klr.length (); z++)
       delete klr[z];
   }
+  if (!emittable)
+    {
+      lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d no colouring model can"
+		    " be emitted (claim=%d) -- search again from II=%d\n",
+		    current_function_name (), loop->num, found, plclaimed,
+		    found + 1);
+      lvx_lms_linear_retry_ii = found + 1;
+      for (unsigned z = 0; z < spec_mems.length (); z++)
+	set_mem_addr_space (spec_mems[z], ADDR_SPACE_GENERIC);
+      for (unsigned z = 0; z < spec_insns.length (); z++)
+	df_insn_rescan (spec_insns[z]);
+      return;
+    }
   lvx_lms_build_plan (seq, sigma, found, plkun,
 		      nstages, loop->num_nodes, &pl, &plslots, &plnodes);
 
@@ -18023,6 +18099,28 @@ lvx_lms_codegen_feasible_p (class loop *loop, basic_block *body,
    can_duplicate_loop_p, the hardware-loop exclusion and size limits sized for
    doubling code.  Measuring one transformation through another's eligibility
    is how the PolyBench run first came back with 10 loops instead of 380.  */
+/* LVX_LMS_PIPELINE_LOOP, searched again from a higher interval while the
+   last attempt found none it could emit.  §7tricies.262.  The relaxation
+   counters are reset for each attempt, since each re-analyses the loop from
+   its graph.  */
+static void
+lvx_lms_pipeline_loop_floored (class loop *loop, basic_block *body)
+{
+  lvx_lms_ii_floor = 0;
+  for (int k = 0; ; k++)
+    {
+      lvx_lms_linear_retry_ii = 0;
+      lvx_lms_pipeline_loop (loop, body);
+      if (lvx_lms_linear_retry_ii <= 0 || k >= LVX_LMS_MAX_LINEAR_RETRIES)
+	break;
+      lvx_lms_ii_floor = lvx_lms_linear_retry_ii;
+      lvx_lms_delayed_war_drops = 0;
+      lvx_lms_wide_inside_releases = 0;
+      lvx_lms_retry_wanted = false;
+    }
+  lvx_lms_ii_floor = 0;
+  lvx_lms_linear_retry_ii = 0;
+}
 
 void
 lvx_lms_pipeline_loops (void)
@@ -18138,7 +18236,7 @@ lvx_lms_pipeline_loops (void)
 	  lvx_lms_delayed_war_drops = 0;
 	  lvx_lms_wide_inside_releases = 0;
 	  lvx_lms_retry_wanted = false;
-	  lvx_lms_pipeline_loop (loop, body);
+	  lvx_lms_pipeline_loop_floored (loop, body);
 	  /* §7tricies.250, §7tricies.252: newest relaxation first.  Not with
 	     -mlms-tied-copy, whose copies are already in the body and would be
 	     inserted a second time.  */
@@ -18152,7 +18250,7 @@ lvx_lms_pipeline_loops (void)
 	      lvx_lms_wide_inside_on = false;
 	      lvx_lms_delayed_war_drops = 0;
 	      lvx_lms_retry_wanted = false;
-	      lvx_lms_pipeline_loop (loop, body);
+	      lvx_lms_pipeline_loop_floored (loop, body);
 	    }
 	  if (lvx_lms_retry_wanted && !lvx_lms_tied_copy
 	      && lvx_lms_delayed_war_drops > 0)
@@ -18163,7 +18261,7 @@ lvx_lms_pipeline_loops (void)
 			    lvx_lms_delayed_war_drops);
 	      lvx_lms_delayed_war_drop_on = false;
 	      lvx_lms_wide_inside_on = false;
-	      lvx_lms_pipeline_loop (loop, body);
+	      lvx_lms_pipeline_loop_floored (loop, body);
 	    }
 	  lvx_lms_delayed_war_drop_on = true;
 	  lvx_lms_wide_inside_on = true;
