@@ -13164,9 +13164,11 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
   /* Memory arcs, shaped as ddg.cc's add_intra_loop_mem_dep and
      add_inter_loop_mem_dep.  The vocabulary here is the memory one -- flow,
      anti, output, input -- not the register one, and the distinction matters:
-     dropping a register anti- or output dependence is sound because the
-     renaming that -munfold-inner-loops implies removes it, whereas nothing
-     renames memory, so flow, anti and output are all kept.  Input
+     dropping a register anti- or output dependence is sound only where
+     MODULO VARIABLE EXPANSION'S OWN renaming removes it, which is why every
+     such drop is gated per arc on `lvx_lms_antidep_real_p' and the live-range
+     test above (§7tricies.29) rather than on a pass having run; whereas
+     nothing renames memory, so flow, anti and output are all kept.  Input
      dependences, read after read, constrain nothing and are not built.
 
      A memory recurrence is usually the cycle that binds the period, so
@@ -17998,7 +18000,7 @@ lvx_lms_codegen_feasible_p (class loop *loop, basic_block *body,
 
    It used to ride lvx_loop_profitable_to_unfold_p, which meant the probe only
    saw loops that had already passed the unfold's candidacy -- so it needed
-   -munfold-inner-loops to fire at all, and silently inherited
+   -munfold-inner-loops (since retired) to fire at all, and silently inherited
    can_duplicate_loop_p, the hardware-loop exclusion and size limits sized for
    doubling code.  Measuring one transformation through another's eligibility
    is how the PolyBench run first came back with 10 loops instead of 380.  */
@@ -18203,58 +18205,6 @@ lvx_lms_pipeline_loops (void)
     }
 
 }
-
-/* Decide whether unfolding LOOP can pay, by comparing what one iteration
-   costs today against what two scheduled together could cost.
-
-   With H the dependence height of the body -- its longest latency path over
-   the intra-iteration arcs -- R the resource bound and K the recurrence
-   bound, one iteration costs about max (H, R) today.  After the body is
-   doubled the second copy cannot start before K, so the pair costs at least
-   max (2R, K + H) and each iteration about half of that.  Requiring the
-   second to be smaller reduces, in both the resource-bound and the
-   dependence-bound case, to
-
-       max (K, R) < H
-
-   which is exactly what the parametric solver returns when seeded with R.
-   The margin then asks that the saving be worth the doubled code.
-
-   The dependence graph is built with the anti- and output dependences that
-   register allocation introduced left out, since the renaming that
-   -munfold-inner-loops implies removes them -- except where it cannot: a
-   tied operand keeps its anti-dependence, and a guarded write or a partial
-   write into a register tuple keeps its output dependence.
-
-   The body is taken in CHAIN order -- from the header along each block's
-   single in-loop successor, which the eligibility gate has established is
-   well defined -- so a multi-block superblock body linearises and the
-   iteration distance of an arc is simply whether it runs forward in that
-   order.  Judging multi-block bodies is the whole point: those are the loops
-   the superblock work exists for.
-
-   One limit, deliberate: only register dependences are seen, so a loop bound
-   by a memory recurrence has its K underestimated and may be unfolded when
-   it should not.  Memory arcs want the scheduler's dependence machinery,
-   which is not set up at this point in reorg.  */
-
-
-/* True if innermost LOOP can be unfolded and measured.  This is deliberately
-   NOT lvx_inner_superblock_loop_p: that one reproduces unfold_inner_find's
-   shape, which demands every body block end in a conditional branch, because
-   the software pipeliner's code generation needs an exit in every block.  An
-   acyclic unfold needs no such thing -- a block with a single unconditional
-   successor is perfectly good -- and importing the stricter rule refused
-   loops that measured as gains, qsort_small's two among them.
-
-   What is genuinely required: a single latch, so the duplication has one
-   edge to work from; exactly one in-loop successor per block, so the chain
-   walk covers the body and an arc's iteration distance is just whether it
-   runs forward; no call, volatile reference or asm, none of which the cost
-   model prices; no computed jump or complex edge, which duplication cannot
-   handle; and the size bounds.  */
-
-
 
 /* GIVE THE MAPPED LOOPS BACK THEIR SINGLE ENTRY.  §7tricies.216.
 
