@@ -30,6 +30,12 @@ particular CPU name.  Permissible values for this option are:
 
 @samp{sifive-p600-series},
 
+@samp{openhw-cv64a6s},
+
+@samp{openhw-cv64a6s-lp1},
+
+@samp{openhw-cv64a6s-lp2},
+
 @samp{sifive-p550},
 
 @samp{sifive-p870-d},

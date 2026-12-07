@@ -109,6 +109,15 @@
 			condmove,zicond,mvpair,multi,sfb_alu"))
   "cv64a6s_issue, cv64a6s_alu")
 
+;; MEASURED, and it raises the stakes on the bypass: a chain of DEPENDENT addi
+;; costs 0.50 cycles per instruction on the RTL, the same as an independent one
+;; at 0.53, with 180 of 183 occupied cycles retiring two instructions.  So the
+;; ALU0-to-ALU1 operand bypass fires, and it makes a dependent ALU chain twice
+;; as cheap as this model currently believes -- the model has no bypass, so the
+;; scheduler costs such a chain at 1 cycle per operation.  Representing it is
+;; worth a factor of two on dependent integer code, and is the open question in
+;; docs/gcc-deliverable.md section 4 rather than an oversight.
+
 ;; cpop and cpopw have their own reservation although the latency matches the
 ;; group above.  They are the one pair of operations excluded from the
 ;; ALU0-to-ALU1 operand bypass: core/alu_wrapper.sv wires alu2's
@@ -157,20 +166,29 @@
 ;; Memory -- one unit, so never two at once
 ;; ---------------------------------------------------------------------------
 
-;; PROVISIONAL (3).  NrLoadPipeRegs is 0 and the data side is the HPDcache
-;; (MemSubsystem = MEM_HPDCACHE_AXI), whose hit latency is not stated in the
-;; core's own RTL.  Measure a dependent load-use pair against the RTL before
-;; trusting this: load latency is the single value a scheduler is most
-;; sensitive to.
-(define_insn_reservation "cv64a6s_load" 3
+;; MEASURED (2), not estimated.  A dependent load chain -- each ld taking the
+;; previous ld's result as its address -- costs 1.91 cycles per load on the RTL
+;; once the loop overhead is subtracted, so the load-to-use latency is 2.  An
+;; earlier version of this file said 3, which told the scheduler to separate a
+;; load from its use by one cycle more than the hardware needs.
+;;
+;; Throughput is one load per cycle, measured at 0.93 cycles per load over
+;; independent loads to distinct cache lines, so the single LSU unit held for
+;; one cycle is right.
+(define_insn_reservation "cv64a6s_load" 2
   (and (eq_attr "tune" "openhw_cv64a6s")
        (eq_attr "type" "load,fpload"))
   "cv64a6s_issue, cv64a6s_lsu")
 
+;; MEASURED.  Stores are slower than loads here: 1.81 cycles each over a stream
+;; of independent stores to distinct lines, against 0.93 for loads.  So the LSU
+;; is held for two cycles rather than one, which is what stops a store stream
+;; issuing at one per cycle.  The latency stays 1 because a store produces no
+;; result -- it is the occupancy that was wrong, not the latency.
 (define_insn_reservation "cv64a6s_store" 1
   (and (eq_attr "tune" "openhw_cv64a6s")
        (eq_attr "type" "store,fpstore"))
-  "cv64a6s_issue, cv64a6s_lsu + cv64a6s_st")
+  "cv64a6s_issue, cv64a6s_lsu + cv64a6s_st, cv64a6s_lsu")
 
 ;; PROVISIONAL (16).  MaxOutstandingStores is 7 and the atomics go through the
 ;; same LSU; the round trip is a memory-system property this model cannot see.

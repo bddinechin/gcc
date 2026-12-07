@@ -315,6 +315,19 @@ struct riscv_tune_param
      A zero value disables the scaling.  */
   unsigned short scalar_units = 0;
   unsigned short vector_units = 0;
+  /* Load-to-use latency, when it differs from the one the pipeline model
+     states.  Zero means take the pipeline model's value unchanged, which is
+     what every tune but the CVA6 ones does.
+
+     This exists because load-to-use latency on CVA6 is a per-target RTL
+     parameter rather than a property of the microarchitecture: NrLoadPipeRegs
+     adds registers to the load return path, trading IPC for cycle time
+     (core/load_store_unit.sv), and the superscalar targets do not agree on it.
+     Measured on the RTL, each register costs exactly one cycle of load-to-use
+     latency and changes nothing else -- load throughput, the ALUs and stores
+     are all unaffected.  So one pipeline model serves every such
+     configuration, and only this number moves.  */
+  unsigned short load_latency = 0;
 };
 
 
@@ -654,6 +667,11 @@ static const struct riscv_tune_param sifive_p870_tune_info = {
   true,						/* prefer-agnostic.  */
 };
 
+/* The load-to-use latency openhw-cv64a6s.md states, measured on the RTL with
+   NrLoadPipeRegs = 0.  riscv_tune_param::load_latency is corrected against this
+   value, so the two must agree: if the .md reservation changes, change this.  */
+#define OPENHW_CV64A6S_DFA_LOAD_LATENCY 2
+
 /* Costs to use when optimizing for the OpenHW CVA6 in its dual-issue
    superscalar configuration.
 
@@ -669,7 +687,7 @@ static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
   {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- PROVISIONAL, serdiv is iterative */
   2,						/* issue_rate -- NrIssuePorts */
   3,						/* branch_cost -- PROVISIONAL */
-  3,						/* memory_cost -- PROVISIONAL */
+  2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   4,						/* fmv_cost -- PROVISIONAL */
   false,					/* use_divmod_expansion -- open, see the .md */
   true,						/* has_ras -- but only two deep (RASDepth) */
@@ -685,6 +703,40 @@ static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
   0,						/* case_values_threshold */
   2,						/* int_reassoc_width -- two issue slots */
 };
+
+/* The same core with load return-path pipeline registers.  NrLoadPipeRegs adds
+   registers to the load return path, trading IPC for cycle time
+   (core/load_store_unit.sv), and the superscalar targets do not agree on it:
+   profile_perf64_axi and cv32a65x use 0, summit_dammastock uses 2.
+
+   Measured on the RTL, each register costs exactly one cycle of load-to-use
+   latency and nothing else.  With one register a dependent load chain goes from
+   1.91 to 2.91 cycles per load, while independent-load throughput (0.93), the
+   dependent and independent ALU rates (0.50 and 0.53) and stores (1.81) are all
+   unchanged.  So these tunes share openhw-cv64a6s's pipeline model and differ in
+   one number, as sifive-p550 and sifive-p870-d share sifive_p600's.
+
+   Derived from the base by copy rather than written out, because nine fields
+   between memory_cost and load_latency take upstream's defaults: listing them
+   would duplicate those defaults and diverge silently when one changes.
+
+   Note what this cannot do.  Store occupancy lives in the .md reservation,
+   which genautomata fixes at build time, so a configuration with
+   NrStorePipeRegs != 0 needs its own reservations rather than another tune.  */
+
+static constexpr struct riscv_tune_param
+riscv_tune_with_load_latency (struct riscv_tune_param p, unsigned short latency)
+{
+  p.load_latency = latency;
+  return p;
+}
+
+static const struct riscv_tune_param openhw_cv64a6s_lp1_tune_info
+  = riscv_tune_with_load_latency (openhw_cv64a6s_tune_info, 3);
+
+static const struct riscv_tune_param openhw_cv64a6s_lp2_tune_info
+  = riscv_tune_with_load_latency (openhw_cv64a6s_tune_info, 4);
+
 
 /* Costs to use when optimizing for T-HEAD c906.  */
 static const struct riscv_tune_param thead_c906_tune_info = {
@@ -12388,9 +12440,32 @@ riscv_get_fusible_ops (void)
    we currently only perform the adjustment when -madjust-lmul-cost is given.
    */
 static int
-riscv_sched_adjust_cost (rtx_insn *, int, rtx_insn *insn, int cost,
+riscv_sched_adjust_cost (rtx_insn *, int dep_type1, rtx_insn *insn, int cost,
 			 unsigned int)
 {
+
+  /* A tune may state a load-to-use latency that differs from the one its
+     pipeline model carries; see riscv_tune_param::load_latency.  The pipeline
+     model's own figure is OPENHW_CV64A6S_DFA_LOAD_LATENCY, so the correction
+     is the difference.  Only true data dependences are adjusted: an anti- or
+     output-dependence on a load does not wait for its data.  */
+  if (tune_param->load_latency != 0
+      && dep_type1 == REG_DEP_TRUE
+      && recog_memoized (insn) >= 0)
+    {
+      /* riscv.cc names the hook's dep_insn -- the PRODUCER -- `insn'.  Keeping
+	 that name rather than renaming it, because the vector code below
+	 relies on it.  */
+      enum attr_type dep_t = get_attr_type (insn);
+      if (dep_t == TYPE_LOAD || dep_t == TYPE_FPLOAD)
+	{
+	  int delta = (int) tune_param->load_latency
+		      - OPENHW_CV64A6S_DFA_LOAD_LATENCY;
+	  if (cost + delta < 0)
+	    return 0;
+	  cost += delta;
+	}
+    }
 
   /* Only do adjustments for the generic out-of-order and spacemit_x60
      scheduling model.  */
