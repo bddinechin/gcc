@@ -15787,16 +15787,31 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     /* §7tricies.262: NO MODEL WAS ACCEPTED, so the emission will use
        PLCLAIMED as it stands.  Ask the same two questions of it, on a
        throwaway plan, so a refusal that is certain is known before
-       anything is built.  */
-    if (!negotiated && lvx_lms_codegen && lvx_lms_pipeline && nstages >= 2)
+       anything is built.
+       NOT WHEN A LOAN IS ALLOWED.  Neither the negotiation nor this check
+       borrows, but the codegen colouring does (§7tricies.256), so under
+       -mlms-borrow-livethrough a failure here does not predict a refusal:
+       TSVC2 lost all five loans (s1112, s132, s452, vbor, main) to retries
+       that walked up to the interval the loop takes without borrowing.  */
+    if (!negotiated && lvx_lms_codegen && lvx_lms_pipeline && nstages >= 2
+	&& !(lvx_lms_borrow_livethrough && lvx_lms_borrow_allowed))
       {
 	int knn = 0, kst = 0, kmx = -1, kkun = 1;
 	int kpin = 0, kpinf = 0, kwide = 0;
+	int vnr = 0, vorph = 0, vdup = 0, vnoloc = 0, vhole = 0;
 
-	emittable = false;
-	if (lvx_lms_colour_lranges (seq, klr, found, lo, kavail, &knn, &kst,
-				    &kmx, &kkun, &kpin, &kpinf, &kwide,
-				    plclaimed))
+	/* AND NOT WHEN THE PARTITION ITSELF IS BAD.  A hole, an orphan or a
+	   duplicate is a property of the body, not of the interval, so the
+	   emission refuses it at every II and the retry would only spend
+	   four more searches before the same refusal -- hiding the report
+	   lms-tie-wraps.c scans for ("lranges BAD ... hole=1").  */
+	if (lvx_lms_verify_lranges (seq, klr, &vnr, &vorph, &vdup, &vnoloc,
+				    &vhole))
+	  emittable = false;
+	if (!emittable
+	    && lvx_lms_colour_lranges (seq, klr, found, lo, kavail, &knn,
+				       &kst, &kmx, &kkun, &kpin, &kpinf,
+				       &kwide, plclaimed))
 	  {
 	    struct lvx_lms_plan tp;
 	    auto_vec<lvx_lms_slot> tslots;
