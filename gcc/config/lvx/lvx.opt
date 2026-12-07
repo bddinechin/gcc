@@ -83,12 +83,10 @@ Lay inner loop bodies out as one superblock run before EBB scheduling.
 mregrename-max-blocks=
 Target RejectNegative Joined UInteger Var(lvx_regrename_max_blocks) Init(16) Optimization
 -mregrename-max-blocks=N	Largest straightened inner loop, in basic blocks, that register renaming will consider.
--munfold-max-blocks=N	Do not unfold an inner loop whose body has more than N blocks.
 
 mregrename-max-insns=
 Target RejectNegative Joined UInteger Var(lvx_regrename_max_insns) Init(128) Optimization
 -mregrename-max-insns=N	Largest straightened inner loop, in instructions, that register renaming will consider.
--munfold-max-insns=N	Do not unfold an inner loop whose body has more than N instructions.
 
 mregrename-inner-loops
 Target Var(lvx_regrename_inner_loops_p) Init(1) Optimization
