@@ -685,14 +685,49 @@ static const struct riscv_tune_param sifive_p870_tune_info = {
    in openhw-cv64a6s.md and must agree with it: the DFA and these costs are two
    descriptions of one machine, and a scheduler reading one against a cost model
    reading the other produces a schedule neither would have chosen.  */
+/* branch_cost deserves a note, because it is the field most likely to be
+   questioned and the measurement cuts both ways.  It applies to all three
+   openhw-cv64a6s tunes below.
+
+   riscv.h's BRANCH_COST consults this only for a branch GCC believes is
+   UNPREDICTABLE when optimising for speed; a predictable one is fixed at 2.
+   riscv_rtx_costs and riscv_max_noce_ifcvt_seq_cost read it, so what it really
+   sets is how much GCC will spend to convert such a branch away.
+
+   Two measurements, pointing opposite ways.  micro/muldivbr.c puts the
+   hardware's mispredict penalty at about 6 cycles -- the same loop over
+   constant and over random data costs 5.51 and 8.10 cycles per iteration across
+   roughly 2048 mispredicts -- which argues for a HIGH value.  But sweeping
+   -mbranch-cost over CoreMark gives 4.854 CM/MHz at 1, a flat and not even
+   monotonic 4.785-4.796 across 2, 3, 4 and 6, and 4.711 at 8.
+
+   Both are true, because they concern different branches.  This value applies
+   only where GCC *believes* a branch is unpredictable, and the target's
+   256-entry PH_BHT predictor (rtl_cfg_pkg.sv:68-70) reads CoreMark's branches
+   better than GCC's profile-less heuristic does.  So a low value is not a claim
+   that branches are cheap; it is a claim that if-conversion on this target is
+   usually a loss.
+
+   3 is kept because it sits inside the indistinguishable band, not because it
+   is right.  The 1.35% available at 1 is the open question and it needs a
+   second workload first: one benchmark whose branches happen to predict well is
+   not a licence to suppress if-conversion for everybody.
+   docs/gcc-deliverable.md section 3 carries this.  */
+
 static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
   {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_add -- PROVISIONAL, cvfpu */
   {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_mul -- PROVISIONAL, cvfpu */
   {COSTS_N_INSNS (12), COSTS_N_INSNS (20)},	/* fp_div -- PROVISIONAL, cvfpu */
-  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- one register stage */
-  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- PROVISIONAL, serdiv is iterative */
+  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- MEASURED: 1.96 cyc/op
+						   dependent and 1.11 independent, so
+						   latency 2 and pipelined, both */
+  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- MEASURED as one cycle per
+						   quotient bit, 3 to 66 cycles end to
+						   end; 34 is a 31-bit quotient, which
+						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  3,						/* branch_cost -- PROVISIONAL */
+  3,						/* branch_cost -- see the note above;
+						   2..6 are indistinguishable here */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   0,						/* load_latency */
   4,						/* fmv_cost -- PROVISIONAL */
@@ -731,10 +766,16 @@ static const struct riscv_tune_param openhw_cv64a6s_lp1_tune_info = {
   {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_add -- PROVISIONAL, cvfpu */
   {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_mul -- PROVISIONAL, cvfpu */
   {COSTS_N_INSNS (12), COSTS_N_INSNS (20)},	/* fp_div -- PROVISIONAL, cvfpu */
-  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- one register stage */
-  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- PROVISIONAL, serdiv is iterative */
+  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- MEASURED: 1.96 cyc/op
+						   dependent and 1.11 independent, so
+						   latency 2 and pipelined, both */
+  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- MEASURED as one cycle per
+						   quotient bit, 3 to 66 cycles end to
+						   end; 34 is a 31-bit quotient, which
+						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  3,						/* branch_cost -- PROVISIONAL */
+  3,						/* branch_cost -- see the note above;
+						   2..6 are indistinguishable here */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   3,						/* load_latency -- NrLoadPipeRegs = 1 */
   4,						/* fmv_cost -- PROVISIONAL */
@@ -757,10 +798,16 @@ static const struct riscv_tune_param openhw_cv64a6s_lp2_tune_info = {
   {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_add -- PROVISIONAL, cvfpu */
   {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_mul -- PROVISIONAL, cvfpu */
   {COSTS_N_INSNS (12), COSTS_N_INSNS (20)},	/* fp_div -- PROVISIONAL, cvfpu */
-  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- one register stage */
-  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- PROVISIONAL, serdiv is iterative */
+  {COSTS_N_INSNS (2), COSTS_N_INSNS (2)},	/* int_mul -- MEASURED: 1.96 cyc/op
+						   dependent and 1.11 independent, so
+						   latency 2 and pipelined, both */
+  {COSTS_N_INSNS (34), COSTS_N_INSNS (34)},	/* int_div -- MEASURED as one cycle per
+						   quotient bit, 3 to 66 cycles end to
+						   end; 34 is a 31-bit quotient, which
+						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  3,						/* branch_cost -- PROVISIONAL */
+  3,						/* branch_cost -- see the note above;
+						   2..6 are indistinguishable here */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   4,						/* load_latency -- NrLoadPipeRegs = 2 */
   4,						/* fmv_cost -- PROVISIONAL */

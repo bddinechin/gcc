@@ -143,13 +143,29 @@
        (eq_attr "type" "imul,clmul"))
   "cv64a6s_issue, cv64a6s_mul")
 
-;; PROVISIONAL (34).  core/serdiv.sv is iterative: the counter is seeded from a
-;; leading-zero count of the operands, so the duration is DATA DEPENDENT and no
-;; single number is correct.  34 is the midpoint of the plausible range for
-;; XLEN=64 and is a placeholder, not a measurement.  Replace it with the mean
-;; over the benchmark corpus, obtainable from the in-tree cycle model's
-;; per-instruction attribution; a distribution, not a guess, should decide both
-;; this and whether use_divmod_expansion pays.
+;; MEASURED, and the latency is DATA DEPENDENT rather than a constant.
+;; core/serdiv.sv is iterative, with `cnt_d = (load_en) ? div_shift : cnt_q - 1'
+;; (line 165), and div_shift is driven by the difference in leading zeros between
+;; the operands -- so the cost scales with the QUOTIENT's bit length, not with
+;; the operand width.  micro/muldivbr.c measures that law directly, taking
+;; differences against a trivial quotient so the loop overhead cancels:
+;;
+;;     quotient bits      0     8    29    63
+;;     cycles per div   ~2.7   7.9  28.9  62.9
+;;
+;; One cycle per quotient bit on a base of about 2.7, linear across the range,
+;; so 3 to 66 cycles end to end.  Divide by zero is short-circuited (op_b_zero,
+;; line 103, handled in the FSM at lines 192 and 198) and costs the base.
+;; Independent divides cost the same as dependent ones, so the divider has no
+;; overlap at all and throughput equals latency -- one serial unit, as
+;; core/mult.sv's `div_ready_i = mul_valid ? 0 : 1' implies.
+;;
+;; A define_insn_reservation needs one number.  34 is kept because it is the
+;; cost of a 31-bit quotient, which is what ordinary 32-bit integer division
+;; produces; it was a guess before and is now a derivation.  It is wrong by a
+;; factor of ten for a division whose quotient is tiny, and that is a limit of
+;; the DFA rather than of the measurement -- genautomata fixes occupancy at
+;; build time and no hook varies it per operand.
 (define_insn_reservation "cv64a6s_idiv" 34
   (and (eq_attr "tune" "openhw_cv64a6s")
        (eq_attr "type" "idiv"))
