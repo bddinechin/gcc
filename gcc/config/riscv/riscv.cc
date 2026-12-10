@@ -708,11 +708,21 @@ static const struct riscv_tune_param sifive_p870_tune_info = {
    that branches are cheap; it is a claim that if-conversion on this target is
    usually a loss.
 
-   3 is kept because it sits inside the indistinguishable band, not because it
-   is right.  The 1.35% available at 1 is the open question and it needs a
-   second workload first: one benchmark whose branches happen to predict well is
-   not a licence to suppress if-conversion for everybody.
-   docs/gcc-deliverable.md section 3 carries this.  */
+   1 is set from that sweep.  It is the only value with a measurement behind
+   it: 2 through 6 differ by 0.23% and not even monotonically, which is code
+   layout rather than a trade, and the 3 that stood here before was a guess that
+   happened to land in that band.
+
+   WHAT A REVIEWER SHOULD KNOW BEFORE OBJECTING, because the obvious objection
+   is right on its own terms.  This is not the mispredict penalty; that is six
+   cycles and this field is not where it belongs.  It is the price GCC pays to
+   convert away a branch it CANNOT TELL is predictable, and on this core that
+   conversion is usually a loss because the predictor is better than the
+   heuristic.  A workload with genuinely unpredictable branches would want a
+   higher number, and CoreMark has almost none -- so this rests on one benchmark
+   and should be revisited against a second with a different branch profile.
+   docs/methodology.md section 3a has the sweep and docs/gcc-deliverable.md
+   section 3 the standing question.  */
 
 static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
   {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_add -- PROVISIONAL, cvfpu */
@@ -726,8 +736,8 @@ static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
 						   end; 34 is a 31-bit quotient, which
 						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  3,						/* branch_cost -- see the note above;
-						   2..6 are indistinguishable here */
+  1,						/* branch_cost -- MEASURED; see the
+						   note above for what it means */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   0,						/* load_latency */
   4,						/* fmv_cost -- PROVISIONAL */
@@ -774,8 +784,8 @@ static const struct riscv_tune_param openhw_cv64a6s_lp1_tune_info = {
 						   end; 34 is a 31-bit quotient, which
 						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  3,						/* branch_cost -- see the note above;
-						   2..6 are indistinguishable here */
+  1,						/* branch_cost -- MEASURED; see the
+						   note above for what it means */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   3,						/* load_latency -- NrLoadPipeRegs = 1 */
   4,						/* fmv_cost -- PROVISIONAL */
@@ -806,8 +816,8 @@ static const struct riscv_tune_param openhw_cv64a6s_lp2_tune_info = {
 						   end; 34 is a 31-bit quotient, which
 						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  3,						/* branch_cost -- see the note above;
-						   2..6 are indistinguishable here */
+  1,						/* branch_cost -- MEASURED; see the
+						   note above for what it means */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   4,						/* load_latency -- NrLoadPipeRegs = 2 */
   4,						/* fmv_cost -- PROVISIONAL */
