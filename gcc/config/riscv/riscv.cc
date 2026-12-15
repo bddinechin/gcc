@@ -708,21 +708,49 @@ static const struct riscv_tune_param sifive_p870_tune_info = {
    that branches are cheap; it is a claim that if-conversion on this target is
    usually a loss.
 
-   1 is set from that sweep.  It is the only value with a measurement behind
-   it: 2 through 6 differ by 0.23% and not even monotonically, which is code
-   layout rather than a trade, and the 3 that stood here before was a guess that
-   happened to land in that band.
+   1 was set here from that sweep and has since been REVERSED, because the
+   caveat attached to it turned out to be the whole story.  Swept again across
+   18 Embench benchmarks, 1 is not the best value: 4 is better by 1.12% on the
+   geomean, and the median is flat to 0.01% at every value from 1 to 8.
 
-   WHAT A REVIEWER SHOULD KNOW BEFORE OBJECTING, because the obvious objection
-   is right on its own terms.  This is not the mispredict penalty; that is six
-   cycles and this field is not where it belongs.  It is the price GCC pays to
-   convert away a branch it CANNOT TELL is predictable, and on this core that
-   conversion is usually a loss because the predictor is better than the
-   heuristic.  A workload with genuinely unpredictable branches would want a
-   higher number, and CoreMark has almost none -- so this rests on one benchmark
-   and should be revisited against a second with a different branch profile.
-   docs/methodology.md section 3a has the sweep and docs/gcc-deliverable.md
-   section 3 the standing question.  */
+   What decides it is not the geomean but a cliff.  matmult-int -- a dense
+   integer matrix multiply, a tight dependent accumulation over strided loads --
+   runs 282,199 cycles at 1 and 220,458 at 2, 4 and 8 alike, so 1 is 21.9% worse
+   on that one workload and indistinguishable on the other seventeen.  Exclude
+   it and every alternative becomes slightly worse than 1; include it and 1 is
+   the only value that falls off a cliff.  4 costs nothing on the median,
+   avoids the cliff, and is what most upstream RISC-V tunes carry, so it needs
+   no special defence.
+
+   THE PRICE, which should be stated rather than discovered: slre, a
+   branch-dense regex matcher, is 4.20% WORSE at 4 than at 1.  That is the
+   workload the low value was right for -- genuinely unpredictable branches,
+   where converting one away really does pay -- and it is a real cost, not
+   noise.  CoreMark likewise drops from 4.854 to 4.793 CM/MHz.  The trade is a
+   single-benchmark optimum for behaviour that holds across a suite.
+
+   WHAT THIS FIELD IS, since the obvious objection is right on its own terms:
+   it is not the mispredict penalty.  That is six cycles and does not belong
+   here.  It is the price GCC pays to convert away a branch it CANNOT TELL is
+   predictable.  docs/methodology.md section 3a has both sweeps.  */
+
+/* load_latency was an open question here and is now closed.  Over-stating the
+   load latency -- telling the scheduler 3 where the hardware does 2 -- was
+   1,740 CoreMark cycles faster, which made it look as though an inaccurate
+   model schedules better.  Swept across 18 Embench benchmarks it does not: the
+   accurate value wins on 10 of the 18, a model claiming 3 is a net 0.36% LOSS
+   once matmult-int is set aside, and a model claiming 4 costs up to 13.96%
+   (md5sum).
+
+   matmult-int is the exception and it is the same workload that drives
+   branch_cost below: 18.0% faster with the pessimistic model, and nothing else
+   in the suite behaves that way.  CoreMark's hot kernel is a three-deep pointer
+   chase and responds the same way, which is why CoreMark alone said 3.  Two
+   benchmarks of one shape are not a reason to ship a false latency.
+
+   So 0 stands, the -lp1 and -lp2 variants remain what they are for -- RTL that
+   really has those latencies -- and docs/gcc-deliverable.md section 3 no longer
+   lists this as open.  */
 
 static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
   {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_add -- PROVISIONAL, cvfpu */
@@ -736,10 +764,12 @@ static const struct riscv_tune_param openhw_cv64a6s_tune_info = {
 						   end; 34 is a 31-bit quotient, which
 						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  1,						/* branch_cost -- MEASURED; see the
-						   note above for what it means */
+  4,						/* branch_cost -- MEASURED across 18
+						   workloads; see the note above */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
-  0,						/* load_latency */
+  0,						/* load_latency -- 0 means take the
+						   DFA's 2, and 18 workloads say that is
+						   right; see the note below */
   4,						/* fmv_cost -- PROVISIONAL */
   false,					/* use_divmod_expansion -- open, see the .md */
   true,						/* has_ras -- but only two deep (RASDepth) */
@@ -784,8 +814,8 @@ static const struct riscv_tune_param openhw_cv64a6s_lp1_tune_info = {
 						   end; 34 is a 31-bit quotient, which
 						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  1,						/* branch_cost -- MEASURED; see the
-						   note above for what it means */
+  4,						/* branch_cost -- MEASURED across 18
+						   workloads; see the note above */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   3,						/* load_latency -- NrLoadPipeRegs = 1 */
   4,						/* fmv_cost -- PROVISIONAL */
@@ -816,8 +846,8 @@ static const struct riscv_tune_param openhw_cv64a6s_lp2_tune_info = {
 						   end; 34 is a 31-bit quotient, which
 						   the .md derives */
   2,						/* issue_rate -- NrIssuePorts */
-  1,						/* branch_cost -- MEASURED; see the
-						   note above for what it means */
+  4,						/* branch_cost -- MEASURED across 18
+						   workloads; see the note above */
   2,						/* memory_cost -- MEASURED, load-to-use is 2 */
   4,						/* load_latency -- NrLoadPipeRegs = 2 */
   4,						/* fmv_cost -- PROVISIONAL */
