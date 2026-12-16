@@ -9,6 +9,6 @@ int f (float x) { return x < -1.5f; }
 int g (double x) { return x < 0.0; }
 int h (double x) { return x < -1.5; }
 
-/* { dg-final { scan-assembler "fcompw\\.olt \\\$r0 = \\\$r0, 0xbfc00000" } } */
+/* { dg-final { scan-assembler "fcompw\\.olt \\\$r0 = \\\$r0, 0xffffffffbfc00000" } } */
 /* { dg-final { scan-assembler "fcompd\\.olt \\\$r0 = \\\$r0, 0x0000000000000000" } } */
 /* { dg-final { scan-assembler-times "maked" 1 } } */

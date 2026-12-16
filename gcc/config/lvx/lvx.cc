@@ -11555,11 +11555,26 @@ lvx_print_operand (FILE *file, rtx x, int code)
 
     case CONST_DOUBLE:
       {
-	/* The bit pattern, at the mode's width: 0x%04x, 0x%08x or 0x%016x.  */
+	/* The bit pattern, at the mode's width: 0x%04x, 0x%08x or 0x%016x --
+	   but an SF image with its sign bit set is printed sign-extended to
+	   64 bits.  The constraints cost it as what the immediate field
+	   produces (H32 takes any SF in one IMMX), while gas reads the operand
+	   as a 64-bit value: 0xc10d5555 does not fit a signed 32-bit field, so
+	   gas gave it two IMMX and a bundle the scheduler had filled to eight
+	   came out with nine.  The upper bits of an SF register are not part
+	   of its value, and a 32-bit immediate field (FCOMPW's) encodes the two
+	   spellings identically.  An HF image needs nothing: zero-extended it
+	   always fits the signed 32-bit field, which is what H32 charges, and
+	   sign-extending it would change FCOMPH's field.  */
 	machine_mode mode = GET_MODE (operand);
 	unsigned bits = GET_MODE_BITSIZE (as_a <scalar_float_mode> (mode));
-	fprintf (file, "0x%0*" HOST_WIDE_INT_PRINT "x", bits / 4,
-		 lvx_float_image (CONST_DOUBLE_REAL_VALUE (operand), mode));
+	unsigned HOST_WIDE_INT image
+	  = lvx_float_image (CONST_DOUBLE_REAL_VALUE (operand), mode);
+	if (bits == 32 && (image >> 31) & 1)
+	  fprintf (file, "0x%016" HOST_WIDE_INT_PRINT "x",
+		   image | HOST_WIDE_INT_M1U << 32);
+	else
+	  fprintf (file, "0x%0*" HOST_WIDE_INT_PRINT "x", bits / 4, image);
       }
       return;
 
