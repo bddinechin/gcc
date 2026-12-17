@@ -1111,8 +1111,9 @@ verify_const_uint_arg (rtx arg, int bits, const char *name,
     {
       error ("%<%s%> expects a %d-bit unsigned immediate "
 	     "in %s argument", name, bits, where);
-      /* Diagnosed, and the strict callers -- set, wfxl, wfxm -- use the
-	 result.  A NULL_RTX here reaches a gen_* and crashes.  */
+      /* Diagnosed, and the strict caller -- set, the only one left since
+         wfxl and wfxm were retired with the PL ring -- uses the result.
+         A NULL_RTX here reaches a gen_* and crashes.  */
       return const0_rtx;
     }
 
@@ -1151,10 +1152,7 @@ verify_const_field_arg (rtx arg, int bits, const char *name, const char *where)
    MDS description, in the generated lvx-registers.h, and their unions match
    what the assembler accepts register for register over all 192 SFRs.  */
 static const enum reg_class lvx_sfr_get_classes[] = { ONLYGET_REGS, NO_REGS };
-static const enum reg_class lvx_sfr_set_classes[] = { SAB_REGS, ONLYRA_REGS,
-						      ONLYSET_REGS, NO_REGS };
-static const enum reg_class lvx_sfr_fx_classes[] = { SAB_REGS, ONLYFX_REGS,
-						     NO_REGS };
+static const enum reg_class lvx_sfr_set_classes[] = { ONLYSET_REGS, NO_REGS };
 
 /* The lowest-numbered member of CLASSES: what to return once the index has
    been diagnosed, so that the rest of the expansion builds an insn that at
@@ -1315,10 +1313,10 @@ lvx_expand_builtin_get (rtx target, tree args)
     target = gen_reg_rtx (DImode);
   else
     target = force_reg (DImode, target);
-  if (regno == LVX_PCR_REGNO)
-    emit_move_insn (target, sys_reg);
-  else
-    emit_insn (gen_lvx_get (target, sys_reg));
+  /* PCR, whose `get' was a plain move rather than a `get' instruction,
+     was retired with the PL ring (ADR 0008), so the special case has
+     no register left to apply to.  */
+  emit_insn (gen_lvx_get (target, sys_reg));
   return target;
 }
 
@@ -1333,34 +1331,6 @@ lvx_expand_builtin_set (rtx target ATTRIBUTE_UNUSED, tree args)
 				lvx_sfr_set_classes);
   rtx sys_reg = gen_rtx_REG (DImode, regno);
   emit_insn (gen_lvx_set (sys_reg, arg2));
-  return NULL_RTX;
-}
-
-static rtx
-lvx_expand_builtin_wfxl (rtx target ATTRIBUTE_UNUSED, tree args)
-{
-  rtx arg1 = expand_normal (CALL_EXPR_ARG (args, 0));
-  rtx arg2 = expand_normal (CALL_EXPR_ARG (args, 1));
-  arg1 = verify_const_uint_arg (arg1, 9, "wfxl", "first", true);
-  arg2 = force_reg (DImode, arg2);
-  int regno = verify_sfr_regno (INTVAL (arg1), "wfxl", "first",
-				lvx_sfr_fx_classes);
-  rtx sys_reg = gen_rtx_REG (DImode, regno);
-  emit_insn (gen_lvx_wfxl (sys_reg, arg2));
-  return NULL_RTX;
-}
-
-static rtx
-lvx_expand_builtin_wfxm (rtx target ATTRIBUTE_UNUSED, tree args)
-{
-  rtx arg1 = expand_normal (CALL_EXPR_ARG (args, 0));
-  rtx arg2 = expand_normal (CALL_EXPR_ARG (args, 1));
-  arg1 = verify_const_uint_arg (arg1, 9, "wfxm", "first", true);
-  arg2 = force_reg (DImode, arg2);
-  int regno = verify_sfr_regno (INTVAL (arg1), "wfxm", "first",
-				lvx_sfr_fx_classes);
-  rtx sys_reg = gen_rtx_REG (DImode, regno);
-  emit_insn (gen_lvx_wfxm (sys_reg, arg2));
   return NULL_RTX;
 }
 

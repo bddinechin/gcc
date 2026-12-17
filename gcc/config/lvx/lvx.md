@@ -487,23 +487,37 @@
    (set_attr "predicable" "no")]
 )
 
+;; ONE ALTERNATIVE, and that is the ISA and not a simplification.  This used
+;; to carry a second, "=SAB" with issue "all", for the registers settable from
+;; any slot.  SAB_REGS went with the PL ring (ADR 0008) and NO SFR IS SETTABLE
+;; FROM OUTSIDE THE BCU any more (author, 2026-12-17), so there is nothing for
+;; a fast alternative to cover.  Do not reach for ONLYSET_REGS to rebuild one:
+;; that class says which instruction may NAME a register, not which slot may
+;; issue the access.
 (define_insn "*set_<mode>"
-   [(set (match_operand:ALLP 0 "system_register_operand" "=SAB,SFR")
-         (match_operand:ALLP 1 "register_operand" "r,r"))]
+   [(set (match_operand:ALLP 0 "system_register_operand" "=SFR")
+         (match_operand:ALLP 1 "register_operand" "r"))]
    ""
    "set %0 = %1"
   [(set_attr "type" "sysset")
-   (set_attr "issue" "all, bcu2")
+   (set_attr "issue" "bcu2")
    (set_attr "predicable" "no")]
 )
 
+;; ONE ALTERNATIVE, and that is the ISA and not a simplification.  This used
+;; to carry a second, "=SAB" with issue "all", for the registers settable from
+;; any slot.  SAB_REGS went with the PL ring (ADR 0008) and NO SFR IS SETTABLE
+;; FROM OUTSIDE THE BCU any more (author, 2026-12-17), so there is nothing for
+;; a fast alternative to cover.  Do not reach for ONLYSET_REGS to rebuild one:
+;; that class says which instruction may NAME a register, not which slot may
+;; issue the access.
 (define_insn "lvx_set"
-   [(set (match_operand:DI 0 "system_register_operand" "=SAB,SFR")
-         (unspec_volatile:DI [(match_operand:DI 1 "register_operand" "r,r")] UNSPEC_SET))]
+   [(set (match_operand:DI 0 "system_register_operand" "=SFR")
+         (unspec_volatile:DI [(match_operand:DI 1 "register_operand" "r")] UNSPEC_SET))]
    ""
    "set %0 = %1"
   [(set_attr "type" "sysset")
-   (set_attr "issue" "all, bcu2")
+   (set_attr "issue" "bcu2")
    (set_attr "predicable" "no")]
 )
 
@@ -513,38 +527,6 @@
   "scall %0"
   [(set_attr "type" "all")
    (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_wfxl"
-   [(set (match_operand:DI 0 "system_register_operand" "=SAB,SFR")
-         (unspec_volatile:DI [(match_operand:DI 1 "register_operand" "r,r")] UNSPEC_WFXL))]
-   ""
-   "wfxl %0, %1"
-  [(set_attr "type" "all, branch2")
-   (set_attr "issue" "all, bcu2")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_wfxm"
-   [(set (match_operand:DI 0 "system_register_operand" "=SAB,SFR")
-         (unspec_volatile:DI [(match_operand:DI 1 "register_operand" "r,r")] UNSPEC_WFXM))]
-   ""
-   "wfxm %0, %1"
-  [(set_attr "type" "all, branch2")
-   (set_attr "issue" "all, bcu2")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_syncgroup"
-  [(unspec [(match_operand:DI 0 "register_operand" "r")] UNSPEC_SYNCGROUP)
-   (clobber (mem:BLK (scratch)))
-   (set (reg:DI LVX_IPE_REGNO)
-        (unspec:DI [(reg:DI LVX_IPE_REGNO) (match_dup 0)] UNSPEC_EFFECT))]
-  ""
-  "syncgroup %0"
-  [(set_attr "type" "branch2")
-   (set_attr "issue" "bcu2")
    (set_attr "predicable" "no")]
 )
 
@@ -563,34 +545,6 @@
    "barrier"
   [(set_attr "type" "all")
    (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_sleep"
-   [(unspec_volatile [(const_int 0)] UNSPEC_SLEEP)]
-   ""
-   "sleep"
-  [(set_attr "type" "all")
-   (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_stop"
-   [(unspec_volatile [(const_int 0)] UNSPEC_STOP)]
-   ""
-   "stop"
-  [(set_attr "type" "all")
-   (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_waitit"
-   [(set (match_operand:DI 0 "register_operand" "=r")
-         (unspec_volatile:DI [(match_operand:DI 1 "register_operand" "0")] UNSPEC_WAITIT))]
-   ""
-   "waitit %0"
-  [(set_attr "type" "sysget")
-   (set_attr "issue" "bcu2_tiny_lsu")
    (set_attr "predicable" "no")]
 )
 
@@ -723,54 +677,6 @@
   [(set_attr "length" "4,     8")
    (set_attr "type" "cache, cache")
    (set_attr "issue" "lsu, lsu_x")]
-)
-
-(define_insn "lvx_tlbdinval"
-  [(unspec_volatile [(const_int 0)] UNSPEC_TLBDINVAL)
-   (clobber (mem:BLK (scratch)))]
-  ""
-  "tlbdinval"
-  [(set_attr "type" "all")
-   (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_tlbiinval"
-  [(unspec_volatile [(const_int 0)] UNSPEC_TLBIINVAL)
-   (clobber (mem:BLK (scratch)))]
-  ""
-  "tlbiinval"
-  [(set_attr "type" "all")
-   (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_tlbprobe"
-  [(unspec_volatile [(const_int 0)] UNSPEC_TLBPROBE)]
-  ""
-  "tlbprobe"
-  [(set_attr "type" "all")
-   (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_tlbread"
-  [(unspec_volatile [(const_int 0)] UNSPEC_TLBREAD)]
-  ""
-  "tlbread"
-  [(set_attr "type" "all")
-   (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
-)
-
-(define_insn "lvx_tlbwrite"
-  [(unspec_volatile [(const_int 0)] UNSPEC_TLBWRITE)
-   (clobber (mem:BLK (scratch)))]
-  ""
-  "tlbwrite"
-  [(set_attr "type" "all")
-   (set_attr "issue" "all")
-   (set_attr "predicable" "no")]
 )
 
 (define_insn "memory_barrier"

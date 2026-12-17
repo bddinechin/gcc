@@ -517,21 +517,10 @@ LVX_BUILTIN_INDIRECT (get, UINT64_FTYPE_INT32,, true) // Control
 // failed its 9-bit test, and was rejected with "expects a 9-bit unsigned
 // immediate".  That put $sps (132), $es (148) and $tpcc (168) out of reach of
 // these builtins although WFXL/WFXM encode all three.
-LVX_BUILTIN_INDIRECT (wfxl, VOID_FTYPE_INT32_UINT64,, true) // Control
-LVX_BUILTIN_INDIRECT (wfxm, VOID_FTYPE_INT32_UINT64,, true) // Control
 LVX_BUILTIN_INDIRECT (set, VOID_FTYPE_INT32_UINT64,, true) // Control
 LVX_BUILTIN_INDIRECT (scall, INT64_FTYPE_INT32,_, true) // Control
 LVX_BUILTIN_INDIRECT (await, VOID_FTYPE,, true, (0_VOID,)) // Control
-LVX_BUILTIN_INDIRECT (sleep, VOID_FTYPE,, true, (0_VOID,)) // Control
-LVX_BUILTIN_INDIRECT (stop, VOID_FTYPE,, true, (0_VOID,)) // Control
-LVX_BUILTIN_INDIRECT (syncgroup, VOID_FTYPE_UINT64,, true, (1_VOID, DImode)) // Control
 LVX_BUILTIN_INDIRECT (barrier, VOID_FTYPE,, true, (0_VOID,)) // Control
-LVX_BUILTIN_INDIRECT (tlbdinval, VOID_FTYPE,, true, (0_VOID,)) // Memory
-LVX_BUILTIN_INDIRECT (tlbiinval, VOID_FTYPE,, true, (0_VOID,)) // Memory
-LVX_BUILTIN_INDIRECT (tlbprobe, VOID_FTYPE,, true, (0_VOID,)) // Memory
-LVX_BUILTIN_INDIRECT (tlbread, VOID_FTYPE,, true, (0_VOID,)) // Memory
-LVX_BUILTIN_INDIRECT (tlbwrite, VOID_FTYPE,, true, (0_VOID,)) // Memory
-LVX_BUILTIN_DIRECT   (waitit, UINT64_FTYPE_UINT64,, true) // Control
 
 /* The STSU family, as Builtin.yml describes it: one builtin per lane shape at
    128 bits, ascribed to the instruction, and a 256-bit twin ascribed to the

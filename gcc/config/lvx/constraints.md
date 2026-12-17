@@ -10,9 +10,6 @@
 ;; EGR_REGS itself was a hand edit on top of BE/GCC-generated lvx-registers.h
 ;; -- the generated file never had it -- and goes away with this.
 
-(define_register_constraint "SAB" "(SAB_REGS)"
-     "A system register forcing SET and WFX* alone in bundle.")
-
 (define_register_constraint "SFR" "(SFR_REGS)"
      "A system register constraint.")
 
