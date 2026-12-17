@@ -14469,6 +14469,15 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      the opportunity, which is the honest direction for a figure that exists
      to decide whether to build the transformation.  */
   int uroll = 1, ugain = 0, ucoal = 0, uwide = 0;
+  /* CAN THE COPIES BE FORMED AT ALL?  The first question codegen asks
+     that the gain does not: copy j of an unrolled body reads its
+     addresses at off + j * step, and that displacement has to fit the
+     signed-10-bit field or the copy costs an IMMX syllable the factor
+     was not chosen with.  UFITS counts the references whose every copy
+     fits; UFITSNO the ones where some copy does not; UFITSUNK the
+     references with no affine address to judge, which codegen would have
+     to leave to a base-register adjustment instead.  */
+  int ufits = 0, ufitsno = 0, ufitsunk = 0;
   const char *ubind_name = "none";
   bool ulsu = false;
   {
@@ -14553,6 +14562,35 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	      continue;
 	    ucoal++;
 	    uwide += u - 1;	/* LSU slots removed per u iterations */
+	  }
+
+	/* The displacement question, over the same references.  Asked for
+	   every memory reference and not only the coalescable ones, because
+	   codegen has to form EVERY copy and not just the ones that merge.  */
+	for (unsigned i = 0; i < seq.length () && i < uivs.length (); i++)
+	  {
+	    const struct lvx_mem_iv *iv = &uivs[i];
+	    int u = MAX (uroll, 2);
+	    bool fits = true;
+
+	    if (!lvx_mem_read_insn_p (seq[i])
+		&& !lvx_mem_write_insn_p (seq[i]))
+	      continue;
+	    if (!iv->valid)
+	      {
+		ufitsunk++;
+		continue;
+	      }
+	    for (int c = 1; c < u; c++)
+	      {
+		HOST_WIDE_INT d = iv->off + (HOST_WIDE_INT) c * iv->step;
+		if (d < -512 || d > 511)
+		  { fits = false; break; }
+	      }
+	    if (fits)
+	      ufits++;
+	    else
+	      ufitsno++;
 	  }
       }
   }
@@ -17538,7 +17576,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" mcrllife=" HOST_WIDE_INT_PRINT_DEC " mcrlsigma=" HOST_WIDE_INT_PRINT_DEC
 		" mcrl2=%d mcrlmake2=%d mcrllife2=" HOST_WIDE_INT_PRINT_DEC
 		" emptycyc=%d pfxops=%d pfxshared=%d"
-		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d ltunref=%d"
+		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d"
+		" ufits=%d ufitsno=%d ufitsunk=%d ltunref=%d"
 		" delta=%d safelen=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
@@ -17557,7 +17596,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		mcrl, mcrlbad, mcrldep, mcrlmake, mcrlnn, mcrlne,
 		mcrllife, mcrlsigma, mcrl2, mcrlmake2, mcrllife2,
 		emptycyc, pfxops, pfxshared,
-		uroll, ugain, ubind_name, ucoal, uwide, ltunref,
+		uroll, ugain, ubind_name, ucoal, uwide,
+		ufits, ufitsno, ufitsunk, ltunref,
 		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",
