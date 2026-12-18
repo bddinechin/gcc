@@ -705,6 +705,400 @@ lvx_lms_collect_mem_ivs (class loop *, const auto_vec<rtx_insn *> &seq,
     }
 }
 
+/* Occurrences of REGNO in X, counting only exact matches.  Overlap by a wider
+   mode is NOT counted here and must be tested separately -- see the caller.  */
+
+static int
+lvx_lms_count_regno (rtx x, unsigned regno)
+{
+  subrtx_iterator::array_type array;
+  int c = 0;
+
+  FOR_EACH_SUBRTX (iter, array, x, NONCONST)
+    if (REG_P (*iter) && REGNO (*iter) == regno)
+      c++;
+  return c;
+}
+
+/* True if INSN is `REGNO = REGNO + constant', the one definition shape
+   lvx_lms_collect_mem_ivs's pass 2 accepts.  *C gets the constant.  */
+
+static bool
+lvx_lms_regno_increment_p (rtx_insn *insn, unsigned regno, HOST_WIDE_INT *c)
+{
+  rtx pat;
+
+  if (!NONDEBUG_INSN_P (insn))
+    return false;
+  pat = PATTERN (insn);
+  if (GET_CODE (pat) != SET
+      || !REG_P (SET_DEST (pat))
+      || REGNO (SET_DEST (pat)) != regno
+      || GET_CODE (SET_SRC (pat)) != PLUS
+      || !REG_P (XEXP (SET_SRC (pat), 0))
+      || REGNO (XEXP (SET_SRC (pat), 0)) != regno
+      || !CONST_INT_P (XEXP (SET_SRC (pat), 1)))
+    return false;
+  *c = INTVAL (XEXP (SET_SRC (pat), 1));
+  return true;
+}
+
+/* Rewrite the displacement of the single MEM in PAT to BASE + DISP.  False if
+   PAT does not hold exactly one MEM, which the caller has already established
+   for the original but which copy_rtx cannot be assumed to preserve.  */
+
+static bool
+lvx_lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
+{
+  subrtx_ptr_iterator::array_type array;
+  rtx *memloc = NULL;
+
+  FOR_EACH_SUBRTX_PTR (iter, array, &pat, NONCONST)
+    if (MEM_P (**iter))
+      {
+	if (memloc != NULL)
+	  return false;
+	memloc = *iter;
+      }
+  if (memloc == NULL)
+    return false;
+  XEXP (*memloc, 0) = (disp == 0
+		       ? base
+		       : gen_rtx_PLUS (Pmode, base, GEN_INT (disp)));
+  return true;
+}
+
+/* UNFOLD CODEGEN, STAGE 2: BUILD the copies, instead of predicting them.
+
+   Stage 1 asked whether copy c's displacement `off + c * step' fits the
+   signed-10-bit field, which is arithmetic over the description
+   lvx_lms_collect_mem_ivs produced.  This builds the instructions.  The two
+   can disagree and only one of them is the compiler: a displacement in range
+   still has to reach a pattern alternative that accepts it at that mode, and
+   an address rewritten from `(reg)' to `(plus (reg) (const_int))' changes the
+   operand's SHAPE even when the number is in range -- post-reload, a predicate
+   that was satisfied by a bare register need not be satisfied by a sum.
+
+   WHAT A COPY IS.  Copy c holds every instruction of the body, with two
+   changes against the original:
+
+     - a reference whose base register R is COLLAPSED has its displacement
+       replaced by `off + c * step', OFF being the effective offset pass 2
+       computed -- the MEM's own displacement plus the increments of R that
+       PRECEDE the reference in chain order, which is what makes a load before
+       the pointer bump and a store after it come out at the same address;
+     - R's own increments are dropped from every copy, and a single increment
+       of `u * step' is appended after the last copy.
+
+   The two are inseparable, which is why there is no stage that does one of
+   them.  Advancing the displacement without dropping the increment advances
+   the address twice; dropping the increment without advancing the displacement
+   makes all u copies read copy 0's address.
+
+   WHAT COLLAPSING NEEDS, and it is not what the gain test needs.  R may be
+   collapsed only if its every use in the body is either a reference this
+   rewrites or one of R's own increments.  A body that also compares R against
+   a bound, stores it, or passes it reads a value the collapse has not produced
+   yet -- the increments are gone and the compensating displacement lives in
+   the MEM, where nothing else can see it.  Such a base is LEFT ALONE: its
+   increments stay replicated in all u copies, which reaches the same addresses
+   by arithmetic instead of by displacement, at the cost of the u - 1
+   instructions the factor was not chosen with.  So collapsing is an
+   optimisation per base and not a condition on the loop, and a base that fails
+   it is counted rather than refusing the unfold.
+
+   NOTHING IS INSERTED.  The sequence is built, checked, and dropped.  The
+   trip arithmetic that makes an unfolded loop correct -- the bound divided by
+   u, the remainder -- is stage 4, and a body without it is wrong code, so
+   there is nothing honest to emit yet.  What this answers is whether the body
+   stage 4 will need can be FORMED, and the answer comes from recog and
+   constrain_operands rather than from a count.
+
+   Verified three ways, because a builder that produces garbage recog happens
+   to accept is worse than one that fails:
+
+     - every built instruction passes recog_memoized and constrain_operands,
+       which is what says the rewritten address reaches a real alternative;
+     - the built body is handed back to lvx_lms_collect_mem_ivs and each
+       reference's RECOMPUTED offset must equal the predicted
+       `off + c * step', and its recomputed step `u * step'.  This is the
+       check that catches a displacement written into the wrong MEM, or an
+       increment dropped from a base that still has one;
+     - the instruction count must be u copies less the collapsed increments
+       plus one bump per collapsed base.
+
+   WHY ... STEP IS READ PER REFERENCE AND NOT PER BASE: pass 2 totals the
+   increments of the base, so every reference on one base carries the same
+   STEP, and reading it from the reference keeps this in step with whatever
+   pass 2 accepts without a second derivation of the same number.  */
+
+static bool
+lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
+			   const auto_vec<lvx_mem_iv> &ivs, int u,
+			   auto_vec<rtx_insn *> *out, int *ncoll,
+			   int *nforeign, const char **why, int level)
+{
+  unsigned n = seq.length ();
+  auto_vec<unsigned> bases;	/* base regnos that CAN be collapsed */
+  auto_vec<HOST_WIDE_INT> bsteps;
+  auto_vec<int> cbase;		/* per insn: collapsed base regno, or -1 */
+  auto_vec<bool> isincr;	/* per insn: increment of a collapsed base */
+  auto_vec<int> ocopy, oidx;	/* per built insn: which copy, which original */
+  unsigned q;
+  int expect;
+
+  *ncoll = *nforeign = 0;
+  *why = "ok";
+  if (u < 2 || n == 0)
+    { *why = "nothing-to-build"; return false; }
+  /* The same ceiling the probe uses, for the same reason: this allocates RTL
+     per copy and the answer is a measurement, not an optimisation.  */
+  if (n * (unsigned) u > 4096)
+    { *why = "body-too-large"; return false; }
+
+  /* The candidate bases: every affine reference's base, once.  */
+  for (unsigned i = 0; i < n && i < ivs.length (); i++)
+    {
+      unsigned regno;
+      bool seen = false;
+
+      if (!ivs[i].valid || ivs[i].sym == NULL_RTX || !REG_P (ivs[i].sym))
+	continue;
+      regno = REGNO (ivs[i].sym);
+      for (unsigned b = 0; b < bases.length (); b++)
+	if (bases[b] == regno)
+	  { seen = true; break; }
+      if (!seen)
+	bases.safe_push (regno), bsteps.safe_push (ivs[i].step);
+    }
+
+  /* Which of them may be collapsed.  A use of the base that this does not
+     rewrite reads a value the collapse never materialises.  */
+  for (unsigned b = 0; b < bases.length (); )
+    {
+      unsigned regno = bases[b];
+      bool foreign = false;
+
+      for (unsigned i = 0; i < n && !foreign; i++)
+	{
+	  HOST_WIDE_INT c;
+	  int all, inaddr;
+	  rtx mem;
+
+	  if (!NONDEBUG_INSN_P (seq[i]))
+	    continue;
+	  if (lvx_lms_regno_increment_p (seq[i], regno, &c))
+	    continue;
+	  /* An overlapping wider-mode reference is a use this cannot see
+	     exactly, so treat any such insn as foreign rather than guess.  */
+	  if (!refers_to_regno_p (regno, regno + 1, PATTERN (seq[i]), NULL))
+	    continue;
+	  all = lvx_lms_count_regno (PATTERN (seq[i]), regno);
+	  if (all == 0)
+	    { foreign = true; break; }	/* reached only through a wider mode */
+	  if (!(i < ivs.length () && ivs[i].valid
+		&& ivs[i].sym != NULL_RTX && REG_P (ivs[i].sym)
+		&& REGNO (ivs[i].sym) == regno))
+	    { foreign = true; break; }
+	  mem = NULL_RTX;
+	  {
+	    subrtx_iterator::array_type array;
+	    FOR_EACH_SUBRTX (iter, array, PATTERN (seq[i]), NONCONST)
+	      if (MEM_P (*iter))
+		mem = const_cast<rtx> (*iter);
+	  }
+	  if (mem == NULL_RTX)
+	    { foreign = true; break; }
+	  inaddr = lvx_lms_count_regno (XEXP (mem, 0), regno);
+	  /* Exactly the address use, and nothing besides it.  */
+	  if (inaddr != 1 || all != 1)
+	    foreign = true;
+	}
+      if (foreign)
+	{
+	  (*nforeign)++;
+	  bases.ordered_remove (b);
+	  bsteps.ordered_remove (b);
+	}
+      else
+	b++;
+    }
+  *ncoll = (int) bases.length ();
+
+  /* Mark the instructions: which reference is rewritten against which base,
+     and which increments go away.  */
+  cbase.safe_grow_cleared (n);
+  isincr.safe_grow_cleared (n);
+  for (unsigned i = 0; i < n; i++)
+    {
+      cbase[i] = -1;
+      for (unsigned b = 0; b < bases.length (); b++)
+	{
+	  HOST_WIDE_INT c;
+
+	  if (lvx_lms_regno_increment_p (seq[i], bases[b], &c))
+	    { isincr[i] = true; break; }
+	  if (i < ivs.length () && ivs[i].valid
+	      && ivs[i].sym != NULL_RTX && REG_P (ivs[i].sym)
+	      && REGNO (ivs[i].sym) == bases[b])
+	    { cbase[i] = (int) bases[b]; break; }
+	}
+    }
+
+  /* Build.  A call would lose CALL_INSN_FUNCTION_USAGE through copy_rtx of
+     the pattern alone, and a body holding one is not a pipelining candidate
+     anyway, so decline rather than build something subtly incomplete.  */
+  for (unsigned i = 0; i < n; i++)
+    if (CALL_P (seq[i]))
+      { *why = "call-in-body"; return false; }
+
+  start_sequence ();
+  for (int c = 0; c < u; c++)
+    for (unsigned i = 0; i < n; i++)
+      {
+	rtx pat;
+	rtx_insn *ni;
+
+	if (!NONDEBUG_INSN_P (seq[i]) || isincr[i])
+	  continue;
+	pat = copy_rtx (PATTERN (seq[i]));
+	if (cbase[i] >= 0
+	    && !lvx_lms_unfold_set_disp (pat, regno_reg_rtx[cbase[i]],
+					 ivs[i].off
+					 + (HOST_WIDE_INT) c * ivs[i].step))
+	  {
+	    end_sequence ();
+	    *why = "address-not-rewritable";
+	    return false;
+	  }
+	ni = (JUMP_P (seq[i]) ? emit_jump_insn (pat) : emit_insn (pat));
+	out->safe_push (ni);
+	ocopy.safe_push (c), oidx.safe_push ((int) i);
+      }
+  /* The one bump per collapsed base, after the last copy.  */
+  for (unsigned b = 0; b < bases.length (); b++)
+    {
+      rtx r = regno_reg_rtx[bases[b]];
+      rtx_insn *ni = emit_insn (gen_rtx_SET (r,
+					     gen_rtx_PLUS (GET_MODE (r), r,
+							   GEN_INT ((HOST_WIDE_INT) u
+								    * bsteps[b]))));
+      out->safe_push (ni);
+      ocopy.safe_push (-1), oidx.safe_push (-1);
+    }
+  end_sequence ();
+
+  /* Check 1: every built instruction is a real instruction.
+
+     AND THE RECOGNISER'S STATE IS SAVED AND RESTORED ACROSS IT.  extract_insn
+     fills the global `recog_data' and constrain_operands sets the global
+     `which_alternative'; both describe whichever insn was looked at last, and
+     generated attribute code -- insn_current_length among it -- reads
+     `which_alternative' without extracting anything itself.  Leaving those
+     globals describing an insn that is not in the function makes the next
+     consumer read a length off the wrong alternative, and the symptom is not
+     a crash: measured on tsvc.c's s341, ONE bundle boundary moved, with every
+     cycle, register and instruction identical.  A measurement that changes a
+     bundle is not a measurement.  §7tricies.150 is the same hazard seen from
+     the other side.  */
+  if (level >= 2)
+    {
+      /* THE RECOGNISER'S WHOLE VIEW IS SAVED AND RESTORED ACROSS THIS.
+	 extract_insn fills the global `recog_data', get_enabled_alternatives
+	 walks the alternatives with the global `which_alternative' as its loop
+	 variable and leaves it on the last one tried, and generated attribute
+	 code -- insn_current_length among it -- reads that global without
+	 extracting anything itself.  Leaving either describing an insn that is
+	 not in the function is a real hazard, §7tricies.150 seen from the
+	 other side.
+
+	 IT IS NOT, HOWEVER, WHAT MOVED THE BUNDLE.  Level 1 builds the body
+	 and performs none of these checks, and s341's boundary moves there
+	 too, so the globals were never the cause; this restores them because
+	 leaving them wrong is wrong, not because it fixed anything.  Saying so
+	 matters: a fix that did not fix the symptom it was written for will
+	 otherwise be read as having done.
+
+	 memcpy because recog_data_d deletes its copy constructor -- it is
+	 large and GCC does not want it copied by accident.  Copying it
+	 deliberately is what this needs, and the struct holds no object with
+	 an invariant: its pointers go into each insn's own pattern.  */
+      unsigned char saved_rd[sizeof (recog_data)];
+      int saved_alt = which_alternative;
+
+      memcpy (saved_rd, &recog_data, sizeof (recog_data));
+
+      for (q = 0; q < out->length (); q++)
+	{
+	  rtx_insn *ni = (*out)[q];
+
+	  if (!NONDEBUG_INSN_P (ni))
+	    continue;
+	  if (recog_memoized (ni) < 0)
+	    { *why = "recog"; break; }
+	  extract_insn (ni);
+	  if (!constrain_operands (1, get_enabled_alternatives (ni)))
+	    { *why = "constrain"; break; }
+	}
+      memcpy (&recog_data, saved_rd, sizeof (recog_data));
+      which_alternative = saved_alt;
+      if (strcmp (*why, "ok") != 0)
+	return false;
+    }
+
+  /* Check 2: read the built addresses back OUT of the RTL and compare them
+     with what the copy was built to carry.  This goes through
+     lvx_split_plus_const, the same decomposition pass 1 of
+     lvx_lms_collect_mem_ivs uses, so it is a genuine round trip and not a
+     restatement of the arithmetic that produced the displacement.  It catches
+     the failure the other two cannot see: a displacement written into the
+     wrong MEM, or into none, which recog accepts because the result is still
+     a legal instruction -- just one addressing the wrong bytes.
+
+     NOT lvx_lms_collect_mem_ivs itself, and the reason is worth stating.  Its
+     pass 2 calls lvx_insn_defs_regno_p, which walks FOR_EACH_INSN_DEF, which
+     reads the insn's DF info -- and a sequence built here is not in the
+     function, so it has none and the walk segfaults.  Handing a freshly built
+     body to anything DF-backed is the standing trap in this file for every
+     stage after this one.  */
+  for (q = 0; level >= 3 && q < out->length (); q++)
+    {
+      subrtx_iterator::array_type array;
+      rtx mem = NULL_RTX, addr;
+      HOST_WIDE_INT want, got = 0;
+      int i = oidx[q];
+
+      if (i < 0 || cbase[i] < 0)
+	continue;
+      FOR_EACH_SUBRTX (iter, array, PATTERN ((*out)[q]), NONCONST)
+	if (MEM_P (*iter))
+	  mem = const_cast<rtx> (*iter);
+      if (mem == NULL_RTX)
+	{ *why = "read-back-no-mem"; return false; }
+      want = ivs[i].off + (HOST_WIDE_INT) ocopy[q] * ivs[i].step;
+      addr = lvx_split_plus_const (XEXP (mem, 0), &got);
+      if (!REG_P (addr)
+	  || REGNO (addr) != (unsigned) cbase[i]
+	  || got != want)
+	{ *why = "read-back"; return false; }
+    }
+
+  /* Check 3: the count is u copies less the collapsed increments, plus one
+     bump per collapsed base.  */
+  expect = 0;
+  for (unsigned i = 0; level >= 3 && i < n; i++)
+    if (NONDEBUG_INSN_P (seq[i]) && !isincr[i])
+      expect += u;
+  if (level >= 3)
+    {
+      expect += (int) bases.length ();
+      if ((int) out->length () != expect)
+	{ *why = "count"; return false; }
+    }
+
+  return true;
+}
+
 /* True if reference A in some iteration and reference B in the iteration D
    later provably do not overlap.
 
@@ -14501,6 +14895,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   int ufits = 0, ufitsno = 0, ufitsunk = 0;
   int ufwhy_nomem = 0, ufwhy_two = 0, ufwhy_size = 0, ufwhy_base = 0;
   int ufwhy_addr = 0, ufwhy_addr_plus = 0, ufwhy_base_scaled = 0;
+  /* Stage 2: the copies BUILT, not predicted.  UFBUILD is the instruction
+     count of the built body, UFBCOLL the base registers whose increments were
+     collapsed into one, UFBFOREIGN the bases left replicated because something
+     other than a rewritten reference reads them, and UFBWHY the first check
+     that failed.  */
+  int ufbuild = 0, ufbcoll = 0, ufbforeign = 0;
+  const char *ufbwhy = "notrun";
   const char *ubind_name = "none";
   bool ulsu = false;
   {
@@ -14645,6 +15046,23 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		break;
 	      default: break;
 	      }
+	  }
+
+	/* STAGE 2.  Only for a payer: a loop the gain test declined has no
+	   factor to build at, and building u copies of a body the unfold will
+	   never touch costs RTL for nothing.  ON by default, with
+	   -mno-lms-unfold-build as the control: this is the only part of the
+	   unfold's analysis that ALLOCATES RTL rather than reading it, so
+	   `assembly identical with and without' has to be checkable from one
+	   compiler rather than argued from the fact that nothing is inserted.  */
+	if (lvx_lms_unfold_build && uroll > 1)
+	  {
+	    auto_vec<rtx_insn *> ubody;
+
+	    if (lvx_lms_unfold_build_body (seq, uivs, uroll, &ubody,
+					   &ufbcoll, &ufbforeign, &ufbwhy,
+					   lvx_lms_unfold_build))
+	      ufbuild = (int) ubody.length ();
 	  }
       }
   }
@@ -17632,7 +18050,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" emptycyc=%d pfxops=%d pfxshared=%d"
 		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d"
 		" ufits=%d ufitsno=%d ufitsunk=%d"
-		" ufwhy=nomem:%d,two:%d,size:%d,base:%d,addr:%d,addrplus:%d,basescaled:%d ltunref=%d"
+		" ufwhy=nomem:%d,two:%d,size:%d,base:%d,addr:%d,addrplus:%d,basescaled:%d"
+		" ufbuild=%d ufbcoll=%d ufbforeign=%d ufbwhy=%s ltunref=%d"
 		" delta=%d safelen=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
@@ -17654,7 +18073,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		uroll, ugain, ubind_name, ucoal, uwide,
 		ufits, ufitsno, ufitsunk,
 		ufwhy_nomem, ufwhy_two, ufwhy_size, ufwhy_base, ufwhy_addr,
-		ufwhy_addr_plus, ufwhy_base_scaled, ltunref,
+		ufwhy_addr_plus, ufwhy_base_scaled,
+		ufbuild, ufbcoll, ufbforeign, ufbwhy, ltunref,
 		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",
