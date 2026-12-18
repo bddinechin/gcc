@@ -620,17 +620,25 @@ lvx_lms_collect_mem_ivs (class loop *, const auto_vec<rtx_insn *> &seq,
 	      twice = true;
 	    mem = const_cast<rtx> (*iter);
 	  }
-      if (mem == NULL_RTX || twice || !MEM_SIZE_KNOWN_P (mem))
-	continue;
+      if (mem == NULL_RTX)
+	{ ivs[i].why = lvx_mem_iv::MEM_IV_NO_MEM; continue; }
+      if (twice)
+	{ ivs[i].why = lvx_mem_iv::MEM_IV_TWO_MEMS; continue; }
+      if (!MEM_SIZE_KNOWN_P (mem))
+	{ ivs[i].why = lvx_mem_iv::MEM_IV_SIZE_UNKNOWN; continue; }
 
       HOST_WIDE_INT size;
       if (!MEM_SIZE (mem).is_constant (&size) || size <= 0)
-	continue;
+	{ ivs[i].why = lvx_mem_iv::MEM_IV_SIZE_UNKNOWN; continue; }
 
       HOST_WIDE_INT off;
       rtx addr = lvx_split_plus_const (XEXP (mem, 0), &off);
       if (!REG_P (addr))
-	continue;
+	{
+	  ivs[i].why = lvx_mem_iv::MEM_IV_ADDR_SHAPE;
+	  ivs[i].addr_code = (int) GET_CODE (addr);
+	  continue;
+	}
 
       base[i] = (int) REGNO (addr);
       ivs[i].off = off;
@@ -675,7 +683,7 @@ lvx_lms_collect_mem_ivs (class loop *, const auto_vec<rtx_insn *> &seq,
 	}
 
       if (!ok)
-	continue;
+	{ ivs[i].why = lvx_mem_iv::MEM_IV_BASE_NOT_IV; continue; }
 
       ivs[i].sym = regno_reg_rtx[regno];
       ivs[i].off += before;
@@ -14478,6 +14486,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      references with no affine address to judge, which codegen would have
      to leave to a base-register adjustment instead.  */
   int ufits = 0, ufitsno = 0, ufitsunk = 0;
+  int ufwhy_nomem = 0, ufwhy_two = 0, ufwhy_size = 0, ufwhy_base = 0;
+  int ufwhy_addr = 0, ufwhy_addr_plus = 0;
   const char *ubind_name = "none";
   bool ulsu = false;
   {
@@ -14591,6 +14601,32 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	      ufits++;
 	    else
 	      ufitsno++;
+	  }
+
+	/* WHY the unresolved ones are unresolved.  The address-shape bucket
+	   carries the RTL code, because `(plus (reg) (reg))' is reachable by
+	   adjusting the base register per copy while a SYMBOL_REF or an
+	   auto-increment is not, and the two want different codegen.  */
+	for (unsigned i = 0; i < seq.length () && i < uivs.length (); i++)
+	  {
+	    if (!lvx_mem_read_insn_p (seq[i])
+		&& !lvx_mem_write_insn_p (seq[i]))
+	      continue;
+	    if (uivs[i].valid)
+	      continue;
+	    switch (uivs[i].why)
+	      {
+	      case lvx_mem_iv::MEM_IV_NO_MEM:        ufwhy_nomem++; break;
+	      case lvx_mem_iv::MEM_IV_TWO_MEMS:      ufwhy_two++; break;
+	      case lvx_mem_iv::MEM_IV_SIZE_UNKNOWN:  ufwhy_size++; break;
+	      case lvx_mem_iv::MEM_IV_BASE_NOT_IV:   ufwhy_base++; break;
+	      case lvx_mem_iv::MEM_IV_ADDR_SHAPE:
+		ufwhy_addr++;
+		if (uivs[i].addr_code == (int) PLUS)
+		  ufwhy_addr_plus++;
+		break;
+	      default: break;
+	      }
 	  }
       }
   }
@@ -17577,7 +17613,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" mcrl2=%d mcrlmake2=%d mcrllife2=" HOST_WIDE_INT_PRINT_DEC
 		" emptycyc=%d pfxops=%d pfxshared=%d"
 		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d"
-		" ufits=%d ufitsno=%d ufitsunk=%d ltunref=%d"
+		" ufits=%d ufitsno=%d ufitsunk=%d"
+		" ufwhy=nomem:%d,two:%d,size:%d,base:%d,addr:%d,addrplus:%d ltunref=%d"
 		" delta=%d safelen=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
@@ -17597,7 +17634,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		mcrllife, mcrlsigma, mcrl2, mcrlmake2, mcrllife2,
 		emptycyc, pfxops, pfxshared,
 		uroll, ugain, ubind_name, ucoal, uwide,
-		ufits, ufitsno, ufitsunk, ltunref,
+		ufits, ufitsno, ufitsunk,
+		ufwhy_nomem, ufwhy_two, ufwhy_size, ufwhy_base, ufwhy_addr,
+		ufwhy_addr_plus, ltunref,
 		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",

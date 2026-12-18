@@ -161,6 +161,19 @@ struct lvx_mem_iv
   HOST_WIDE_INT step;
   HOST_WIDE_INT size;
   bool valid;
+  /* WHY an invalid one is invalid, so the unfold can tell a reference it could
+     reach by another route from one it cannot reach at all.  ADDR_CODE carries
+     the address's RTL code in the NOT_REG_PLUS_CONST case, which is the one
+     that decides whether a per-copy base-register adjustment would cover it.  */
+  enum lvx_mem_iv_why {
+    MEM_IV_OK,
+    MEM_IV_NO_MEM,		/* no MEM in the pattern at all */
+    MEM_IV_TWO_MEMS,		/* two, so neither is THE reference */
+    MEM_IV_SIZE_UNKNOWN,	/* MEM_SIZE absent or not a constant */
+    MEM_IV_ADDR_SHAPE,		/* address is not reg + const */
+    MEM_IV_BASE_NOT_IV		/* the base register's defs are not increments */
+  } why;
+  int addr_code;
 };
 
 /* The framework, as an engine sees it.  */
