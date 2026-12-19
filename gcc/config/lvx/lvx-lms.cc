@@ -15620,6 +15620,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   HOST_WIDE_INT utripn = -1;
   int utripcode = 0;
   const char *utrip = lvx_lms_unfold_trip (loop, body, &utripn, &utripcode);
+  /* A counter exists at loop entry, so the count can be divided whatever
+     computed it -- the verdict the shape is only a refinement of.  */
+  const bool utripdiv = (strcmp (utrip, "const") == 0
+			 || strcmp (utrip, "reg") == 0
+			 || strcmp (utrip, "expr") == 0
+			 || strcmp (utrip, "noinit") == 0);
   if (lvx_lms_unfold_probe && found > 0 && uroll > 1
       && seq.length () * (unsigned) uroll <= 4096)
     {
@@ -18303,6 +18309,58 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	}
     }
 
+  /* THE FACTOR STAGE 4 WOULD ACTUALLY USE, with every eligibility condition in
+     ONE place.  Until now they were spread between the gain test (is there a
+     rounding), the ladder (does a schedule exist and does it clear the safelen
+     window), stage 2 (can the body be formed) and the trip classifier (is there
+     a count to divide) -- four places, none of which is the one an emitter would
+     read.  A transformation whose preconditions live in four functions acquires
+     a fifth copy the first time someone emits from it.
+
+     THE ORDER IS FIRST-FAILURE-WINS and the reasons are not interchangeable:
+
+       no-factor      the ladder chose u = 1, or did not run.  Everything below
+		      is moot;
+       body           stage 2 could not form or verify the copies -- `notrun'
+		      lands here too, which is correct: an emitter must not
+		      proceed on a body nobody built;
+       nocounter      no trip count to divide (7tricies.255g);
+
+     AND ONE CONDITION IS MISSING, deliberately recorded rather than quietly
+     absent: nothing here refuses a loop with an EARLY EXIT.  `nocounter' is a
+     loop with no trip count at all, which is not the same as a loop that has a
+     doloop counter AND a data exit, and the second kind reaches `ok' today.
+     That matters because the per-exit epilogue construction is what an emitter
+     would have to run for it, and at least 28 of the 50 loops this gate admits
+     carry one -- so it is most of the candidate set and not an edge.
+     7tricies.255h.  The condition goes in with the emitter that needs it; what
+     must not happen is for it to be assumed.
+
+       runtime-trip   the count is not an immediate, so the quotient needs a
+		      shift and the remainder an AND in the preheader.  Sound
+		      and cheap -- and DEFERRED, because the first emitting
+		      increment is the one that needs no remainder loop;
+       trip-below-u   the unfolded body would never run.  Must decline rather
+		      than emit a kernel the loop cannot reach;
+       needs-remainder  the count is an immediate but not a multiple of u, so a
+		      remainder loop is required.  Also deferred;
+       ok             dividing the count is all the trip arithmetic there is.
+
+     The two DEFERRED reasons are not refusals -- they are the work queue, and
+     reporting them as distinct is what lets the next increment be sized before
+     it is written rather than after.  */
+  int ufactor = 1;
+  const char *ufactorwhy
+    = (uladu <= 1 ? "no-factor"
+       : strcmp (ufbwhy, "ok") != 0 ? "body"
+       : !utripdiv ? "nocounter"
+       : strcmp (utrip, "const") != 0 ? "runtime-trip"
+       : utripn < uladu ? "trip-below-u"
+       : (utripn % uladu) != 0 ? "needs-remainder"
+       : "ok");
+  if (strcmp (ufactorwhy, "ok") == 0)
+    ufactor = uladu;
+
   lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d M=%d"
 		" ResMII=%d RecMII=%d span=%d spanlat=%d nstages=%d BS=%d preps=%d"
 		" mvemax=%d mvep2=%d mvelcm=%d mven=%d mvetop=%d mve2nd=%d"
@@ -18326,7 +18384,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" ufbuild=%d ufbcoll=%d ufbforeign=%d ufbwhy=%s"
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
-		" uremain=%d utripdiv=%d"
+		" uremain=%d utripdiv=%d ufactor=%d ufactorwhy=%s"
 		" ltunref=%d"
 		" delta=%d safelen=%d dropsl=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
@@ -18357,8 +18415,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		/* UTRIPDIV: a counter exists at loop entry, so the count can be
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
-		(strcmp (utrip, "const") == 0 || strcmp (utrip, "reg") == 0
-		 || strcmp (utrip, "expr") == 0 || strcmp (utrip, "noinit") == 0),
+		utripdiv, ufactor, ufactorwhy,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
 		passes, tight_name, tight_dem, tight_cap,
