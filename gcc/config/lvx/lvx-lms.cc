@@ -1668,6 +1668,11 @@ lvx_lms_resources_add_prefix (struct lvx_sched_resources *resources,
   lvx_lms_prefix_charge (resources, true);
 }
 
+/* Whether the loop being scheduled is MAPPED to a hardware loop, which decides
+   whether its doloop_end costs anything.  A per-loop fact rather than an
+   option -- see the charge below.  */
+static bool lvx_lms_loop_is_hwloop;
+
 static void
 lvx_lms_resources_sub_prefix (struct lvx_sched_resources *resources,
 			      rtx_insn *insn, int when)
@@ -1715,10 +1720,25 @@ lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
      and 24 converged schedules had a placement pushed to a later cycle by this
      charge alone.  None of that says whether the charge costs II, span or
      depth, which is what this lever is for: charge nothing, and diff the
-     schedules.  It is not sound as a default, because reorg_loops can still
-     refuse the loop (LOOPDO's reach, ITER_REG_USED) and then the decrement and
-     the branch are real.  */
-  if (lvx_lms_free_doloop_end)
+     schedules.
+
+     AND IT IS NOW CHARGED BY THE FACT RATHER THAN BY AN OPTION.  This used to
+     read "not sound as a default, because reorg_loops can still refuse the loop
+     (LOOPDO's reach, ITER_REG_USED) and then the decrement and the branch are
+     real" -- which was the argument while LMS ran BEFORE the mapping and had to
+     predict it.  §7tricies.217 retired that order and bought exactly this:
+     "no prediction, two mapping passes ... what the pipeliner's exact
+     doloop_end charge depends on".  The exactness was paid for and never
+     collected: this function consulted only the global flag, while
+     lvx_lms_find_loopdo -- whose answer the stats line prints as `hwloop
+     mapped' -- sat unread in the same caller.
+
+     A mapped loop's doloop_end occupies no syllable, so it is charged nothing.
+     An unmapped one's decrement and branch are real instructions, so they are
+     charged.  No option, no prediction.  -mlms-free-doloop-end survives as the
+     override that frees them unconditionally, which is what the comparison
+     against the old behaviour needs.  */
+  if (lvx_lms_free_doloop_end || lvx_lms_loop_is_hwloop)
     return;
 
   const struct lvx_issue_resources *dec = &lvx_issue_table[ISSUE_TINY];
@@ -14942,6 +14962,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      answer -- M feeds the stage count and the span.  */
   if (lvx_lms_recompute_heights_p)
     lvx_lms_recompute_heights (arcs, height);
+
+  /* IS THIS LOOP A HARDWARE LOOP?  Set before the bounds, because ResMII is the
+     first thing that reads it.  Cleared on every exit from this function, so no
+     other caller of lvx_lms_resources_add inherits it.  */
+  lvx_lms_loop_is_hwloop = (lvx_lms_find_loopdo (loop) != NULL);
+  struct lvx_lms_hwloop_scope { ~lvx_lms_hwloop_scope ()
+    { lvx_lms_loop_is_hwloop = false; } } hwloop_scope;
 
   int m, r, k;
   auto_vec<int> crit;
