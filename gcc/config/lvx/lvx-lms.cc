@@ -15131,6 +15131,14 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   int ufits = 0, ufitsno = 0, ufitsunk = 0;
   int ufwhy_nomem = 0, ufwhy_two = 0, ufwhy_size = 0, ufwhy_base = 0;
   int ufwhy_addr = 0, ufwhy_addr_plus = 0, ufwhy_base_scaled = 0;
+  /* WHAT the non-IV bases actually are, by RTL code.  5ccad4c51cd counted only
+     whether the offending sub-expression was a scaled add and left 56 of 74
+     unidentified; the code was already recorded per reference, so naming them
+     costs a histogram and not another analysis.  */
+  int ufbasecode[NUM_RTX_CODE];
+  char ufbasecodes[256];
+  memset (ufbasecode, 0, sizeof (ufbasecode));
+  strcpy (ufbasecodes, "none");
   /* Stage 2: the copies BUILT, not predicted.  UFBUILD is the instruction
      count of the built body, UFBCOLL the base registers whose increments were
      collapsed into one, UFBFOREIGN the bases left replicated because something
@@ -15274,6 +15282,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		if (uivs[i].addr_code == (int) MULT
 		    || uivs[i].addr_code == (int) ASHIFT)
 		  ufwhy_base_scaled++;
+		if (IN_RANGE (uivs[i].addr_code, 0, NUM_RTX_CODE - 1))
+		  ufbasecode[uivs[i].addr_code]++;
 		break;
 	      case lvx_mem_iv::MEM_IV_ADDR_SHAPE:
 		ufwhy_addr++;
@@ -15283,6 +15293,18 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	      default: break;
 	      }
 	  }
+
+	{
+	  size_t off = 0;
+
+	  for (int c = 0; c < NUM_RTX_CODE; c++)
+	    if (ufbasecode[c] > 0 && off + 32 < sizeof (ufbasecodes))
+	      off += snprintf (ufbasecodes + off, sizeof (ufbasecodes) - off,
+			       "%s%s:%d", off ? "," : "",
+			       GET_RTX_NAME ((enum rtx_code) c), ufbasecode[c]);
+	  if (off == 0)
+	    strcpy (ufbasecodes, "none");
+	}
 
 	/* STAGE 2.  Only for a payer: a loop the gain test declined has no
 	   factor to build at, and building u copies of a body the unfold will
@@ -15689,6 +15711,32 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    ulad4 = ii;
 	  if (ii == 0)
 	    { uladwhy = why ? why : "refused"; break; }
+	  /* THE DROPPED SAFELEN IS IN ORIGINAL ITERATIONS, AND UNFOLDING WIDENS
+	     THE WINDOW IN THOSE UNITS.  Acceptance carries a dropped safelen
+	     when the original scan proved independence only out to
+	     LVX_LMS_MAX_DELTA, and clears the schedule on
+	     `dropped_safelen >= nstageslat' -- nstages of the UNFOLDED schedule
+	     is ceil (uspan / ii) UNFOLDED iterations, each of them u original
+	     ones, so the window to clear is u * ufns and not ufns.  Getting this
+	     wrong is unsound in the quiet direction: the schedule would overlap
+	     iterations further apart than anything proved they may be.
+
+	     AND IT IS LIVE, not latent.  This comment first said the opposite --
+	     "0 of 240 payers carry a nonzero dropped safelen" -- which was read
+	     off the dump's `safelen=' field.  That field is loop->safelen, the
+	     ivdep annotation, which is 0 in practice and is NOT this quantity;
+	     dropped_safelen was not printed at all, so it had never been
+	     measured.  The check refuses 6 rungs, which is what says so.  The
+	     dump now carries `dropsl=' for the same reason: a soundness
+	     condition that nothing prints is a soundness condition nobody can
+	     check.  */
+	  if (dropped_safelen > 0)
+	    {
+	      int ufns = (uspan + ii - 1) / ii;
+
+	      if (dropped_safelen < (HOST_WIDE_INT) u * ufns)
+		{ uladwhy = "safelen-window"; break; }
+	    }
 	  if ((double) ii / u < best)
 	    best = (double) ii / u, uladu = u, uladii = ii;
 	  climb = (ii == ulower);
@@ -18274,12 +18322,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d"
 		" ufits=%d ufitsno=%d ufitsunk=%d"
 		" ufwhy=nomem:%d,two:%d,size:%d,base:%d,addr:%d,addrplus:%d,basescaled:%d"
+		" ufbasecodes=%s"
 		" ufbuild=%d ufbcoll=%d ufbforeign=%d ufbwhy=%s"
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d"
 		" ltunref=%d"
-		" delta=%d safelen=%d"
+		" delta=%d safelen=%d dropsl=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
 		current_function_name (), loop->num, found, lower, found - lower, m,
@@ -18300,7 +18349,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		uroll, ugain, ubind_name, ucoal, uwide,
 		ufits, ufitsno, ufitsunk,
 		ufwhy_nomem, ufwhy_two, ufwhy_size, ufwhy_base, ufwhy_addr,
-		ufwhy_addr_plus, ufwhy_base_scaled,
+		ufwhy_addr_plus, ufwhy_base_scaled, ufbasecodes,
 		ufbuild, ufbcoll, ufbforeign, ufbwhy,
 		uladu, uladii, ulad1, ulad2, ulad4, uladwhy,
 		utrip, utripn, utripcode,
@@ -18311,7 +18360,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		(strcmp (utrip, "const") == 0 || strcmp (utrip, "reg") == 0
 		 || strcmp (utrip, "expr") == 0 || strcmp (utrip, "noinit") == 0),
 		ltunref,
-		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
+		delta, (int) loop->safelen, dropped_safelen,
+		passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",
 		hw ? (loopdo ? " hwloop mapped" : " hwloop") : "",
