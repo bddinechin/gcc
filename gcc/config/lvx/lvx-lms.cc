@@ -14726,7 +14726,8 @@ lvx_lms_unfold_at (class loop *loop,
 		   const struct lvx_lms_engine *eng,
 		   int k, int u, bool rename, int rungs,
 		   int *lower_out, int *span_out, const char **why_out,
-		   bool report)
+		   bool report, auto_vec<rtx_insn *> *useq_out = NULL,
+		   auto_vec<int> *sigma_out = NULL)
 {
   unsigned n = seq.length ();
   auto_vec<rtx_insn *> useq;
@@ -14815,6 +14816,21 @@ lvx_lms_unfold_at (class loop *loop,
     *span_out = ufound ? lvx_lms_sigma_span (usigma) : 0;
   if (why_out != NULL)
     *why_out = ubad;
+  /* The schedule itself, for the caller that wants to PLAN it.  USEQ holds u
+     copies of the original insn pointers, which is all lvx_lms_build_plan
+     reads -- it looks for JUMP_P and otherwise works off the dates.  Emission
+     needs real copies, and that is what stage 2's builder is for.  */
+  /* safe_splice, NOT splice: splice assumes the destination already has room
+     and reaches through its storage to find out, which on an empty auto_vec
+     segfaults in vec::space.  It crashed every loop the ladder chose a factor
+     for, and the census that found it reported 68 failures against 28 rather
+     than an error -- the tell was 661 loop records where there had been 1503,
+     every one of them saying `no-factor'.  A single file compiled first would
+     have said so in a second.  */
+  if (useq_out != NULL)
+    useq_out->safe_splice (useq);
+  if (sigma_out != NULL && ufound)
+    sigma_out->safe_splice (usigma);
   return ufound;
 }
 
@@ -15615,6 +15631,11 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      climbing.  */
   int uladu = 1, uladii = 0, ulad1 = 0, ulad2 = 0, ulad4 = 0;
   const char *uladwhy = "notrun";
+  /* Whether the chosen schedule can be turned into a plan -- the emitter's
+     input, so a refusal here is a refusal to emit.  */
+  bool uplanok = false;
+  const char *uplanwhy = "notrun";
+  int uplanslots = 0, uplanblocks = 0, uplanexep = 0, uplankun = 0;
   /* The trip count's SHAPE, which is what decides whether stage 4 can divide
      it and what the division costs.  Read-only, so it runs for every loop.  */
   HOST_WIDE_INT utripn = -1;
@@ -15768,10 +15789,74 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  if (!climb)
 	    uladwhy = "above-bound";
 	}
+      /* CAN THE CHOSEN SCHEDULE BE PLANNED?  The question stage 2 asked of the
+	 BODY, asked of the SCHEDULE, and it is the emitter's actual input:
+	 lvx_lms_emit_pipeline consumes the slots and nodes
+	 lvx_lms_build_plan produces, and build_plan is pure data -- seq,
+	 sigma, ii, kunroll, nstages -- with no CFG in it, so the unfolded
+	 schedule can be planned without any surgery.  If it cannot be planned
+	 there is nothing to emit however well the body builds.
+
+	 KUNROLL IS A MODEL HERE AND NOT A MEASUREMENT, which bounds what this
+	 answers.  The unfolded kernel's modulo-variable-expansion factor would
+	 have to come from running MVE on the unfolded graph (7tricies.255d
+	 says so and says the direction of the error is unknown); next_pow2 of
+	 the unfolded stage count is the same stand-in that section used.  So
+	 read a refusal as real and an acceptance as "at this factor".
+
+	 AND PLANNING IT SURFACED A REQUIREMENT NOBODY HAD STATED.  All 50
+	 candidates plan, but every one reports exit epilogues -- mean 12.2 --
+	 and all 50 are SINGLE-EXIT loops (7tricies.255h).  The epilogues are
+	 manufactured by the unfold itself: USEQ is u copies of the whole body,
+	 so it holds u copies of the LATCH JUMP, and build_plan takes the last
+	 as the loopback and treats the other u - 1 as early exits -- once per
+	 stage each, which is where 12 comes from at u = 4.
+
+	 A correct unfold tests the loop ONCE per unfolded iteration, so copies
+	 0 .. u-2 must have their latch test DELETED rather than retargeted.
+	 Neither the graph builder here nor stage 2's body builder does that:
+	 both copy JUMP_P faithfully, which was right while nothing was emitted
+	 and is now a thing stage 4 must do.  Until it does, the slot and block
+	 counts this reports are inflated by the redundant tests and should be
+	 read as an upper bound on the unfolded kernel's size, not its size.  */
+      if (uladu > 1)
+	{
+	  auto_vec<rtx_insn *> pseq;
+	  auto_vec<int> psigma;
+	  int plower = 0, pspan = 0;
+	  const char *pwhy = NULL;
+	  int pii = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k,
+				       uladu, false, 8, &plower, &pspan, &pwhy,
+				       false, &pseq, &psigma);
+
+	  if (pii > 0 && !psigma.is_empty ())
+	    {
+	      struct lvx_lms_plan upl;
+	      int uns = (pspan + pii - 1) / pii;
+	      int ukun = 1;
+
+	      while (ukun < uns)
+		ukun *= 2;
+	      lvx_lms_build_plan (pseq, psigma, pii, ukun, uns,
+				  loop->num_nodes, &upl);
+	      uplanok = upl.ok;
+	      uplanwhy = upl.why ? upl.why : "?";
+	      uplanslots = upl.slots;
+	      uplanblocks = upl.blocks_allocated;
+	      uplanexep = upl.exit_epilogues;
+	      uplankun = ukun;
+	    }
+	  else
+	    uplanwhy = "no-schedule";
+	}
+
       lvx_lms_dump (";; lvx cms: fn=%s loop %d LADDER u=%d ii=%d"
-		    " (%.2f/iter vs %.2f at u=1) rungs=%d/%d/%d why=%s\n",
+		    " (%.2f/iter vs %.2f at u=1) rungs=%d/%d/%d why=%s"
+		    " plan=%s slots=%d newblocks=%d exep=%d kun=%d\n",
 		    current_function_name (), loop->num, uladu, uladii,
-		    best, (double) found, ulad1, ulad2, ulad4, uladwhy);
+		    best, (double) found, ulad1, ulad2, ulad4, uladwhy,
+		    uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks,
+		    uplanexep, uplankun);
     }
 
   /* The telling figure is not II against its lower bound but II against ONE
@@ -18407,6 +18492,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
+		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
 		" ltunref=%d"
 		" delta=%d safelen=%d dropsl=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
@@ -18438,6 +18524,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy,
+		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
 		passes, tight_name, tight_dem, tight_cap,
