@@ -14747,7 +14747,8 @@ lvx_lms_unfold_at (class loop *loop,
 		   int k, int u, bool rename, int rungs,
 		   int *lower_out, int *span_out, const char **why_out,
 		   bool report, auto_vec<rtx_insn *> *useq_out = NULL,
-		   auto_vec<int> *sigma_out = NULL)
+		   auto_vec<int> *sigma_out = NULL,
+		   bool *undecided_out = NULL)
 {
   unsigned n = seq.length ();
   auto_vec<rtx_insn *> useq;
@@ -14822,7 +14823,18 @@ lvx_lms_unfold_at (class loop *loop,
     {
       if (eng->schedule_at_ii (ust, t, usigma, &ubad, &upasses))
 	ufound = t;
-      else if (report)
+      else if (ubad != NULL && strstr (ubad, "unknown") != NULL
+	       && undecided_out != NULL)
+	/* UNDECIDED IS NOT INFEASIBLE, and keeping them apart is the whole
+	   point of lvx-rcms.cc's own `undecided' counter: "Only the first lets
+	   the ladder's step up be read as a fact about the loop."  Feasibility
+	   at a fixed interval is NP-complete, so past -mlms-rcms-seconds the
+	   answer is UNKNOWN; a ladder that reads that as a refusal reports a
+	   factor that is a LOWER BOUND wearing a decision's name.  Recorded
+	   per rung and not per search, because a later rung can be decidable
+	   when an earlier one was not.  */
+	*undecided_out = true;
+      if (!ufound && report)
 	lvx_lms_dump (";; lvx cms:   UNFOLDII fn=%s loop %d u=%d"
 		      " ii=%d (%.2f/iter) refused: %s\n",
 		      current_function_name (), loop->num, u, t,
@@ -15663,6 +15675,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   bool uplanok = false;
   const char *uplanwhy = "notrun";
   int uplanslots = 0, uplanblocks = 0, uplanexep = 0, uplankun = 0;
+  /* Whether the climb stopped on an interval the solver could not DECIDE, as
+     against one it refused.  Only reachable under -mlms-engine=2.  */
+  bool uladundec = false;
   /* The trip count's SHAPE, which is what decides whether stage 4 can divide
      it and what the division costs.  Read-only, so it runs for every loop.  */
   HOST_WIDE_INT utripn = -1;
@@ -15764,26 +15779,65 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   if (lvx_lms_unfold_ladder && found > 0)
     {
       double best = (double) found;
-      bool climb = (found == lower && ugain > 0);
+      /* THE GATE IS THE BOUNDS, NOT THE ENGINE.  This read
+	 `found == lower && ugain > 0' -- the first conjunct asking whether CMS
+	 reached the bound at u = 1 -- and that was wrong, as the author
+	 pointed out: whether unfolding can help is a property of the bounds
+	 alone.  ResMII = max_r ceil (d_r / a_r) is a CEILING, and unrolling
+	 amortises it (ceil (u d_r / a_r) / u -> d_r / a_r), while RecMII (u) is
+	 exactly u RecMII -- so the opportunity exists iff ResMII > RecMII and
+	 that ceiling has slack, both read off the demand vector before any
+	 scheduler runs.
+
+	 Gating on the engine's success instead made WHICH LOOPS GET UNFOLDED
+	 depend on the heuristic: a cycle CMS leaves on the table at u = 1 is
+	 CMS's defect, not the loop's, and the rounding may still be there to
+	 divide.  It also made the gate's own measurement incoherent -- "95% of
+	 payers reach the bound at u = 1" was CMS's reach, and RCMS+MCRL
+	 reaches it on a different set.
+
+	 So: THE GATE IS BOUNDS-ONLY and the SELECTION is achieved II (u) / u.
+	 Scheduling each rung still earns its place -- it makes the chosen
+	 factor a measurement rather than a prediction, and it is what supplies
+	 the register-pressure fallback -- but it does not decide whether to
+	 look.  UGAIN > 0 is `u * MII (1) > MII (u)', which already implies
+	 ResMII > RecMII (a recurrence-bound loop has MII (u) = u MII (1) and so
+	 gain 0); R > K is kept beside it because the implication is worth
+	 stating where the gate is read rather than inferred from it.  */
+      bool climb = (ugain > 0 && r > k);
 
       uladu = 1, uladii = found, ulad1 = found;
-      uladwhy = (found != lower ? "u1-above-bound"
-		 : ugain <= 0 ? "no-rounding" : "climbed");
+      uladwhy = (ugain <= 0 ? "no-rounding"
+		 : r <= k ? "recurrence-bound" : "climbed");
       for (int u = 2; u <= 4 && climb; u *= 2)
 	{
 	  int ulower = 0, uspan = 0, ii;
 	  const char *why = NULL;
+	  bool rung_undecided = false;
 
 	  if (seq.length () * (unsigned) u > 4096)
 	    { uladwhy = "body-too-large"; break; }
+	  rung_undecided = false;
 	  ii = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
-				  false, 8, &ulower, &uspan, &why, false);
+				  false, 8, &ulower, &uspan, &why, false,
+				  NULL, NULL, &rung_undecided);
 	  if (u == 2)
 	    ulad2 = ii;
 	  else
 	    ulad4 = ii;
 	  if (ii == 0)
-	    { uladwhy = why ? why : "refused"; break; }
+	    {
+	      /* A rung the solver could not decide is not a rung that refused.
+		 The climb still stops -- there is no schedule to select -- but
+		 the factor reported is then a LOWER BOUND on what the unfold
+		 could choose, and the census has to be able to tell the two
+		 apart or the figure is an upper bound wearing a minimum's
+		 name.  */
+	      uladundec = rung_undecided;
+	      uladwhy = (rung_undecided ? "solver-undecided"
+			 : why ? why : "refused");
+	      break;
+	    }
 	  /* THE DROPPED SAFELEN IS IN ORIGINAL ITERATIONS, AND UNFOLDING WIDENS
 	     THE WINDOW IN THOSE UNITS.  Acceptance carries a dropped safelen
 	     when the original scan proved independence only out to
@@ -15812,9 +15866,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    }
 	  if ((double) ii / u < best)
 	    best = (double) ii / u, uladu = u, uladii = ii;
-	  climb = (ii == ulower);
-	  if (!climb)
-	    uladwhy = "above-bound";
+	  /* AND THE NEXT RUNG IS GATED THE SAME WAY, for the same reason: that
+	     this rung's schedule sat above its own bound is a fact about the
+	     engine at this factor, not about whether a larger factor still has
+	     a ceiling to amortise.  The bound-side question is whether the gain
+	     test still shows slack at 2u, which is what it was asked for 2 and
+	     4 before the climb began.  */
+	  climb = (u < 4);
 	}
       /* CAN THE CHOSEN SCHEDULE BE PLANNED?  The question stage 2 asked of the
 	 BODY, asked of the SCHEDULE, and it is the emitter's actual input:
@@ -15879,11 +15937,11 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
       lvx_lms_dump (";; lvx cms: fn=%s loop %d LADDER u=%d ii=%d"
 		    " (%.2f/iter vs %.2f at u=1) rungs=%d/%d/%d why=%s"
-		    " plan=%s slots=%d newblocks=%d exep=%d kun=%d\n",
+		    " plan=%s slots=%d newblocks=%d exep=%d kun=%d undec=%d\n",
 		    current_function_name (), loop->num, uladu, uladii,
 		    best, (double) found, ulad1, ulad2, ulad4, uladwhy,
 		    uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks,
-		    uplanexep, uplankun);
+		    uplanexep, uplankun, uladundec);
     }
 
   /* The telling figure is not II against its lower bound but II against ONE
