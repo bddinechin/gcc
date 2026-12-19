@@ -242,6 +242,113 @@ lvx_lms_doloop_trip_count (class loop *loop, basic_block *body)
   return -1;
 }
 
+/* WHAT SHAPE THE TRIP COUNT IS IN, for the unfold's trip arithmetic.
+
+   lvx_lms_doloop_trip_count answers "how many iterations, if that is a compile
+   time constant", which is what the dependence rule of §7tricies.83 needs: a
+   distance at or beyond the trip count cannot bind.  It returns -1 for every
+   other shape, and deliberately so -- a wrong trip count there is a miscompile
+   while a missing one costs an optimisation.  THAT FUNCTION IS NOT TOUCHED.
+
+   The unfold needs a different answer from the same place, and MEASURING IT
+   MOVED THE LINE.  The first version of this comment said the shape decides
+   whether the division is possible, with `reg' the good runtime case and `expr'
+   something to be taught later.  That is wrong, and the corpus says so: `expr'
+   is 51% of the loops the ladder moves and `reg' is 3%, and every `expr' is
+   ordinary invariant arithmetic -- PLUS 78, MINUS 13, NEG 3, IF_THEN_ELSE 3.
+
+   WHAT ACTUALLY MATTERS is that the doloop counter holds "iterations still to
+   start" AT LOOP ENTRY (§7tricies.62) whatever computed it.  So wherever a
+   counter exists, stage 4 inserts `quotient = cnt >> log2 (u)' and
+   `remainder = cnt & (u - 1)' at the end of the entry block and never has to
+   understand the expression.  const, reg, expr and noinit are all that case.
+   The shape therefore decides only whether the REMAINDER IS KNOWN AT COMPILE
+   TIME, which is a question about how much code to emit and not about whether
+   the transformation applies:
+
+     const    the count is an immediate, so `count / u' and `count % u' fold.
+	      A remainder of zero needs no remainder loop AT ALL, and a count
+	      below u means the unfolded body would never run -- the unfold
+	      must then decline rather than emit a kernel the loop cannot reach;
+     reg      the count arrives in a register already;
+     expr     computed in the entry block from loop-invariant values.  The code
+	      is recorded, not because it has to be understood, but because a
+	      shape that is NOT invariant would have to be excluded and this is
+	      how one would be noticed;
+     noinit   not initialised in the entry block -- the value comes from
+	      further back.  Still in the register on entry, so still divisible;
+     nocounter  NO DOLOOP COUNTER AT ALL, and this is the one shape that is
+	      genuinely excluded: a loop counted only by a data exit has no trip
+	      count to divide, because there is nothing to divide;
+     multientry / noentry / clobbered
+	      the entry is not single, or the counter is written again between
+	      its initialisation and the end of the block, so no single
+	      initialisation describes the count.  None occurred.
+
+   Read-only: it walks the entry block and allocates nothing, which is why it
+   runs for every loop rather than only for a payer -- the eligibility question
+   is about every loop, and §7tricies.255f's ladder cannot be the thing that
+   discovers a loop was never countable.  */
+
+static const char *
+lvx_lms_unfold_trip (class loop *loop, basic_block *body,
+		     HOST_WIDE_INT *count_out, int *code_out)
+{
+  rtx cnt = NULL_RTX;
+  basic_block entry = NULL;
+  edge e;
+  edge_iterator ei;
+
+  *count_out = -1;
+  *code_out = 0;
+
+  /* The same callback reorg_loops uses, for the same reason as
+     lvx_lms_doloop_trip_count: so that which register counts is one decision
+     and not two that can drift.  */
+  for (unsigned i = 0; i < loop->num_nodes && cnt == NULL_RTX; i++)
+    cnt = lvx_hwloop_pattern_reg (BB_END (body[i]));
+  if (cnt == NULL_RTX)
+    return "nocounter";
+
+  FOR_EACH_EDGE (e, ei, loop->header->preds)
+    if (!flow_bb_inside_loop_p (loop, e->src))
+      {
+	if (entry)
+	  return "multientry";
+	entry = e->src;
+      }
+  if (!entry)
+    return "noentry";
+
+  for (rtx_insn *insn = BB_END (entry);
+       insn && insn != PREV_INSN (BB_HEAD (entry));
+       insn = PREV_INSN (insn))
+    {
+      rtx set;
+
+      if (!NONDEBUG_INSN_P (insn))
+	continue;
+      set = single_set (insn);
+      if (!set || !REG_P (SET_DEST (set))
+	  || REGNO (SET_DEST (set)) != REGNO (cnt))
+	{
+	  if (reg_set_p (cnt, insn))
+	    return "clobbered";
+	  continue;
+	}
+      if (CONST_INT_P (SET_SRC (set)))
+	{
+	  *count_out = INTVAL (SET_SRC (set));
+	  return INTVAL (SET_SRC (set)) > 0 ? "const" : "const-nonpos";
+	}
+      if (REG_P (SET_SRC (set)))
+	return "reg";
+      *code_out = (int) GET_CODE (SET_SRC (set));
+      return "expr";
+    }
+  return "noinit";
+}
+
 /* The LOOPDO reorg_loops has ALREADY put on LOOP, or NULL.  §7tricies.196.
 
    Only non-NULL when LMS runs second (-mcms-after-hwloop), and then it is the
@@ -15486,6 +15593,11 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      climbing.  */
   int uladu = 1, uladii = 0, ulad1 = 0, ulad2 = 0, ulad4 = 0;
   const char *uladwhy = "notrun";
+  /* The trip count's SHAPE, which is what decides whether stage 4 can divide
+     it and what the division costs.  Read-only, so it runs for every loop.  */
+  HOST_WIDE_INT utripn = -1;
+  int utripcode = 0;
+  const char *utrip = lvx_lms_unfold_trip (loop, body, &utripn, &utripcode);
   if (lvx_lms_unfold_probe && found > 0 && uroll > 1
       && seq.length () * (unsigned) uroll <= 4096)
     {
@@ -18164,6 +18276,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" ufwhy=nomem:%d,two:%d,size:%d,base:%d,addr:%d,addrplus:%d,basescaled:%d"
 		" ufbuild=%d ufbcoll=%d ufbforeign=%d ufbwhy=%s"
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
+		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
+		" uremain=%d utripdiv=%d"
 		" ltunref=%d"
 		" delta=%d safelen=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
@@ -18188,7 +18302,15 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		ufwhy_nomem, ufwhy_two, ufwhy_size, ufwhy_base, ufwhy_addr,
 		ufwhy_addr_plus, ufwhy_base_scaled,
 		ufbuild, ufbcoll, ufbforeign, ufbwhy,
-		uladu, uladii, ulad1, ulad2, ulad4, uladwhy, ltunref,
+		uladu, uladii, ulad1, ulad2, ulad4, uladwhy,
+		utrip, utripn, utripcode,
+		(utripn > 0 && uladu > 1) ? (int) (utripn % uladu) : -1,
+		/* UTRIPDIV: a counter exists at loop entry, so the count can be
+		   divided whatever computed it.  The verdict the shape above is
+		   only a refinement of.  */
+		(strcmp (utrip, "const") == 0 || strcmp (utrip, "reg") == 0
+		 || strcmp (utrip, "expr") == 0 || strcmp (utrip, "noinit") == 0),
+		ltunref,
 		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",
