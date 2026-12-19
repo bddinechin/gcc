@@ -15620,6 +15620,25 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   HOST_WIDE_INT utripn = -1;
   int utripcode = 0;
   const char *utrip = lvx_lms_unfold_trip (loop, body, &utripn, &utripcode);
+  /* THE LOOP'S EXIT EDGES, counted exactly.  7tricies.255h had to bound this
+     with `plexep > nstages - 1' because plexep counts non-loopback jump
+     INSTANCES across the iterations in flight -- the loopback's own prologue
+     instances among them -- so it cannot tell one source exit from several.
+     This counts edges leaving the loop, which is the thing the per-exit
+     epilogue construction is sized by: exactly one means a counted loop whose
+     only way out is its own test, and more than one means an EARLY EXIT, which
+     is the case `lvx-mlir''s predicate-only unfold cannot take and this one
+     must.  */
+  int uexits = 0;
+  for (unsigned i = 0; i < loop->num_nodes; i++)
+    {
+      edge xe;
+      edge_iterator xei;
+
+      FOR_EACH_EDGE (xe, xei, body[i]->succs)
+	if (!flow_bb_inside_loop_p (loop, xe->dest))
+	  uexits++;
+    }
   /* A counter exists at loop entry, so the count can be divided whatever
      computed it -- the verdict the shape is only a refinement of.  */
   const bool utripdiv = (strcmp (utrip, "const") == 0
@@ -18330,11 +18349,14 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      absent: nothing here refuses a loop with an EARLY EXIT.  `nocounter' is a
      loop with no trip count at all, which is not the same as a loop that has a
      doloop counter AND a data exit, and the second kind reaches `ok' today.
-     That matters because the per-exit epilogue construction is what an emitter
-     would have to run for it, and at least 28 of the 50 loops this gate admits
-     carry one -- so it is most of the candidate set and not an edge.
-     7tricies.255h.  The condition goes in with the emitter that needs it; what
-     must not happen is for it to be assumed.
+     COUNTED EXACTLY, all 50 loops this gate admits have ONE exit edge and none
+     carries an early exit, so the emitter does not need the per-exit epilogue
+     construction to fire on them -- UEXITS beside this is that count, and it
+     exists because `plexep' gave the wrong answer twice (48 of 50, then at
+     least 28) by counting jump INSTANCES including the loopback's prologue
+     ones.  7tricies.255h.  The condition still goes in with the emitter, both
+     because it must not be assumed and because the 76 multi-exit loops in the
+     corpus are what the early-exit construction would later reach.
 
        runtime-trip   the count is not an immediate, so the quotient needs a
 		      shift and the remainder an AND in the preheader.  Sound
@@ -18384,7 +18406,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" ufbuild=%d ufbcoll=%d ufbforeign=%d ufbwhy=%s"
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
-		" uremain=%d utripdiv=%d ufactor=%d ufactorwhy=%s"
+		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
 		" ltunref=%d"
 		" delta=%d safelen=%d dropsl=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
@@ -18415,7 +18437,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		/* UTRIPDIV: a counter exists at loop entry, so the count can be
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
-		utripdiv, ufactor, ufactorwhy,
+		utripdiv, uexits, ufactor, ufactorwhy,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
 		passes, tight_name, tight_dem, tight_cap,
