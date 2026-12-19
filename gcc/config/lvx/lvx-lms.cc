@@ -14582,6 +14582,135 @@ lvx_lms_count_copy_prop (const auto_vec<rtx_insn *> &seq,
   *nwide_out = nwide;
 }
 
+/* Schedule the body unfolded U times and report the interval the engine
+   reaches.  Extracted from the probe so that the ASCENDING LADDER can ask the
+   same question at more than one factor: the probe asks it once, at the factor
+   the gain test predicted, while the ladder asks it at 2 and then at 4 and
+   keeps whichever rung costs least per original iteration.
+
+   The unfolded graph is the original one RETIMED, and nothing is re-analysed.
+   An arc from copy c with distance omega lands on copy `(c + omega) % u' at
+   distance `(c + omega) / u' -- the collision distance divided by u.  That is
+   complete because no new pairs exist to test: reference a in copy i IS a (k)
+   for some k, so a dependence absent before unfolding is absent between the
+   instances, and one present at omega comes back at the divided distance.  In
+   particular NO memory disambiguation runs here; lvx_lms_mem_independent_p is
+   called once, when the original graph is built.
+
+   RENAME drops exactly the register anti-arcs the retiming made intra-body --
+   the ones a second name would remove -- which measures what unfolding would
+   achieve if modulo variable expansion renamed across copies too.  It is a
+   measurement only: emitting that schedule would let copy c+1 clobber a value
+   copy c still wants.  The LADDER therefore uses the no-rename arm, since that
+   is the one codegen can have.
+
+   *LOWER_OUT is the unfolded bound, which the caller needs to tell "reached its
+   bound" from "above it": only the resource half of the bound can improve with
+   u -- RecMII scales with u by construction -- so the ladder's whole premise is
+   that the rung below was resource-bound and rounding up.  Returns the II, or 0
+   if no rung of the search found one, with *WHY_OUT the last refusal.  */
+
+static int
+lvx_lms_unfold_at (class loop *loop,
+		   const auto_vec<rtx_insn *> &seq,
+		   const auto_vec<lvx_lms_arc> &arcs,
+		   const auto_vec<bool> &exitlive,
+		   const struct lvx_lms_problem &prob,
+		   const struct lvx_lms_engine *eng,
+		   int k, int u, bool rename, int rungs,
+		   int *lower_out, int *span_out, const char **why_out,
+		   bool report)
+{
+  unsigned n = seq.length ();
+  auto_vec<rtx_insn *> useq;
+  auto_vec<lvx_lms_arc> uarcs;
+  auto_vec<int> uheight, ucrit;
+  auto_vec<bool> uexit;
+  auto_vec<int> usigma;
+  struct lvx_lms_problem uprob;
+  struct lvx_sched_resources udem;
+  const char *ubad = NULL;
+  int upasses = 0, ufound = 0, ulower;
+  void *ust;
+
+  for (int c = 0; c < u; c++)
+    for (unsigned i = 0; i < n; i++)
+      {
+	useq.safe_push (seq[i]);
+	uheight.safe_push (0);
+	uexit.safe_push (c == u - 1 ? exitlive[i] : false);
+      }
+  for (unsigned a = 0; a < arcs.length (); a++)
+    for (int c = 0; c < u; c++)
+      {
+	struct lvx_lms_arc e = arcs[a];
+	HOST_WIDE_INT t = (HOST_WIDE_INT) c + e.omega;
+	HOST_WIDE_INT dc, dw;
+
+	if (e.src >= n || e.dst >= n || e.omega < 0)
+	  continue;
+	dc = t % u, dw = t / u;
+	if (rename && dw == 0 && dc != c
+	    && (e.kind == LVX_ARC_REG_WAR || e.kind == LVX_ARC_REG_WAW))
+	  continue;
+	e.src = (unsigned) c * n + e.src;
+	e.dst = (unsigned) dc * n + e.dst;
+	e.omega = dw;
+	uarcs.safe_push (e);
+      }
+
+  /* THE HEIGHTS MUST BE RECOMPUTED ON THE UNFOLDED GRAPH, and getting this
+     wrong is how the probe first reported a failure that was its own.  Copying
+     the original body's heights into every copy makes all u copies equally
+     urgent to the priority function, which for a zero-slack packing is fatal:
+     the retiming has just turned the loop-carried arcs into INTRA-body arcs
+     from copy c to copy c + 1, so copy 3's work genuinely sits a chain behind
+     copy 0's, and a priority that cannot see that orders them arbitrarily.
+     bitzz32 loop 1 then found no schedule at II=40, an interval where one
+     provably exists -- four copies of its own achieved II=10 schedule.  A
+     heuristic failing where a solution is exhibitable is a defect in what it
+     was handed, not a hard instance.  */
+  lvx_lms_recompute_heights (uarcs, uheight);
+
+  memset (&udem, 0, sizeof (udem));
+  for (unsigned i = 0; i < useq.length (); i++)
+    lvx_lms_resources_add (&udem, useq[i]);
+  ulower = MAX (u * k, (int) lvx_sched_resources_full_bundles (&udem));
+
+  memset (&uprob, 0, sizeof (uprob));
+  uprob.seq = &useq, uprob.arcs = &uarcs, uprob.height = &uheight;
+  uprob.crit = &ucrit, uprob.livein = prob.livein;
+  uprob.delta = lvx_lms_delta (uarcs);
+  uprob.lower = ulower;
+  uprob.exitlive = &uexit;
+  uprob.pool = prob.pool;
+
+  ust = eng->prepare (&uprob);
+  /* Raising II is what ordinarily relieves a modulo schedule's register
+     pressure -- fewer iterations in flight, so fewer names per value -- so a
+     refusal that SURVIVES the whole search is evidence about which constraint
+     binds, which is why each refused rung can be reported.  */
+  for (int t = ulower; t <= ulower + rungs && !ufound; t++)
+    {
+      if (eng->schedule_at_ii (ust, t, usigma, &ubad, &upasses))
+	ufound = t;
+      else if (report)
+	lvx_lms_dump (";; lvx cms:   UNFOLDII fn=%s loop %d u=%d"
+		      " ii=%d (%.2f/iter) refused: %s\n",
+		      current_function_name (), loop->num, u, t,
+		      (double) t / u, ubad ? ubad : "?");
+    }
+  eng->finish (ust);
+
+  if (lower_out != NULL)
+    *lower_out = ulower;
+  if (span_out != NULL)
+    *span_out = ufound ? lvx_lms_sigma_span (usigma) : 0;
+  if (why_out != NULL)
+    *why_out = ubad;
+  return ufound;
+}
+
 static void
 lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 {
@@ -15351,113 +15480,27 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      refusal and a bug in the unfold itself -- and the first guess was wrong
      twice before the reason was printed.  */
   const char *ufiiwhy = NULL, *ufiirwhy = NULL;
+  /* THE ASCENDING LADDER.  ULADU is the factor it would choose and ULADII the
+     interval reached there; ULAD1/2/4 are the intervals each rung reached, 0
+     where a rung was not tried or was refused; ULADWHY says why it stopped
+     climbing.  */
+  int uladu = 1, uladii = 0, ulad1 = 0, ulad2 = 0, ulad4 = 0;
+  const char *uladwhy = "notrun";
   if (lvx_lms_unfold_probe && found > 0 && uroll > 1
       && seq.length () * (unsigned) uroll <= 4096)
     {
       int u = uroll;
-      unsigned n = seq.length ();
 
       ufu = u;
-      for (int pass = 0; pass < 2; pass++)
-	{
-	  bool rename = (pass == 1);
-	  auto_vec<rtx_insn *> useq;
-	  auto_vec<lvx_lms_arc> uarcs;
-	  auto_vec<int> uheight, uprio;
-	  auto_vec<bool> uexit;
-
-	  for (int c = 0; c < u; c++)
-	    for (unsigned i = 0; i < n; i++)
-	      {
-		useq.safe_push (seq[i]);
-		uheight.safe_push (0);
-		uexit.safe_push (c == u - 1 ? exitlive[i] : false);
-	      }
-	  for (unsigned a = 0; a < arcs.length (); a++)
-	    for (int c = 0; c < u; c++)
-	      {
-		struct lvx_lms_arc e = arcs[a];
-		HOST_WIDE_INT t = (HOST_WIDE_INT) c + e.omega;
-		HOST_WIDE_INT dc, dw;
-
-		if (e.src >= n || e.dst >= n || e.omega < 0)
-		  continue;
-		dc = t % u, dw = t / u;
-		/* The renaming arm drops exactly the register anti-arcs the
-		   retiming made intra-body: those are the ones a second name
-		   would remove.  One that still wraps (dw > 0) is the real
-		   loop-carried collision and is kept in both arms.  */
-		if (rename && dw == 0 && dc != c
-		    && (e.kind == LVX_ARC_REG_WAR || e.kind == LVX_ARC_REG_WAW))
-		  continue;
-		e.src = (unsigned) c * n + e.src;
-		e.dst = (unsigned) dc * n + e.dst;
-		e.omega = dw;
-		uarcs.safe_push (e);
-	      }
-
-	  /* THE HEIGHTS MUST BE RECOMPUTED ON THE UNFOLDED GRAPH, and getting
-	     this wrong is how the probe first reported a failure that was its
-	     own.  Copying the original body's heights into every copy makes
-	     all u copies equally urgent to the priority function, which for a
-	     zero-slack packing is fatal: the retiming has just turned the
-	     loop-carried arcs into INTRA-body arcs from copy c to copy c + 1,
-	     so copy 3's work genuinely sits a chain behind copy 0's, and a
-	     priority that cannot see that orders them arbitrarily.  bitzz32
-	     loop 1 then found no schedule at II=40, an interval where one
-	     provably exists -- four copies of its own achieved II=10 schedule.
-	     A heuristic failing where a solution is exhibitable is a defect in
-	     what it was handed, not a hard instance.  */
-	  lvx_lms_recompute_heights (uarcs, uheight);
-
-	  /* The unfolded bound: RecMII scales with u by construction, so only
-	     the resource half can improve.  Start the ladder there.  */
-	  struct lvx_sched_resources udem;
-	  memset (&udem, 0, sizeof (udem));
-	  for (unsigned i = 0; i < useq.length (); i++)
-	    lvx_lms_resources_add (&udem, useq[i]);
-	  int ulower = MAX (u * k, (int) lvx_sched_resources_full_bundles (&udem));
-
-	  struct lvx_lms_problem uprob;
-	  auto_vec<int> ucrit;
-	  memset (&uprob, 0, sizeof (uprob));
-	  uprob.seq = &useq, uprob.arcs = &uarcs, uprob.height = &uheight;
-	  uprob.crit = &ucrit, uprob.livein = prob.livein;
-	  uprob.delta = lvx_lms_delta (uarcs);
-	  uprob.lower = ulower;
-	  uprob.exitlive = &uexit;
-	  uprob.pool = prob.pool;
-
-	  auto_vec<int> usigma;
-	  const char *ubad = NULL;
-	  int upasses = 0, ufound = 0;
-	  void *ust = eng->prepare (&uprob);
-	  /* THE LADDER IS AS LONG AS THE OPTION SAYS, and the length is the
-	     question rather than a detail.  Raising II is what ordinarily
-	     relieves a modulo schedule's register pressure -- fewer iterations
-	     in flight, so fewer names per value -- so a refusal that SURVIVES
-	     the whole ladder is evidence about which constraint binds.  With
-	     -mlms-unfold-probe=N each rung is reported when it fails, so the
-	     shape of pressure against II is read off rather than assumed.  */
-	  for (int t = ulower; t <= ulower + lvx_lms_unfold_probe && !ufound;
-	       t++)
-	    {
-	      if (eng->schedule_at_ii (ust, t, usigma, &ubad, &upasses))
-		ufound = t;
-	      else if (lvx_lms_unfold_probe > 8)
-		lvx_lms_dump (";; lvx cms:   UNFOLDII fn=%s loop %d u=%d"
-			      " ii=%d (%.2f/iter) refused: %s\n",
-			      current_function_name (), loop->num, u, t,
-			      (double) t / u, ubad ? ubad : "?");
-	    }
-	  eng->finish (ust);
-	  if (rename)
-	    ufiir = ufound, ufiirwhy = ubad,
-	    ufrspan = ufound ? lvx_lms_sigma_span (usigma) : 0;
-	  else
-	    ufii = ufound, ufiiwhy = ubad,
-	    ufspan = ufound ? lvx_lms_sigma_span (usigma) : 0;
-	}
+      /* Both arms, through the one helper the ladder also uses.  The gap
+	 between them IS the cost of renaming across copies, and it does not
+	 bind: ufii == ufiir on 91 of 94 probed loops (7tricies.255a).  */
+      ufii = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
+				false, lvx_lms_unfold_probe, NULL, &ufspan,
+				&ufiiwhy, lvx_lms_unfold_probe > 8);
+      ufiir = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
+				 true, lvx_lms_unfold_probe, NULL, &ufrspan,
+				 &ufiirwhy, lvx_lms_unfold_probe > 8);
       /* UFNS is the unfolded kernel's stage count, ceil (span / II) over the
 	 WHOLE unfolded body, so it counts unfolded iterations in flight -- u
 	 original ones each -- which is what modulo variable expansion will
@@ -15476,6 +15519,74 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    ufii ? "" : (ufiiwhy ? ufiiwhy : "ladder exhausted"),
 		    ufiir ? "" : " renamed-why=",
 		    ufiir ? "" : (ufiirwhy ? ufiirwhy : "ladder exhausted"));
+    }
+
+  /* THE ASCENDING LADDER (7tricies.255f).  The gain test predicts a factor from
+     BOUNDS -- `gain (u) = u * MII (1) - MII (u)' -- and the probe then asks the
+     engine what it reaches at that one factor.  This asks the engine at each
+     factor in turn and keeps the cheapest, which is a different thing in three
+     ways that matter.
+
+     IT CLIMBS RATHER THAN PREDICTS.  u = 1 is scheduled and allocated anyway,
+     so the first rung is free; 2 is tried only if 1 reached its bound and there
+     is a rounding to divide, and 4 only if 2 did as well.  A rung above its own
+     bound says the PACKING binds rather than the rounding, and dividing a
+     rounding that is no longer what costs buys nothing.  Measured, that gate
+     prunes little -- 228 of 240 payers reach the bound at u = 1 -- so it is
+     worth having because it is free, not because it filters.
+
+     IT CANNOT END WITH NOTHING.  Climbing keeps the last rung that worked, so
+     the pressure fallback -- not colourable at u even after borrowing, try a
+     smaller u -- needs no backtracking and has no path that runs out of rungs
+     holding no schedule.  A descending ladder needs that path; this cannot
+     reach it.  Pressure is what the probe says binds (the one refusal in 95
+     reads `kernel not colourable', not `ladder exhausted'), so this is the
+     fallback that matters.
+
+     IT SELECTS ON ACHIEVED COST PER ORIGINAL ITERATION, `II (u) / u', not on
+     the largest u that fits -- the same per-iteration comparison the gain test
+     makes, moved from bounds onto schedules.  That also makes the predictive
+     model's accuracy stop mattering: it underestimates for a loop whose
+     induction variables collapse, since MII (u) is computed on u times the
+     original demand while the built body carries fewer instructions than that,
+     and a ladder that re-measures does not care.  The gain test is demoted from
+     a gate to the thing that says a rounding exists at all.
+
+     MEASUREMENT ONLY so far: the chosen factor is reported and nothing is
+     emitted, because the body stage 2 builds still has no trip arithmetic.  */
+  if (lvx_lms_unfold_ladder && found > 0)
+    {
+      double best = (double) found;
+      bool climb = (found == lower && ugain > 0);
+
+      uladu = 1, uladii = found, ulad1 = found;
+      uladwhy = (found != lower ? "u1-above-bound"
+		 : ugain <= 0 ? "no-rounding" : "climbed");
+      for (int u = 2; u <= 4 && climb; u *= 2)
+	{
+	  int ulower = 0, uspan = 0, ii;
+	  const char *why = NULL;
+
+	  if (seq.length () * (unsigned) u > 4096)
+	    { uladwhy = "body-too-large"; break; }
+	  ii = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
+				  false, 8, &ulower, &uspan, &why, false);
+	  if (u == 2)
+	    ulad2 = ii;
+	  else
+	    ulad4 = ii;
+	  if (ii == 0)
+	    { uladwhy = why ? why : "refused"; break; }
+	  if ((double) ii / u < best)
+	    best = (double) ii / u, uladu = u, uladii = ii;
+	  climb = (ii == ulower);
+	  if (!climb)
+	    uladwhy = "above-bound";
+	}
+      lvx_lms_dump (";; lvx cms: fn=%s loop %d LADDER u=%d ii=%d"
+		    " (%.2f/iter vs %.2f at u=1) rungs=%d/%d/%d why=%s\n",
+		    current_function_name (), loop->num, uladu, uladii,
+		    best, (double) found, ulad1, ulad2, ulad4, uladwhy);
     }
 
   /* The telling figure is not II against its lower bound but II against ONE
@@ -18051,7 +18162,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" unroll=%d ugain=%d ubind=%s ucoal=%d uwide=%d"
 		" ufits=%d ufitsno=%d ufitsunk=%d"
 		" ufwhy=nomem:%d,two:%d,size:%d,base:%d,addr:%d,addrplus:%d,basescaled:%d"
-		" ufbuild=%d ufbcoll=%d ufbforeign=%d ufbwhy=%s ltunref=%d"
+		" ufbuild=%d ufbcoll=%d ufbforeign=%d ufbwhy=%s"
+		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
+		" ltunref=%d"
 		" delta=%d safelen=%d"
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
@@ -18074,7 +18187,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		ufits, ufitsno, ufitsunk,
 		ufwhy_nomem, ufwhy_two, ufwhy_size, ufwhy_base, ufwhy_addr,
 		ufwhy_addr_plus, ufwhy_base_scaled,
-		ufbuild, ufbcoll, ufbforeign, ufbwhy, ltunref,
+		ufbuild, ufbcoll, ufbforeign, ufbwhy,
+		uladu, uladii, ulad1, ulad2, ulad4, uladwhy, ltunref,
 		delta, (int) loop->safelen, passes, tight_name, tight_dem, tight_cap,
 		blamed, blamed_cost, seq.length (), arcs.length (),
 		spec < 0 ? -spec : spec, spec < 0 ? "forced to" : "need",
