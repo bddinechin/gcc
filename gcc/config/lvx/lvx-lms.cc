@@ -18575,30 +18575,51 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      because it must not be assumed and because the 76 multi-exit loops in the
      corpus are what the early-exit construction would later reach.
 
-       runtime-trip   the count is not an immediate, so the quotient needs a
-		      shift and the remainder an AND in the preheader.  Sound
-		      and cheap -- and DEFERRED, because the first emitting
-		      increment is the one that needs no remainder loop;
-       trip-below-u   the unfolded body would never run.  Must decline rather
-		      than emit a kernel the loop cannot reach;
-       needs-remainder  the count is an immediate but not a multiple of u, so a
-		      remainder loop is required.  Also deferred;
-       ok             dividing the count is all the trip arithmetic there is.
+       trip-below-u   the count is an immediate BELOW u, so the unfolded body
+		      would never run.  The one arithmetic refusal: decline
+		      rather than emit a kernel the loop cannot reach.
 
-     The two DEFERRED reasons are not refusals -- they are the work queue, and
-     reporting them as distinct is what lets the next increment be sized before
-     it is written rather than after.  */
-  int ufactor = 1;
+     AND THE REST ARE ELIGIBLE, differing in what codegen OWES rather than in
+     whether it applies.  An earlier version refused `runtime-trip' and
+     `needs-remainder' as deferred work, which conflated "the emitter does not
+     do this yet" with "this loop cannot be unfolded" -- and the first is a
+     statement about the compiler while the second is one about the loop.  Only
+     the second belongs in a gate.  The three eligible verdicts:
+
+       ok       a constant count, at least u, and an exact multiple of it.  The
+		quotient folds at compile time, there is no remainder loop at
+		all and no short-trip guard;
+       ok-rem   a constant count, at least u, not a multiple.  The quotient and
+		the remainder both fold; a remainder loop runs utripn % u
+		iterations, a compile-time constant;
+       ok-dyn   the count arrives in a register, or is computed in the entry
+		block from loop-invariant values, or comes from further back.
+		All one case, because the doloop counter holds "iterations still
+		to start" at loop entry WHATEVER computed it (7tricies.255g): the
+		preheader gets `quotient = cnt >> log2 (u)' and
+		`remainder = cnt & (u - 1)', one shift and one AND, outside the
+		loop -- plus a runtime short-trip guard, since `count < u' is
+		the one thing a constant decides and a register does not.
+
+     UREMNEED says which of the three a loop is, as an obligation rather than a
+     verdict: 0 nothing extra, 1 a constant remainder, 2 a runtime remainder and
+     a guard.  */
+  int ufactor = 1, uremneed = 0;
+  bool uconst = (strcmp (utrip, "const") == 0);
   const char *ufactorwhy
     = (uladu <= 1 ? "no-factor"
        : strcmp (ufbwhy, "ok") != 0 ? "body"
        : !utripdiv ? "nocounter"
-       : strcmp (utrip, "const") != 0 ? "runtime-trip"
-       : utripn < uladu ? "trip-below-u"
-       : (utripn % uladu) != 0 ? "needs-remainder"
+       : (uconst && utripn < uladu) ? "trip-below-u"
+       : !uconst ? "ok-dyn"
+       : (utripn % uladu) != 0 ? "ok-rem"
        : "ok");
-  if (strcmp (ufactorwhy, "ok") == 0)
-    ufactor = uladu;
+  if (strncmp (ufactorwhy, "ok", 2) == 0)
+    {
+      ufactor = uladu;
+      uremneed = (strcmp (ufactorwhy, "ok-dyn") == 0 ? 2
+		  : strcmp (ufactorwhy, "ok-rem") == 0 ? 1 : 0);
+    }
 
   lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d M=%d"
 		" ResMII=%d RecMII=%d span=%d spanlat=%d nstages=%d BS=%d preps=%d"
@@ -18624,6 +18645,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
+		" uremneed=%d"
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
 		" ltunref=%d"
 		" delta=%d safelen=%d dropsl=%d"
@@ -18655,7 +18677,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		/* UTRIPDIV: a counter exists at loop entry, so the count can be
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
-		utripdiv, uexits, ufactor, ufactorwhy,
+		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
