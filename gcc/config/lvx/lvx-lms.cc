@@ -15865,6 +15865,14 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      still a measurement.  */
   HOST_WIDE_INT utwas = -1, utnow = -1;
   const char *utdivwhy = "notrun";
+  /* THE BODY'S BLOCK COUNT, CAPTURED HERE FOR THE SAME REASON.  Read at the
+     dump it comes back 0 on most loops: by then the pipeline has been emitted
+     and the loop structure is gone.  That is the THIRD query in this function
+     to need moving for this reason, so state it generally -- THE STATS LINE
+     RUNS AFTER EMISSION, so anything it prints about the loop as a loop has to
+     be captured before, and only values that are still meaningful afterwards
+     may be read there.  */
+  const int unodes = (int) loop->num_nodes;
   if (lvx_lms_unfold_ladder)
     lvx_lms_unfold_divide_trip (loop, body, 2, false, &utwas, &utnow,
 				&utdivwhy);
@@ -18759,7 +18767,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
-		" uremneed=%d utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
+		" uremneed=%d unodes=%d utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
 		" utnow=" HOST_WIDE_INT_PRINT_DEC
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
 		" ltunref=%d"
@@ -18793,7 +18801,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
-		utdivwhy, utwas, utnow,
+		unodes, utdivwhy, utwas, utnow,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
