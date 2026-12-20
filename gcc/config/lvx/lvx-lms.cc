@@ -2546,9 +2546,22 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		const auto_vec<int> *vnotown = NULL,
 		const auto_vec<int> *vprefer = NULL,
 		unsigned HOST_WIDE_INT entrybusy = 0,
-		const auto_vec<int> *vunpin = NULL)
+		const auto_vec<int> *vunpin = NULL,
+		/* HOW MANY REGISTERS OF THE POOL THE COLOURING LEFT UNASSIGNED.
+		   Not derivable from what is already reported: MAXREG is an INDEX
+		   (`r + nr - 1') while AVAIL is a COUNT (the mask's popcount), so
+		   their difference is a number with no meaning -- the
+		   slot-space-versus-address-space error this project has a note
+		   about.  LAST in the list on purpose: every caller here passes
+		   positionally, so a parameter inserted mid-list shifts them all,
+		   which is what the first attempt did.  */
+		int *freeregs_out = NULL)
 {
   int nn = 0, ne = 0, msq = 0, spl = 0, per = 0, kun = 1, maxreg = -1;
+  /* The union of every register the colouring took, accumulated at each of
+     the three assignment sites -- pinned, preferred and general -- so the
+     pool's remainder is COUNTED rather than inferred.  */
+  unsigned HOST_WIDE_INT regs_used = 0;
   int pinned = 0, pinfail = 0;
 
     /* KUNROLL IS THE LCM OF THE PER-VALUE DEGREES, and the unrolled period is
@@ -2888,6 +2901,8 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		  continue;
 		}
 	      reg[a] = r;
+	      for (int t = 0; t < nr; t++)
+	        regs_used |= (unsigned HOST_WIDE_INT) 1 << (reg[a] + t);
 	      if (r + nr - 1 > maxreg)
 		maxreg = r + nr - 1;
 	      pinned++;
@@ -2999,6 +3014,8 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		    if (!(busy & want) && !(~avail & want))
 		      {
 			reg[a] = p;
+			for (int t = 0; t < nr; t++)
+			  regs_used |= (unsigned HOST_WIDE_INT) 1 << (reg[a] + t);
 			if (p + nr - 1 > maxreg)
 			  maxreg = p + nr - 1;
 		      }
@@ -3014,6 +3031,8 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		if ((busy & want) || (~avail & want))
 		  continue;
 		reg[a] = r;
+		for (int t = 0; t < nr; t++)
+		  regs_used |= (unsigned HOST_WIDE_INT) 1 << (reg[a] + t);
 		if (r + nr - 1 > maxreg)
 		  maxreg = r + nr - 1;
 		break;
@@ -3109,6 +3128,8 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
   
   *nn_out = nn; *ne_out = ne; *msq_out = msq; *spl_out = spl;
   *per_out = per; *kun_out = kun;
+  if (freeregs_out)
+    *freeregs_out = (int) popcount_hwi (avail & ~regs_used);
   if (maxreg_out)
     *maxreg_out = maxreg;
   if (pinned_out)
@@ -16956,6 +16977,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     }
 
   int igmaxreg = -1, igassigned = 0, igpinned = 0, igpinfail = 0;
+  /* REGISTERS OF THE POOL THE KERNEL'S COLOURING LEFT UNASSIGNED.  The
+     question this answers is whether an unfold could afford ONE more value
+     live through the loop -- the invariant bound an IV-relative guard needs,
+     which would let the trip count round UP and remove the peeled remainder
+     entirely, the way lvx-mlir's `remainder=guard' does.  Pressure is what
+     refuses unfolded kernels (7tricies.255a: the one refusal in 95 reads
+     `kernel not colourable'), so a construction costing a register lands on
+     exactly the binding constraint and the headroom has to be counted rather
+     than assumed.  */
+  int igfreeregs = -1;
   /* HOISTED OUT OF THE BLOCK THEY WERE COMPUTED IN, because codegen needs the
      assignment and not just its summary: the rename map is a function of
      (AV, AN, AR) and of the value table, and a count of how many nodes got a
@@ -16988,7 +17019,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    &ignodes, &igedges, &igmaxsq, &igspill, &igperiod,
 		    &igkunroll, NULL, &av, &an, &ar, &igmaxreg,
 		    avail, &q_regno, &q_uf,
-		    &igpinned, &igpinfail);
+		    &igpinned, &igpinfail,
+		    /* The three defaults between pinfail_out and freeregs_out
+		       are spelled out because this call passes positionally;
+		       FREEREGS_OUT is last in the signature so that adding it
+		       shifted no existing caller.  */
+		    NULL, NULL, 0, NULL, &igfreeregs);
     for (unsigned q = 0; q < ar.length (); q++)
       if (ar[q] >= 0)
 	igassigned++;
@@ -18995,7 +19031,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" mvenospl=%d mvewide=%d mvewidemax=%d mvecatdq=%d"
 		" mveregs=%d mveregsx=%d mvepress=%d"
 		" ig=%d/%d kunroll=%d period=%d sq=%d spill=%d ec=%d"
-		" igassigned=%d igmaxreg=%d igpinned=%d igpinfail=%d"
+		" igassigned=%d igmaxreg=%d igfree=%d igpinned=%d igpinfail=%d"
 		" plan=%d plpro=%d plker=%d plreuse=%d plalloc=%d plexep=%d"
 		" lin=%d seqe=%d linig=%d/%d linsq=%d linspill=%d"
 		" cand=%d splitok=%d spillok=%d staged=%d nsplit=%d before=%d after=%d"
@@ -19027,7 +19063,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		mven, mvetop, mve2nd, mvesplit0, mvesplit, mvesplitr, mvesplitx,
 		mvenospl, mvewide, mvewidemax, mvecatdq, mveregs, mveregsx,
 		mvepress, ignodes, igedges, igkunroll, igperiod, igmaxsq, igspill,
-		igec, igassigned, igmaxreg, igpinned, igpinfail,
+		igec, igassigned, igmaxreg, igfreeregs, igpinned, igpinfail,
 		pl.ok ? pl.slots : -1, pl.prologue, pl.kernel, pl.blocks_reused,
 		pl.blocks_allocated, pl.exit_epilogues, nlin, nseq, linnodes, linedges, linsq, linspill,
 		cand, splitok, spillok, staged, nsplit, spl_before, spl_after,
