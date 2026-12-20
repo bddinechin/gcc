@@ -1798,6 +1798,10 @@ lvx_lms_resources_add_prefix (struct lvx_sched_resources *resources,
    option -- see the charge below.  */
 static bool lvx_lms_loop_is_hwloop;
 
+/* Set when the unfold has transformed the loop, so the caller re-analyses it
+   instead of continuing on an analysis of a body that no longer exists.  */
+static bool lvx_lms_unfold_did;
+
 static void
 lvx_lms_resources_sub_prefix (struct lvx_sched_resources *resources,
 			      rtx_insn *insn, int when)
@@ -9545,7 +9549,7 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
 			    const char **why)
 {
   auto_vec<rtx_insn *> built;
-  int ncoll = 0, nforeign = 0, ndrop = 0;
+  int ncoll = 0, nforeign = 0, ndrop = 0, njump = 0;
   const char *bwhy = "ok";
   basic_block bb;
   rtx_insn *latch;
@@ -9570,7 +9574,7 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
      rewritten: everything below either happens or the function has already
      returned.  */
   for (unsigned q = 0; q < built.length (); q++)
-    if (NONDEBUG_INSN_P (built[q]))
+    if (NONDEBUG_INSN_P (built[q]) && !JUMP_P (built[q]))
       (*nins)++;
   for (rtx_insn *i = BB_HEAD (bb); i != NULL; i = NEXT_INSN (i))
     {
@@ -9582,13 +9586,27 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
   if (!apply)
     return true;
 
-  for (unsigned q = 0; q < built.length (); q++)
-    if (NONDEBUG_INSN_P (built[q]))
-      lvx_lms_emit_at_block_end (copy_rtx (PATTERN (built[q])), bb);
+  /* THE LATCH IS NOT RE-EMITTED, and getting this wrong is what the gate
+     caught: emit_insn_before_noloc builds a plain INSN from a jump PATTERN --
+     this file says so beside lvx_lms_emit_pipeline, "emit_insn_after_noloc
+     copies a jump pattern into a non-JUMP insn" -- so inserting the built
+     sequence's copy of the doloop_end left the block with no terminator.  It
+     does not need inserting: the ORIGINAL latch is already at BB_END and is
+     excluded from the deletion below, so the last copy's test is the one that
+     was always there.  Everything else in BUILT is a straight-line insn and
+     emits as one.  */
+  /* THE ORIGINALS ARE IDENTIFIED BEFORE ANYTHING IS INSERTED, and that order is
+     the whole correctness of this function.  The copies go in BEFORE the latch,
+     which puts them inside the BB_HEAD .. latch range -- so a deletion list
+     built after the insertion contains the copies too, and deleting it leaves
+     an EMPTY LOOP BODY.  That is what the gate caught: two programs whose
+     unfolded loops emitted `loopdo' straight into `# loopdo end'.
 
-  /* The originals, which copy 0 has replaced.  Collected before deleting
-     because delete_insn unlinks, and walking a chain while unlinking from it
-     is how the drain bug of 7tricies.65 was written.  */
+     The earlier version of this comment claimed the ordering was handled, on
+     the strength of collecting the list before delete_insn -- which avoids
+     unlinking while walking, a different hazard, and says nothing about
+     insertion.  Being careful about the wrong one of two orderings reads
+     exactly like being careful.  */
   {
     auto_vec<rtx_insn *> dead;
 
@@ -9599,6 +9617,20 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
 	if (NONDEBUG_INSN_P (i))
 	  dead.safe_push (i);
       }
+
+    for (unsigned q = 0; q < built.length (); q++)
+      {
+	if (!NONDEBUG_INSN_P (built[q]))
+	  continue;
+	if (JUMP_P (built[q]))
+	  {
+	    njump++;
+	    continue;
+	  }
+	lvx_lms_emit_at_block_end (copy_rtx (PATTERN (built[q])), bb);
+      }
+    if (njump != 1)
+      { *why = "unexpected-jumps"; return false; }
     for (unsigned q = 0; q < dead.length (); q++)
       delete_insn (dead[q]);
   }
@@ -15959,6 +15991,11 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   const char *uladwhy = "notrun";
   /* Whether the chosen schedule can be turned into a plan -- the emitter's
      input, so a refusal here is a refusal to emit.  */
+  /* THE FACTOR, declared with the ladder's state and ASSIGNED AS SOON AS THE
+     LADDER HAS CHOSEN -- not at the stats line, which runs after emission,
+     while the transformation that uses the factor must run before it.  */
+  int ufactor = 1, uremneed = 0;
+  const char *ufactorwhy = "notrun";
   bool uplanok = false;
   const char *uplanwhy = "notrun";
   int uplanslots = 0, uplanblocks = 0, uplanexep = 0, uplankun = 0;
@@ -16257,6 +16294,83 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    best, (double) found, ulad1, ulad2, ulad4, uladwhy,
 		    uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks,
 		    uplanexep, uplankun, uladundec);
+    }
+
+  {
+    bool uconst = (strcmp (utrip, "const") == 0);
+
+    ufactorwhy
+      = (uladu <= 1 ? "no-factor"
+	 : strcmp (ufbwhy, "ok") != 0 ? "body"
+	 : !utripdiv ? "nocounter"
+	 : (uconst && utripn < uladu) ? "trip-below-u"
+	 : !uconst ? "ok-dyn"
+	 : (utripn % uladu) != 0 ? "ok-rem"
+	 : "ok");
+    if (strncmp (ufactorwhy, "ok", 2) == 0)
+      {
+	ufactor = uladu;
+	uremneed = (strcmp (ufactorwhy, "ok-dyn") == 0 ? 2
+		    : strcmp (ufactorwhy, "ok-rem") == 0 ? 1 : 0);
+      }
+  }
+
+  /* APPLY IT.  The first point in this pass where the unfold changes the
+     program rather than describing it.
+
+     ONLY UREMNEED == 0, and the restriction belongs HERE rather than in the
+     gate: the gate answers whether the LOOP can be unfolded, which `ok-rem'
+     and `ok-dyn' can, while this answers whether the EMITTER can do it yet,
+     which it cannot until the remainder loop and the runtime short-trip guard
+     are written.  Putting that distinction in the gate is what fe75c209962
+     corrected -- a compiler's incompleteness is not a property of the loop.
+
+     THE TRIP COUNT GOES FIRST.  If it is divided and the body is then refused,
+     the loop runs count/u iterations of a single body -- wrong code.  Taken in
+     the other order a refused division leaves u copies with the original count,
+     equally wrong.  So the division is asked with apply=false first and only
+     applied once the body is known to be materialisable, which the dry run
+     beside it has already established for every eligible loop.
+
+     AND THEN THIS ATTEMPT IS ABANDONED, not continued.  Everything analysed
+     above -- seq, the arcs, the schedule, the plan -- describes the body that
+     has just been deleted.  The caller re-runs the loop from scratch, where the
+     gain test will see a body with no rounding left to divide and choose u = 1,
+     so there is no recursion; the counter guards that reasoning rather than
+     trusting it.  */
+  if (lvx_lms_unfold_emit && ufactor > 1 && uremneed == 0
+      && !lvx_lms_unfold_did)
+    {
+      HOST_WIDE_INT dwas = -1, dnow = -1;
+      const char *dwhy = NULL, *mwhy = NULL;
+      int mins = 0, mdels = 0;
+      /* Collected here rather than carried from the stage-1 block: SEQ is
+	 still the source body at this point, so this is the same answer, and
+	 a fresh call cannot go stale against an edit in between.  */
+      auto_vec<lvx_mem_iv> amivs;
+
+      lvx_lms_collect_mem_ivs (loop, seq, amivs);
+
+      if (lvx_lms_unfold_divide_trip (loop, body, ufactor, false, &dwas, &dnow,
+				      &dwhy)
+	  && lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor, false,
+					 &mins, &mdels, &mwhy)
+	  && lvx_lms_unfold_divide_trip (loop, body, ufactor, true, &dwas,
+					 &dnow, &dwhy)
+	  && lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor, true,
+					 &mins, &mdels, &mwhy))
+	{
+	  lvx_lms_unfold_did = true;
+	  lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLDED u=%d trip "
+			HOST_WIDE_INT_PRINT_DEC " -> " HOST_WIDE_INT_PRINT_DEC
+			" body %d -> %d insns -- re-analysing\n",
+			current_function_name (), loop->num, ufactor,
+			dwas, dnow, mdels, mins);
+	  return;
+	}
+      lvx_lms_dump (";; lvx cms: fn=%s loop %d unfold NOT applied:"
+		    " trip=%s body=%s\n", current_function_name (), loop->num,
+		    dwhy ? dwhy : "?", mwhy ? mwhy : "?");
     }
 
   /* The telling figure is not II against its lower bound but II against ONE
@@ -18872,22 +18986,6 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      UREMNEED says which of the three a loop is, as an obligation rather than a
      verdict: 0 nothing extra, 1 a constant remainder, 2 a runtime remainder and
      a guard.  */
-  int ufactor = 1, uremneed = 0;
-  bool uconst = (strcmp (utrip, "const") == 0);
-  const char *ufactorwhy
-    = (uladu <= 1 ? "no-factor"
-       : strcmp (ufbwhy, "ok") != 0 ? "body"
-       : !utripdiv ? "nocounter"
-       : (uconst && utripn < uladu) ? "trip-below-u"
-       : !uconst ? "ok-dyn"
-       : (utripn % uladu) != 0 ? "ok-rem"
-       : "ok");
-  if (strncmp (ufactorwhy, "ok", 2) == 0)
-    {
-      ufactor = uladu;
-      uremneed = (strcmp (ufactorwhy, "ok-dyn") == 0 ? 2
-		  : strcmp (ufactorwhy, "ok-rem") == 0 ? 1 : 0);
-    }
 
 
   lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d M=%d"
@@ -19520,7 +19618,18 @@ lvx_lms_pipeline_loop_floored (class loop *loop, basic_block *body)
   for (int k = 0; ; k++)
     {
       lvx_lms_linear_retry_ii = 0;
+      lvx_lms_unfold_did = false;
       lvx_lms_pipeline_loop (loop, body);
+      /* The unfold transformed the body and abandoned its attempt; everything
+	 that attempt analysed described the body it replaced, so the loop is
+	 re-entered from scratch.  Once only: lvx_lms_unfold_did stays set
+	 across the re-entry, and the apply site tests it, so a loop cannot be
+	 unfolded twice however the gain test reads the new body.  */
+      if (lvx_lms_unfold_did)
+	{
+	  lvx_lms_pipeline_loop (loop, body);
+	  break;
+	}
       if (lvx_lms_linear_retry_ii <= 0 || k >= LVX_LMS_MAX_LINEAR_RETRIES)
 	break;
       lvx_lms_ii_floor = lvx_lms_linear_retry_ii;
