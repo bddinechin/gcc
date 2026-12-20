@@ -898,15 +898,30 @@ lvx_lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
    besides, which is the `ok-dyn' obligation of fe75c209962 and is not this
    function's business -- it would be a different edit at the same place.
 
-   AND THIS MAY BE THE WRONG MECHANISM ENTIRELY, recorded before it is wired:
-   lvx_lms_hwkern ALREADY relinks the inherited LOOPDO with the count divided
-   by KUNROLL, so the unfold's division has to COMPOSE with that one -- a total
-   factor of u * kunroll handed to the existing relink -- rather than being a
-   second, independent rewrite of the preheader.  Two divisions of the same
-   count by two mechanisms that do not know about each other is a wrong trip
-   count, which no census can see.  Keep this function for the measurement it
-   already provides (it agrees with the gate on every eligible loop) and settle
-   the composition before giving it apply=true.  */
+   HOW THIS COMPOSES WITH hwkern's OWN DIVISION: sequentially, and that is the
+   whole of it.  A previous version of this note called the composition an open
+   question and warned that "two divisions of the same count by two mechanisms
+   that do not know about each other is a wrong trip count".  THAT WAS WRONG,
+   and it is corrected here rather than deleted because a false warning in this
+   file costs a day -- see the stale mapped-loop paragraph in
+   lvx_lms_emit_pipeline, which is the same mistake made by someone else first.
+
+   They do not divide the same count: the second divides the OUTPUT of the
+   first.  The nesting is what settles it -- u replicates the BODY, so one
+   unfolded iteration is u original ones, while KUNROLL replicates the KERNEL
+   for modulo variable expansion, so one LOOPDO trip is kunroll unfolded
+   iterations.  The count wanted is original / (u * kunroll), and no product
+   has to be formed anywhere: this divides by u when the body is materialised,
+   from which moment the unfolded loop IS the loop, and hwkern then divides that
+   count by kunroll exactly as it does for any other loop.  Neither mechanism
+   needs to know about the other.
+
+   WHAT IS REQUIRED IS THE ORDERING, and the pass already implies it: kunroll
+   does not exist until the unfolded body has been scheduled, so the division by
+   u must happen at materialisation, before scheduling.  That is the same
+   ordering this function needs for an unrelated reason -- 
+   lvx_hwloop_pattern_reg only answers while the source body is still the
+   body.  */
 
 static bool
 lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
@@ -9495,6 +9510,102 @@ lvx_lms_emit_at_block_end (rtx pat, basic_block bb)
     emit_insn_after_noloc (pat, last, bb);
 }
 
+/* MATERIALISE THE UNFOLDED BODY IN THE LOOP -- stage 2's builder emitting into
+   the block instead of into a sequence it throws away.
+
+   The shape is fixed by measurement rather than chosen: every loop the gate
+   admits has a SINGLE-BLOCK body (f211ddefc5e, unodes=1 on all of them), which
+   is what makes this possible at all.  This pass runs loop_optimizer_init with
+   AVOID_CFG_MODIFICATIONS -- LOOPS_NORMAL was measured as an ICE -- so GCC's
+   loop helpers are unavailable and every edge manipulation here is hand-rolled
+   by design.  A multi-block body would need the CFG duplication that is
+   therefore out of reach; a single block ending in its doloop_end latch needs
+   only insertion before that latch, which lvx_lms_emit_at_block_end already
+   does correctly for a block that ends in a jump.
+
+   THE BUILT SEQUENCE IS REUSED RATHER THAN THE LOGIC REPEATED.
+   lvx_lms_unfold_build_body already produces the u copies with their
+   displacements rewritten, the induction variables collapsed to one bump and
+   the surplus latch tests dropped, and already verifies every one of them
+   against recog, constrain_operands and an address read-back.  Duplicating
+   that here would be a second implementation of the same transformation,
+   which is how the two halves of a transformation come to disagree.  So this
+   builds, then inserts, then deletes the originals -- copy 0 of the built
+   sequence REPLACES them, which is why the originals go rather than being
+   rewritten in place: their displacements would need the same `off + 0 * step'
+   adjustment anyway, since collapsing the increments moves the base.
+
+   APPLY=false counts what would be inserted and changes nothing.  */
+
+static bool
+lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
+			    const auto_vec<rtx_insn *> &seq,
+			    const auto_vec<lvx_mem_iv> &ivs, int u,
+			    bool apply, int *nins, int *ndel,
+			    const char **why)
+{
+  auto_vec<rtx_insn *> built;
+  int ncoll = 0, nforeign = 0, ndrop = 0;
+  const char *bwhy = "ok";
+  basic_block bb;
+  rtx_insn *latch;
+
+  *nins = *ndel = 0;
+  *why = "ok";
+  if (u < 2)
+    { *why = "no-factor"; return false; }
+  if (loop->num_nodes != 1)
+    { *why = "multiblock"; return false; }
+
+  bb = body[0];
+  latch = BB_END (bb);
+  if (latch == NULL || !JUMP_P (latch) || !lvx_doloop_end_p (latch))
+    { *why = "no-doloop-latch"; return false; }
+
+  if (!lvx_lms_unfold_build_body (seq, ivs, u, &built, &ncoll, &nforeign,
+				  &bwhy, 3))
+    { *why = bwhy; return false; }
+
+  /* Count first, so a refusal after this point cannot leave the block half
+     rewritten: everything below either happens or the function has already
+     returned.  */
+  for (unsigned q = 0; q < built.length (); q++)
+    if (NONDEBUG_INSN_P (built[q]))
+      (*nins)++;
+  for (rtx_insn *i = BB_HEAD (bb); i != NULL; i = NEXT_INSN (i))
+    {
+      if (NONDEBUG_INSN_P (i) && i != latch)
+	(*ndel)++;
+      if (i == latch)
+	break;
+    }
+  if (!apply)
+    return true;
+
+  for (unsigned q = 0; q < built.length (); q++)
+    if (NONDEBUG_INSN_P (built[q]))
+      lvx_lms_emit_at_block_end (copy_rtx (PATTERN (built[q])), bb);
+
+  /* The originals, which copy 0 has replaced.  Collected before deleting
+     because delete_insn unlinks, and walking a chain while unlinking from it
+     is how the drain bug of 7tricies.65 was written.  */
+  {
+    auto_vec<rtx_insn *> dead;
+
+    for (rtx_insn *i = BB_HEAD (bb); i != NULL; i = NEXT_INSN (i))
+      {
+	if (i == latch)
+	  break;
+	if (NONDEBUG_INSN_P (i))
+	  dead.safe_push (i);
+      }
+    for (unsigned q = 0; q < dead.length (); q++)
+      delete_insn (dead[q]);
+  }
+  return true;
+}
+
+
 static int
 lvx_lms_emit_borrow_saves (const struct lvx_lms_site *site,
 			   const auto_vec<lvx_lms_node> &nodes,
@@ -15352,6 +15463,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   int ufits = 0, ufitsno = 0, ufitsunk = 0;
   int ufwhy_nomem = 0, ufwhy_two = 0, ufwhy_size = 0, ufwhy_base = 0;
   int ufwhy_addr = 0, ufwhy_addr_plus = 0, ufwhy_base_scaled = 0;
+  /* WHAT THE MATERIALISER WOULD DO.  Asked inside the stage-1 block, where the
+     memory IVs it needs already exist and where the loop's single block and
+     doloop latch still answer -- both stop answering once the pipeline is
+     emitted.  apply=false: this counts and changes nothing.  */
+  int umins = 0, umdels = 0;
+  const char *umwhy = "notrun";
   /* WHAT the non-IV bases actually are, by RTL code.  5ccad4c51cd counted only
      whether the offending sub-expression was a scaled add and left 56 of 74
      unidentified; the code was already recorded per reference, so naming them
@@ -15526,6 +15643,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  if (off == 0)
 	    strcpy (ufbasecodes, "none");
 	}
+
+	if (uroll > 1)
+	  lvx_lms_unfold_materialise (loop, body, seq, uivs, uroll, false,
+				      &umins, &umdels, &umwhy);
 
 	/* STAGE 2.  Only for a payer: a loop the gain test declined has no
 	   factor to build at, and building u copies of a body the unfold will
@@ -15898,6 +16019,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      be captured before, and only values that are still meaningful afterwards
      may be read there.  */
   const int unodes = (int) loop->num_nodes;
+
   if (lvx_lms_unfold_ladder)
     lvx_lms_unfold_divide_trip (loop, body, 2, false, &utwas, &utnow,
 				&utdivwhy);
@@ -18792,7 +18914,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
-		" uremneed=%d unodes=%d utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
+		" uremneed=%d unodes=%d umat=%s umins=%d umdels=%d"
+		" utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
 		" utnow=" HOST_WIDE_INT_PRINT_DEC
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
 		" ltunref=%d"
@@ -18826,7 +18949,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
-		unodes, utdivwhy, utwas, utnow,
+		unodes, umwhy, umins, umdels, utdivwhy, utwas, utnow,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
