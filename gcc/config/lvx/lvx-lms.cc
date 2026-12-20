@@ -1068,6 +1068,11 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 
 	if (!NONDEBUG_INSN_P (seq[i]) || isincr[i])
 	  continue;
+	/* The surplus latch test, as in lvx_lms_unfold_at and for the same
+	   reason: one test per unfolded iteration, and on LVX that drops the
+	   surplus DECREMENTS with it.  */
+	if (c < u - 1 && lvx_doloop_end_p (seq[i]))
+	  continue;
 	pat = copy_rtx (PATTERN (seq[i]));
 	if (cbase[i] >= 0
 	    && !lvx_lms_unfold_set_disp (pat, regno_reg_rtx[cbase[i]],
@@ -1195,7 +1200,8 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
   expect = 0;
   for (unsigned i = 0; level >= 3 && i < n; i++)
     if (NONDEBUG_INSN_P (seq[i]) && !isincr[i])
-      expect += u;
+      /* u copies, less the u-1 the surplus latch test does not get.  */
+      expect += lvx_doloop_end_p (seq[i]) ? 1 : u;
   if (level >= 3)
     {
       expect += (int) bases.length ();
@@ -14748,7 +14754,7 @@ lvx_lms_unfold_at (class loop *loop,
 		   int *lower_out, int *span_out, const char **why_out,
 		   bool report, auto_vec<rtx_insn *> *useq_out = NULL,
 		   auto_vec<int> *sigma_out = NULL,
-		   bool *undecided_out = NULL)
+		   bool *undecided_out = NULL, int *ndrop_out = NULL)
 {
   unsigned n = seq.length ();
   auto_vec<rtx_insn *> useq;
@@ -14762,9 +14768,45 @@ lvx_lms_unfold_at (class loop *loop,
   int upasses = 0, ufound = 0, ulower;
   void *ust;
 
+  /* THE SURPLUS LATCH TESTS ARE DROPPED, not carried.  An unfolded iteration
+     tests the loop ONCE, so copies 0 .. u-2 have no latch test -- and on LVX
+     that is more than a deletion, because doloop_end TESTS AND DECREMENTS in
+     one insn.  Dropping the surplus copies therefore removes u-1 decrements as
+     well, which is exactly "the counter decrements once per unfolded
+     iteration": this IS the hardware-loop half of the trip arithmetic, with
+     dividing the initial count by u as its other half.
+
+     Carrying them was visible three ways before it was fixed: the plan
+     manufactured u-1 early exits per stage out of loops that are all
+     single-exit (7tricies.255h counted them -- mean 12.2 exit epilogues on
+     loops with ONE exit edge), and the resource model charged the surplus
+     tests to ResMII and to the rolling MRT, so CMS+SWO was packing branches
+     that do not exist.  The resource half is separately fixed in
+     7tricies.255j, where a MAPPED doloop_end costs nothing at all; this is the
+     half that is about the body rather than the charge, and both are needed --
+     an unmapped loop's surplus tests are real instructions and still must not
+     be emitted u times.
+
+     NEWIDX exists because dropping instances shifts the `c * n + i' indexing
+     the arc remapping is written in.  An arc incident on a dropped instance is
+     dropped with it, which is sound for the same reason the instance is: the
+     test does not execute, so nothing depends on it.  */
+  auto_vec<int> newidx;
+  int nkept = 0;
+
+  newidx.safe_grow_cleared ((unsigned) u * n);
   for (int c = 0; c < u; c++)
     for (unsigned i = 0; i < n; i++)
       {
+	bool drop = (c < u - 1 && lvx_doloop_end_p (seq[i]));
+
+	newidx[(unsigned) c * n + i] = drop ? -1 : nkept++;
+	if (drop)
+	  {
+	    if (ndrop_out != NULL)
+	      (*ndrop_out)++;
+	    continue;
+	  }
 	useq.safe_push (seq[i]);
 	uheight.safe_push (0);
 	uexit.safe_push (c == u - 1 ? exitlive[i] : false);
@@ -14775,6 +14817,7 @@ lvx_lms_unfold_at (class loop *loop,
 	struct lvx_lms_arc e = arcs[a];
 	HOST_WIDE_INT t = (HOST_WIDE_INT) c + e.omega;
 	HOST_WIDE_INT dc, dw;
+	int s, d;
 
 	if (e.src >= n || e.dst >= n || e.omega < 0)
 	  continue;
@@ -14782,8 +14825,12 @@ lvx_lms_unfold_at (class loop *loop,
 	if (rename && dw == 0 && dc != c
 	    && (e.kind == LVX_ARC_REG_WAR || e.kind == LVX_ARC_REG_WAW))
 	  continue;
-	e.src = (unsigned) c * n + e.src;
-	e.dst = (unsigned) dc * n + e.dst;
+	s = newidx[(unsigned) c * n + e.src];
+	d = newidx[(unsigned) dc * n + e.dst];
+	if (s < 0 || d < 0)
+	  continue;
+	e.src = (unsigned) s;
+	e.dst = (unsigned) d;
 	e.omega = dw;
 	uarcs.safe_push (e);
       }
