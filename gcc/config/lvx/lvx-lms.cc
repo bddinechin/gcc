@@ -875,6 +875,100 @@ lvx_lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
   return true;
 }
 
+/* DIVIDE THE TRIP COUNT BY U, which is half the unfold's trip arithmetic -- the
+   other half is dropping copies 0 .. u-2's latch test, and on LVX that is the
+   same thing seen from the body rather than from the count, because doloop_end
+   tests and decrements in one insn.
+
+   What is rewritten is the INITIALISATION of the doloop counter, not the LOOPDO
+   insn: reorg_loops emits `loopdo $rN, .Lend' with the count in a register, so
+   the count is whatever set that register in the entry block.  7tricies.255g
+   established that the counter holds "iterations still to start" at loop entry
+   whatever computed it, which is why this needs no knowledge of the
+   computation -- for a constant it rewrites the constant, and for a runtime
+   count the caller inserts a shift instead.
+
+   APPLY=false makes it a question rather than a change, so the census can
+   report what WOULD be rewritten before anything is.  The same shape as every
+   other stage here: ask first, and let the answer be measured before it is
+   acted on.
+
+   Only the constant case is rewritten so far.  A runtime count wants
+   `cnt >> log2 (u)' emitted after the initialisation and a short-trip guard
+   besides, which is the `ok-dyn' obligation of fe75c209962 and is not this
+   function's business -- it would be a different edit at the same place.  */
+
+static bool
+lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
+			    bool apply, HOST_WIDE_INT *was, HOST_WIDE_INT *now,
+			    const char **why)
+{
+  rtx cnt = NULL_RTX;
+  basic_block entry = NULL;
+  edge e;
+  edge_iterator ei;
+
+  *was = *now = -1;
+  *why = "ok";
+  if (u < 2)
+    { *why = "no-factor"; return false; }
+
+  for (unsigned i = 0; i < loop->num_nodes && cnt == NULL_RTX; i++)
+    cnt = lvx_hwloop_pattern_reg (BB_END (body[i]));
+  if (cnt == NULL_RTX)
+    { *why = "nocounter"; return false; }
+
+  FOR_EACH_EDGE (e, ei, loop->header->preds)
+    if (!flow_bb_inside_loop_p (loop, e->src))
+      {
+	if (entry)
+	  { *why = "multientry"; return false; }
+	entry = e->src;
+      }
+  if (!entry)
+    { *why = "noentry"; return false; }
+
+  for (rtx_insn *insn = BB_END (entry);
+       insn && insn != PREV_INSN (BB_HEAD (entry));
+       insn = PREV_INSN (insn))
+    {
+      rtx set;
+
+      if (!NONDEBUG_INSN_P (insn))
+	continue;
+      set = single_set (insn);
+      if (!set || !REG_P (SET_DEST (set))
+	  || REGNO (SET_DEST (set)) != REGNO (cnt))
+	{
+	  if (reg_set_p (cnt, insn))
+	    { *why = "clobbered"; return false; }
+	  continue;
+	}
+      if (!CONST_INT_P (SET_SRC (set)))
+	{ *why = "runtime-trip"; return false; }
+
+      *was = INTVAL (SET_SRC (set));
+      if (*was < u)
+	{ *why = "trip-below-u"; return false; }
+      if ((*was % u) != 0)
+	{ *why = "needs-remainder"; return false; }
+      *now = *was / u;
+      if (!apply)
+	return true;
+
+      /* validate_change / apply_change_group, as everywhere else in this pass:
+	 the counter's mode has to accept the smaller constant and the insn has
+	 to still recognise, and a refusal must leave the insn alone rather
+	 than half-rewritten.  */
+      validate_change (insn, &SET_SRC (set), GEN_INT (*now), 1);
+      if (!apply_change_group ())
+	{ *why = "rewrite-refused"; return false; }
+      return true;
+    }
+  *why = "noinit";
+  return false;
+}
+
 /* UNFOLD CODEGEN, STAGE 2: BUILD the copies, instead of predicting them.
 
    Stage 1 asked whether copy c's displacement `off + c * step' fits the
@@ -15755,6 +15849,25 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			 || strcmp (utrip, "reg") == 0
 			 || strcmp (utrip, "expr") == 0
 			 || strcmp (utrip, "noinit") == 0);
+  /* WHAT THE TRIP-COUNT REWRITE WOULD DO, ASKED HERE AND NOT AT THE DUMP.
+     Asking it beside the dump instead disagreed with the gate on 8 of 9
+     eligible loops -- `nocounter' and `noentry' where the gate said `ok' --
+     and the cause is positional, not a defect in either: by the dump the
+     PIPELINE HAS BEEN EMITTED and has taken over the source body's blocks
+     (plan.blocks_reused), so the walk no longer finds the latch it is looking
+     for.  Both this and lvx_lms_unfold_trip read the loop through
+     lvx_hwloop_pattern_reg, which only answers while the source body is still
+     the body.
+
+     The consequence for the emitter is the useful half: THE REWRITE MUST RUN
+     BEFORE EMISSION, and wiring it where this report first sat would have
+     failed silently on 8 of 9 loops.  It is asked with apply=false, so this is
+     still a measurement.  */
+  HOST_WIDE_INT utwas = -1, utnow = -1;
+  const char *utdivwhy = "notrun";
+  if (lvx_lms_unfold_ladder)
+    lvx_lms_unfold_divide_trip (loop, body, 2, false, &utwas, &utnow,
+				&utdivwhy);
   if (lvx_lms_unfold_probe && found > 0 && uroll > 1
       && seq.length () * (unsigned) uroll <= 4096)
     {
@@ -18621,6 +18734,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		  : strcmp (ufactorwhy, "ok-rem") == 0 ? 1 : 0);
     }
 
+
   lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d M=%d"
 		" ResMII=%d RecMII=%d span=%d spanlat=%d nstages=%d BS=%d preps=%d"
 		" mvemax=%d mvep2=%d mvelcm=%d mven=%d mvetop=%d mve2nd=%d"
@@ -18645,7 +18759,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
-		" uremneed=%d"
+		" uremneed=%d utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
+		" utnow=" HOST_WIDE_INT_PRINT_DEC
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
 		" ltunref=%d"
 		" delta=%d safelen=%d dropsl=%d"
@@ -18678,6 +18793,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
+		utdivwhy, utwas, utnow,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
