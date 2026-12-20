@@ -896,7 +896,17 @@ lvx_lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
    Only the constant case is rewritten so far.  A runtime count wants
    `cnt >> log2 (u)' emitted after the initialisation and a short-trip guard
    besides, which is the `ok-dyn' obligation of fe75c209962 and is not this
-   function's business -- it would be a different edit at the same place.  */
+   function's business -- it would be a different edit at the same place.
+
+   AND THIS MAY BE THE WRONG MECHANISM ENTIRELY, recorded before it is wired:
+   lvx_lms_hwkern ALREADY relinks the inherited LOOPDO with the count divided
+   by KUNROLL, so the unfold's division has to COMPOSE with that one -- a total
+   factor of u * kunroll handed to the existing relink -- rather than being a
+   second, independent rewrite of the preheader.  Two divisions of the same
+   count by two mechanisms that do not know about each other is a wrong trip
+   count, which no census can see.  Keep this function for the measurement it
+   already provides (it agrees with the gate on every eligible loop) and settle
+   the composition before giving it apply=true.  */
 
 static bool
 lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
@@ -10599,13 +10609,28 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      for this order: the earlier "8/8 PASS" was taken without HW=1.
      §7tricies.198.
 
-     THE REASON IS STRUCTURAL.  site->loopdo is RECORDED AND NEVER READ, so
-     the kernel is unrolled by KUNROLL and overlapped by NSTAGES while the
-     LOOPDO in the preheader still holds the ORIGINAL loop's trip count, and
-     the hardware iterates the wrong number of times.  Maintaining it means
-     the same `hw = M - 1' range shift the before-mapping order already
-     computes for the doloop; until that exists, -mcms-after-hwloop is
-     MEASUREMENT ONLY and must not become the default.
+     STALE AS OF 2026-12-20, AND KEPT BECAUSE READING IT AS CURRENT COST A
+     DAY.  It said: "site->loopdo is RECORDED AND NEVER READ, so the kernel is
+     unrolled by KUNROLL and overlapped by NSTAGES while the LOOPDO in the
+     preheader still holds the ORIGINAL loop's trip count, and the hardware
+     iterates the wrong number of times ... until that exists,
+     -mcms-after-hwloop is MEASUREMENT ONLY and must not become the default."
+
+     The after order IS the default (§7tricies.217) and the maintenance DOES
+     exist -- it hooked into lvx_lms_hwkern rather than into site->loopdo,
+     which is why that field is still unread and the paragraph still looks
+     true: hwkern relinks the inherited LOOPDO with the count divided, which
+     is what the sentence above says is missing.  Verified by execution, not by
+     reading: validation/cms/gate.sh with PIPE=1 HW=1 passes 10/10 including
+     consttrip, dataexit, earlyexit, twoexit, searchexit and unroll.
+
+     AND BOTH OF THOSE ARMS ARE OPT-IN, which is the trap underneath the stale
+     text.  `ok' is degraded by the pipeline arm only under PIPE=1 and by the
+     hardware-loop arm only under HW=1; with neither set the verdict is
+     `base == codegen' and a four-arm PASS is reported from a two-arm run.  A
+     gate result for anything touching the pipeliner is worth nothing without
+     both -- which is already a note in this project's memory, `-fno-hwloop hid
+     a CMS wrong-code bug project-wide', and was ignored anyway.
 
      Declining mapped loops instead was measured and is not a way out: 498 of
      them, taking emitted from 743 to 230.  The record is kept because
