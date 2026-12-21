@@ -875,6 +875,117 @@ lvx_lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
   return true;
 }
 
+/* EMIT THE GUARD'S INVARIANT BOUND, `limit = iv0 + n * step', into REG.
+
+   This is the preheader half of 7tricies.255l's construction.  The drain's
+   guards test each instance's own induction value against this one value, so it
+   is the only thing the guard needs carried through the loop.
+
+   ONE INSTRUCTION, and the instruction is the one stage 1b met as an obstacle.
+   `n * step + base' with STEP a power of two is exactly a SCALED ADD -- LVX has
+   addx2 through addx256, each an ALU_TINY -- so the whole computation is
+   `addx<step>d limit = n, base'.  The family that appeared in 7tricies.255g
+   only as a reason references were rejected is what makes this free.
+
+   READ THE COUNT BEFORE IT IS ROUNDED.  The round-up rewrites what the counter
+   holds; this must see the original n, so it is emitted immediately after the
+   counter's initialisation and the round-up follows it rather than replacing
+   it.  Getting that order wrong computes the bound from the rounded count,
+   which is wrong by up to u - 1 iterations and wrong silently.
+
+   APPLY=false answers whether it could be emitted without emitting it.  Unlike
+   the round-up, this is sound on its own: an unread bound is a dead
+   computation, not wrong code -- which is why it can be landed and measured
+   before the drain half exists.  */
+
+static bool
+lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
+			   const auto_vec<lvx_mem_iv> &ivs, int reg,
+			   bool apply, int *step_out, const char **why)
+{
+  rtx cnt = NULL_RTX, base = NULL_RTX;
+  basic_block entry = NULL;
+  HOST_WIDE_INT step = 0;
+  int k = -1;
+  edge e;
+  edge_iterator ei;
+
+  *step_out = 0;
+  *why = "ok";
+  if (reg < 0)
+    { *why = "no-register"; return false; }
+
+  /* The collapsed base and its step.  Every eligible loop has one
+     (7tricies.255l), and all references on one base carry the same step.  */
+  for (unsigned i = 0; i < ivs.length (); i++)
+    if (ivs[i].valid && ivs[i].sym != NULL_RTX && REG_P (ivs[i].sym))
+      { base = ivs[i].sym; step = ivs[i].step; break; }
+  if (base == NULL_RTX)
+    { *why = "no-base"; return false; }
+  if (step <= 0)
+    { *why = "step-not-positive"; return false; }
+  for (int q = 1; q <= 8; q++)
+    if (step == ((HOST_WIDE_INT) 1 << q))
+      { k = q; break; }
+  if (k < 0)
+    { *why = "step-not-a-scale"; return false; }	/* addx2 .. addx256 */
+  *step_out = (int) step;
+
+  for (unsigned i = 0; i < loop->num_nodes && cnt == NULL_RTX; i++)
+    cnt = lvx_hwloop_pattern_reg (BB_END (body[i]));
+  if (cnt == NULL_RTX)
+    { *why = "nocounter"; return false; }
+
+  FOR_EACH_EDGE (e, ei, loop->header->preds)
+    if (!flow_bb_inside_loop_p (loop, e->src))
+      {
+	if (entry)
+	  { *why = "multientry"; return false; }
+	entry = e->src;
+      }
+  if (!entry)
+    { *why = "noentry"; return false; }
+
+  for (rtx_insn *insn = BB_END (entry);
+       insn && insn != PREV_INSN (BB_HEAD (entry));
+       insn = PREV_INSN (insn))
+    {
+      rtx set = NONDEBUG_INSN_P (insn) ? single_set (insn) : NULL_RTX;
+      rtx pat;
+      rtx_insn *ni;
+
+      if (!set || !REG_P (SET_DEST (set))
+	  || REGNO (SET_DEST (set)) != REGNO (cnt))
+	continue;
+
+      pat = gen_rtx_SET (gen_rtx_REG (Pmode, (unsigned) reg),
+			 gen_rtx_PLUS (Pmode,
+				       gen_rtx_ASHIFT (Pmode,
+						       gen_rtx_REG (Pmode,
+								    REGNO (cnt)),
+						       GEN_INT (k)),
+				       gen_rtx_REG (Pmode, REGNO (base))));
+      if (!apply)
+	{
+	  /* Recognise it without keeping it: a pattern the target cannot
+	     express is a refusal to report, not a thing to discover at
+	     apply time.  */
+	  start_sequence ();
+	  ni = emit_insn (pat);
+	  if (recog_memoized (ni) < 0)
+	    { end_sequence (); *why = "unrecognised"; return false; }
+	  end_sequence ();
+	  return true;
+	}
+      ni = emit_insn_after_noloc (pat, insn, entry);
+      if (recog_memoized (ni) < 0)
+	{ delete_insn (ni); *why = "unrecognised"; return false; }
+      return true;
+    }
+  *why = "noinit";
+  return false;
+}
+
 /* DIVIDE THE TRIP COUNT BY U, which is half the unfold's trip arithmetic -- the
    other half is dropping copies 0 .. u-2's latch test, and on LVX that is the
    same thing seen from the body rather than from the count, because doloop_end
@@ -15598,6 +15709,26 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      emitted.  apply=false: this counts and changes nothing.  */
   int umins = 0, umdels = 0;
   const char *umwhy = "notrun";
+  /* Whether the guard's invariant bound could be emitted, and the step it would
+     scale by.  Asked here with apply=false, where the loop's blocks and its
+     counter still answer.  */
+  int ulimstep = 0;
+  const char *ulimwhy = "notrun";
+  /* A HARD REGISTER FOR THE GUARD'S INVARIANT BOUND, asked of the loop rather
+     than inferred from a colouring.  7tricies.255l measured that the kernel's
+     colouring leaves registers free; this asks the stronger question an emitter
+     needs -- WHICH register -- and lvx_lms_free_hard_reg already answers it,
+     accounting for live-in and live-out across every block of the loop, every
+     def and use in it, the fixed and global registers, mode validity and
+     multi-register clashes.
+
+     ONE is enough.  `limit = iv_start + count * step' is loop-invariant and
+     must survive the schedule, so it is chosen here; the per-trip difference
+     `t = limit - iv', which the per-copy compares test against the constants
+     j * step, is an ordinary body value the scheduler allocates like any
+     other.  Captured with the rest: the walk reads the loop's blocks, which
+     stop being the loop's blocks once the pipeline is emitted.  */
+  const int ubndreg = lvx_lms_free_hard_reg (loop, body, Pmode);
   /* WHAT the non-IV bases actually are, by RTL code.  5ccad4c51cd counted only
      whether the offending sub-expression was a scaled add and left 56 of 74
      unidentified; the code was already recorded per reference, so naming them
@@ -15774,8 +15905,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	}
 
 	if (uroll > 1)
-	  lvx_lms_unfold_materialise (loop, body, seq, uivs, uroll, false,
-				      &umins, &umdels, &umwhy);
+	  {
+	    lvx_lms_unfold_materialise (loop, body, seq, uivs, uroll, false,
+					&umins, &umdels, &umwhy);
+	    lvx_lms_unfold_emit_limit (loop, body, uivs, ubndreg, false,
+				       &ulimstep, &ulimwhy);
+	  }
 
 	/* STAGE 2.  Only for a payer: a loop the gain test declined has no
 	   factor to build at, and building u copies of a body the unfold will
@@ -16157,21 +16292,6 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      be captured before, and only values that are still meaningful afterwards
      may be read there.  */
   const int unodes = (int) loop->num_nodes;
-  /* A HARD REGISTER FOR THE GUARD'S INVARIANT BOUND, asked of the loop rather
-     than inferred from a colouring.  7tricies.255l measured that the kernel's
-     colouring leaves registers free; this asks the stronger question an emitter
-     needs -- WHICH register -- and lvx_lms_free_hard_reg already answers it,
-     accounting for live-in and live-out across every block of the loop, every
-     def and use in it, the fixed and global registers, mode validity and
-     multi-register clashes.
-
-     ONE is enough.  `limit = iv_start + count * step' is loop-invariant and
-     must survive the schedule, so it is chosen here; the per-trip difference
-     `t = limit - iv', which the per-copy compares test against the constants
-     j * step, is an ordinary body value the scheduler allocates like any
-     other.  Captured with the rest: the walk reads the loop's blocks, which
-     stop being the loop's blocks once the pipeline is emitted.  */
-  const int ubndreg = lvx_lms_free_hard_reg (loop, body, Pmode);
   /* HOW MANY OF THE GUARD'S u + 1 REGISTERS ARE ACTUALLY AVAILABLE.  An earlier
      note here said one was enough; that was wrong.  Only the bound is
      loop-invariant, but the per-trip difference and the per-copy predicates are
@@ -19241,7 +19361,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
 		" uremneed=%d unodes=%d ubndreg=%d uguardregs=%d"
-		" umat=%s umins=%d umdels=%d"
+		" umat=%s umins=%d umdels=%d ulim=%s ulimstep=%d"
 		" utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
 		" utnow=" HOST_WIDE_INT_PRINT_DEC
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
@@ -19277,7 +19397,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
 		unodes, ubndreg, uguardregs,
-		umwhy, umins, umdels, utdivwhy, utwas, utnow,
+		umwhy, umins, umdels, ulimwhy, ulimstep,
+		utdivwhy, utwas, utnow,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
