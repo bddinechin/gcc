@@ -16393,6 +16393,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     ufactorwhy
       = (uladu <= 1 ? "no-factor"
 	 : strcmp (ufbwhy, "ok") != 0 ? "body"
+	 : !lvx_lms_loop_is_hwloop ? "not-mapped"
 	 : !utripdiv ? "nocounter"
 	 : (uconst && utripn < uladu) ? "trip-below-u"
 	 : !uconst ? "ok-dyn"
@@ -19048,6 +19049,24 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
        body           stage 2 could not form or verify the copies -- `notrun'
 		      lands here too, which is correct: an emitter must not
 		      proceed on a body nobody built;
+       not-mapped     a doloop reorg_loops did NOT map, so it kept a real
+		      decrement-and-branch.  This matters to the round-up:
+		      rounding the trip count up leaves the counter holding a
+		      different value after the loop than the original program
+		      would, which is observable if anything reads it.  For a
+		      MAPPED loop nothing can -- hw-doloop's scan_loop sets
+		      iter_reg_used_outside when the counter is live at the
+		      successor, and lvx_hwloop_* refuses to map on it, so a
+		      mapped loop's counter is provably dead there.  An unmapped
+		      one carries no such guarantee.
+
+		      AN ASSERTION, NOT A RESTRICTION: all 102 eligible loops
+		      are mapped, so this removes nothing.  It is here anyway
+		      because nothing in the eligibility test REQUIRES mapping
+		      -- lvx_hwloop_pattern_reg finds a doloop_end whether
+		      mapped or not -- so the set is all-mapped on this corpus
+		      rather than by construction, which is exactly the kind of
+		      fact that silently stops being true;
        nocounter      no trip count to divide (7tricies.255g);
 
      AND ONE CONDITION IS MISSING, deliberately recorded rather than quietly
