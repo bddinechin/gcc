@@ -414,6 +414,11 @@ lvx_lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
 
 extern void
 lvx_lms_group_tag (rtx_insn *after, int node, int date, int key);
+/* The (node, date) tag of an emitted insn, 0 when untagged -- what
+   lvx_lms_own_blocks turns into bundles, read back by the counted-exit
+   placement (§7tricies.263).  */
+extern int
+lvx_lms_group_of_uid (int uid);
 
 extern int lvx_lms_flow_region;
 

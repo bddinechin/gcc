@@ -11278,6 +11278,221 @@ lvx_lms_lrange_indirect_at (const auto_vec<lvx_lms_lrange_part *> &lr, int g,
   return false;
 }
 
+/* PLACE A COUNTED EXIT'S SOFTWARE INSTANCE INTO BUNDLES THAT HAVE ROOM.
+   §7tricies.263.
+
+   The modulo schedule is one schedule for the loopback INSTRUCTION, and since
+   the exact doloop_end charge a mapped loop's loopback costs it nothing; the
+   emission then materialises some INSTANCES of it -- the prologue's and the
+   leftover copy's -- as a real decrement and a real branch, in a cycle the
+   schedule never costed them in.  A first repair gave the decrement a bundle
+   of its own, which is one cycle per instance; the author's verdict was that
+   a one-cycle repair is never acceptable on an 8-issue VLIW, and this is the
+   placement that replaces it.
+
+   AND IT REACHES THE COUNTED KERNEL, which is where the cycles matter.  The
+   previous emission, charged or not, put the decrement in the loopback's
+   cycle and the branch in a bundle after it -- one cycle per counted exit per
+   TRIP of a counted kernel, K - 1 of them, against a schedule that had
+   reserved the TINY and the BCU slot in ONE cycle for the two.  That had been
+   so since the counted exits existed.
+
+   The bundles of the node emitted so far are read back from their group tags
+   and costed with the same resource model the schedule used
+   (lvx_lms_resources_add / lvx_lms_slot_fits_p), so "room" means exactly what
+   it meant to the scheduler.  The BRANCH goes into the loopback's own cycle
+   when a BCU slot is free there: it is that cycle's terminator and the block
+   ends with it, so it joins the bundle rather than following it.  The
+   DECREMENT then needs an EARLIER bundle, because the branch reads what it
+   writes and a VLIW bundle reads before it writes; it is moved back to the
+   latest earlier bundle of the node with a free slot and tagged into it.
+   Nothing between that bundle and the branch may touch the counter -- only
+   loopback instances do, and each ends its block -- and the move is checked
+   against that rather than assumed.  When the branch did NOT fit its cycle it
+   has a bundle of its own after the cycle, and the decrement may then use the
+   cycle itself.  Only when no bundle of the node has room does the decrement
+   keep a bundle of its own, and that case is counted and dumped.
+
+   In the CHARGED case -- an unmapped loop, every arm under -fno-hwloop, and
+   the counted kernel -- the loopback's cycle holds the TINY and BCU slots the
+   schedule reserved, so the branch always fits it and the decrement needs
+   only some earlier cycle with a free TINY.
+
+   DECR and JUMP are the already-emitted instructions, JUMP possibly null (a
+   decrement kept under a constant trip, §7tricies.236); AFTER is the last
+   instance of the loopback's cycle, the insn DECR follows.  Returns the new
+   tail of the node.  MAY_TAG false leaves everything untagged, for the
+   §7tricies.218 option that hands epilogue blocks to SCHED2.  */
+
+static int lvx_lms_cex_placed_dec, lvx_lms_cex_placed_br, lvx_lms_cex_extra;
+
+static rtx_insn *
+lvx_lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
+			    int key, rtx_insn *decr, rtx_insn *jump,
+			    bool may_tag)
+{
+  rtx_insn *tail = jump ? jump : decr;
+
+  if (!may_tag)
+    return tail;
+  /* RECOGNISED FIRST, or they cost nothing: lvx_sched_resources_add charges
+     no resource for an insn whose INSN_CODE is still -1, and a freshly
+     emitted insn's is.  The first version of this skipped it and found every
+     bundle had room -- five ALU instructions in one, from a fit test that
+     had added zero.  */
+  if (decr)
+    recog_memoized (decr);
+  if (jump)
+    recog_memoized (jump);
+
+  /* The node's bundles so far: (first insn, last insn, tag).  */
+  auto_vec<rtx_insn *> gfirst, glast;
+  auto_vec<int> gtag;
+  int cur = 0;
+
+  for (rtx_insn *i = BB_HEAD (bb); i != NULL; i = NEXT_INSN (i))
+    {
+      if (NONDEBUG_INSN_P (i) && GET_CODE (PATTERN (i)) != USE
+	  && GET_CODE (PATTERN (i)) != CLOBBER)
+	{
+	  int g = lvx_lms_group_of_uid (INSN_UID (i));
+
+	  if (g != 0 && g == cur)
+	    glast[glast.length () - 1] = i;
+	  else
+	    {
+	      gfirst.safe_push (i);
+	      glast.safe_push (i);
+	      gtag.safe_push (g);
+	      cur = g;
+	    }
+	}
+      if (i == after)
+	break;
+    }
+
+  /* THE BRANCH, into the loopback's cycle if that bundle has a BCU slot.  */
+  bool br_in_cycle = false;
+  unsigned ng = gtag.length ();
+
+  if (jump && ng > 0 && gtag[ng - 1] != 0 && glast[ng - 1] == after)
+    {
+      struct lvx_sched_resources res;
+
+      memset (&res, 0, sizeof (res));
+      for (rtx_insn *i = gfirst[ng - 1]; ; i = NEXT_INSN (i))
+	{
+	  /* Recognised for the same reason as DECR and JUMP above: a group
+	     member emitted by gen_move_insn -- an entry or tied copy -- has
+	     no INSN_CODE yet and would cost nothing.  */
+	  if (NONDEBUG_INSN_P (i) && recog_memoized (i) >= 0)
+	    lvx_lms_resources_add (&res, i, 0);
+	  if (i == glast[ng - 1])
+	    break;
+	}
+      if (lvx_lms_slot_fits_p (&res, jump, 0))
+	br_in_cycle = true;
+    }
+
+  /* THE DECREMENT, into the latest bundle with room that it may precede.  */
+  bool dec_placed = false;
+  rtx dset = decr ? single_set (decr) : NULL_RTX;
+  rtx creg = dset ? SET_DEST (dset) : NULL_RTX;
+
+  if (decr && creg != NULL_RTX)
+    for (int k = (int) ng - 1; k >= 0 && !dec_placed; k--)
+      {
+	struct lvx_sched_resources res;
+	bool clean = true;
+
+	if (gtag[k] == 0)
+	  continue;			/* a bundle of one untagged insn */
+	if (k == (int) ng - 1 && br_in_cycle)
+	  continue;			/* the branch reads the result */
+	/* Nothing after this bundle, up to the decrement, may touch the
+	   counter.  */
+	for (rtx_insn *i = NEXT_INSN (glast[k]); i && i != decr && clean;
+	     i = NEXT_INSN (i))
+	  if (NONDEBUG_INSN_P (i) && reg_mentioned_p (creg, PATTERN (i)))
+	    clean = false;
+	if (!clean)
+	  break;
+	memset (&res, 0, sizeof (res));
+	for (rtx_insn *i = gfirst[k]; ; i = NEXT_INSN (i))
+	  {
+	    if (NONDEBUG_INSN_P (i) && recog_memoized (i) >= 0)
+	      lvx_lms_resources_add (&res, i, 0);
+	    if (i == glast[k])
+	      break;
+	  }
+	if (!lvx_lms_slot_fits_p (&res, decr, 0))
+	  continue;
+	if (glast[k] != PREV_INSN (decr))
+	  {
+	    reorder_insns (decr, decr, glast[k]);
+	    /* THE NODE'S TAIL IS NO LONGER THE DECREMENT once it has moved
+	       back: a later instance emitted after it would land in the
+	       middle of the block, ahead of the cycles between.  Without a
+	       branch the tail is the cycle's last instance.  */
+	    if (jump == NULL)
+	      tail = after;
+	  }
+	lvx_lms_group_tag (glast[k], nd, (gtag[k] - 1) & 0xffff, key);
+	dec_placed = true;
+      }
+
+  /* NOTHING EARLIER HAD ROOM, BUT THE CYCLE ITSELF MAY: then the decrement
+     takes the cycle and the branch, which must follow it, gives up the cycle
+     for a bundle of its own -- one bundle added where leaving both out would
+     add two.  Measured on the five-suite census before this fallback: 387
+     unplaced decrements, 770 bundles added.  */
+  if (decr && !dec_placed && br_in_cycle && ng > 0 && gtag[ng - 1] != 0
+      && glast[ng - 1] == after && PREV_INSN (decr) == after)
+    {
+      struct lvx_sched_resources res;
+
+      memset (&res, 0, sizeof (res));
+      for (rtx_insn *i = gfirst[ng - 1]; ; i = NEXT_INSN (i))
+	{
+	  if (NONDEBUG_INSN_P (i) && recog_memoized (i) >= 0)
+	    lvx_lms_resources_add (&res, i, 0);
+	  if (i == glast[ng - 1])
+	    break;
+	}
+      if (lvx_lms_slot_fits_p (&res, decr, 0))
+	{
+	  lvx_lms_group_tag (after, nd, date, key);
+	  dec_placed = true;
+	  br_in_cycle = false;
+	}
+    }
+
+  if (br_in_cycle)
+    {
+      /* With the decrement moved out of the way the branch follows AFTER
+	 directly and joins its cycle's bundle; if the decrement could not be
+	 placed it stays between them, untagged, and the branch then starts a
+	 bundle of its own as before.  */
+      if (PREV_INSN (jump) == after)
+	lvx_lms_group_tag (after, nd, date, key);
+      else
+	br_in_cycle = false;
+    }
+
+  if (dec_placed)
+    lvx_lms_cex_placed_dec++;
+  else if (decr)
+    lvx_lms_cex_extra++;
+  if (br_in_cycle)
+    lvx_lms_cex_placed_br++;
+  else if (jump)
+    lvx_lms_cex_extra++;
+  if (decr && !dec_placed)
+    lvx_lms_dump (";; lvx cms:   counted exit at node %d date %d: no bundle"
+		  " with room for the decrement, one cycle added\n", nd, date);
+  return tail;
+}
+
 static bool
 lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		       const auto_vec<rtx_insn *> &seq,
@@ -11659,22 +11874,10 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      hardware loop that mentions the pipeline's counter nowhere can count
      its trips in the counter's own register.  */
   bool ctrip = false, ct_cut = false;
-  /* A COUNTED EXIT'S SOFTWARE DECREMENT GETS ITS OWN BUNDLE WHEN THE SCHEDULE
-     DID NOT PAY FOR IT.  §7tricies.263.  Since the exact doloop_end charge
-     (07778fa2357) a mapped loop's loopback is costed as the `# loopdo end'
-     it becomes in the hardware loop -- nothing -- so the scheduler may fill
-     all four TINY slots of its cycle.  The K - 1 non-closing instances in the
-     leftover copy, and the prologue's decrements under a constant trip, are
-     nevertheless emitted as a real `addd' (and a `cb'), and tagging the
-     decrement into its cycle's group put a FIFTH ALU instruction in a bundle:
-     validation's maxindex, "too many ALU instructions in bundle", from the
-     leftover copy at -mlms-pipeline.  An untagged insn starts a bundle of its
-     own (lvx_lms_own_blocks), which costs one cycle where the instance runs
-     once per loop execution and nothing where it is never emitted.  When the
-     loopback WAS charged -- an unmapped loop, every arm under -fno-hwloop --
-     its slot is reserved in the cycle and the decrement keeps its tag, so
-     the counted kernel pays no cycle it did not before.  */
-  const bool dl_untagged = (lvx_lms_free_doloop_end || lvx_lms_loop_is_hwloop);
+  /* §7tricies.263: the counted exits' software instances are PLACED into
+     bundles with room by lvx_lms_place_counted_exit, which also counts what
+     it could not place.  */
+  lvx_lms_cex_placed_dec = lvx_lms_cex_placed_br = lvx_lms_cex_extra = 0;
   /* CT_PROLOG: N <= P, the exit is a prologue instance and nothing after it
      runs -- no kernel, no hardware loop.  CT_NOHW: T <= 1, the hardware loop
      would run zero or one trips, so none is issued and the exit-free copy
@@ -12541,10 +12744,11 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      edge ne = make_edge (bb, blocks[ep], 0);
 		      ne->probability = profile_probability::always ();
 		    }
-		  if (!dl_untagged)
-		    lvx_lms_group_tag (after, nd, slots[q].date,
-				       slots[q].iter * 65536 + (int) i);
-		  tail[nd] = uj;
+		  tail[nd] = lvx_lms_place_counted_exit (bb, nd, after,
+							 slots[q].date,
+							 slots[q].iter * 65536
+							 + (int) i, di, uj,
+							 true);
 		  nemit += 2;
 		  ct_cut = true;
 		  lvx_lms_dump (";; lvx cms:   const trip: prologue counted"
@@ -12560,10 +12764,11 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 			      : gen_adddi3 (creg_rtx, creg_rtx, constm1_rtx));
 		  rtx_insn *di = emit_insn_after_noloc (decr, after, NULL);
 
-		  if (!dl_untagged)
-		    lvx_lms_group_tag (after, nd, slots[q].date,
-				       slots[q].iter * 65536 + (int) i);
-		  tail[nd] = di;
+		  tail[nd] = lvx_lms_place_counted_exit (bb, nd, after,
+							 slots[q].date,
+							 slots[q].iter * 65536
+							 + (int) i, di, NULL,
+							 true);
 		  nemit++;
 		  lvx_lms_dump (";; lvx cms:   const trip: prologue counted"
 				" exit insn=%u iter=%d cannot fire, decrement"
@@ -12600,10 +12805,11 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      edge ne = make_edge (bb, blocks[ep], 0);
 		      ne->probability = profile_probability::always ();
 		    }
-		  if (!dl_untagged)
-		    lvx_lms_group_tag (after, nd, slots[q].date,
-				       slots[q].iter * 65536 + (int) i);
-		  tail[nd] = uj;
+		  tail[nd] = lvx_lms_place_counted_exit (bb, nd, after,
+							 slots[q].date,
+							 slots[q].iter * 65536
+							 + (int) i, zi, uj,
+							 true);
 		  nemit += 2;
 		  ct_cut = true;
 		  lvx_lms_dump (";; lvx cms:   const trip: leftover counted"
@@ -12642,12 +12848,11 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		   derives BB_DISABLE_SCHEDULE from these tags, and the group
 		   invariant must not be asserted over a block LMS no longer
 		   owns.  */
-		if (!dl_untagged
-		    && (!lvx_lms_sched2_epilogue
-			|| nodes[nd].kind != LVX_LMS_NODE_EPILOGUE))
-		  lvx_lms_group_tag (after, nd, slots[q].date,
-				     slots[q].iter * 65536 + (int) i);
-		tail[nd] = cj;
+		tail[nd] = lvx_lms_place_counted_exit
+			     (bb, nd, after, slots[q].date,
+			      slots[q].iter * 65536 + (int) i, di, cj,
+			      !lvx_lms_sched2_epilogue
+			      || nodes[nd].kind != LVX_LMS_NODE_EPILOGUE);
 		nemit++;
 		lvx_lms_dump (";; lvx cms:   doloop early exit insn=%u iter=%d"
 			      " counter=r%d -> node %d\n", i, slots[q].iter,
@@ -12849,6 +13054,11 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
   if (uguard)
     lvx_lms_dump (";; lvx cms:   unfold guards: %d instances guarded, %d"
 		  " surplus instances dropped\n", nuguard, nudrop);
+  if (lvx_lms_cex_placed_dec + lvx_lms_cex_placed_br + lvx_lms_cex_extra > 0)
+    lvx_lms_dump (";; lvx cms:   counted exits: %d decrements and %d branches"
+		  " placed in bundles with room, %d bundles added\n",
+		  lvx_lms_cex_placed_dec, lvx_lms_cex_placed_br,
+		  lvx_lms_cex_extra);
 
   /* THE EPILOGUE COPIES FOR THE LIVE-OUT LIVE RANGES.  §7tricies.63 and .66.
 

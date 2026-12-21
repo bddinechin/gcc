@@ -291,7 +291,7 @@ static int lvx_lms_flow_nrecs;
 static int lvx_lms_flow_recs_max;
 static int lvx_lms_bundle_index;
 
-static int
+int
 lvx_lms_group_of_uid (int uid)
 {
   if (lvx_lms_group == NULL || uid < 0 || uid >= lvx_lms_group_max)
