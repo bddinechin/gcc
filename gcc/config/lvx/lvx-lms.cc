@@ -15037,7 +15037,8 @@ lvx_lms_unfold_at (class loop *loop,
 		   int *lower_out, int *span_out, const char **why_out,
 		   bool report, auto_vec<rtx_insn *> *useq_out = NULL,
 		   auto_vec<int> *sigma_out = NULL,
-		   bool *undecided_out = NULL, int *ndrop_out = NULL)
+		   bool *undecided_out = NULL, int *ndrop_out = NULL,
+		   auto_vec<lvx_lms_arc> *uarcs_out = NULL)
 {
   unsigned n = seq.length ();
   auto_vec<rtx_insn *> useq;
@@ -15193,6 +15194,10 @@ lvx_lms_unfold_at (class loop *loop,
     useq_out->safe_splice (useq);
   if (sigma_out != NULL && ufound)
     sigma_out->safe_splice (usigma);
+  /* The retimed arcs, for a caller that wants to COLOUR the unfolded schedule
+     rather than only read its interval.  */
+  if (uarcs_out != NULL)
+    uarcs_out->safe_splice (uarcs);
   return ufound;
 }
 
@@ -16023,6 +16028,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* Whether the climb stopped on an interval the solver could not DECIDE, as
      against one it refused.  Only reachable under -mlms-engine=2.  */
   bool uladundec = false;
+  /* Registers the UNFOLDED kernel's colouring leaves free, at the factor the
+     ladder chose -- the figure an IV-relative guard's affordability rests on.
+     Optimistic (all-ones AVAIL), so read it as an upper bound.  */
+  int ufreeu = -1;
   /* The trip count's SHAPE, which is what decides whether stage 4 can divide
      it and what the division costs.  Read-only, so it runs for every loop.  */
   HOST_WIDE_INT utripn = -1;
@@ -16281,11 +16290,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	{
 	  auto_vec<rtx_insn *> pseq;
 	  auto_vec<int> psigma;
+	  auto_vec<lvx_lms_arc> parcs;
 	  int plower = 0, pspan = 0;
 	  const char *pwhy = NULL;
 	  int pii = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k,
 				       uladu, false, 8, &plower, &pspan, &pwhy,
-				       false, &pseq, &psigma);
+				       false, &pseq, &psigma, NULL, NULL,
+				       &parcs);
 
 	  if (pii > 0 && !psigma.is_empty ())
 	    {
@@ -16297,6 +16308,49 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		ukun *= 2;
 	      lvx_lms_build_plan (pseq, psigma, pii, ukun, uns,
 				  loop->num_nodes, &upl);
+
+	      /* AND COLOUR IT, because the headroom question is about the
+		 UNFOLDED kernel and nothing else answers it.  The post-unfold
+		 re-analysis reports igfree only for loops the emitter actually
+		 unfolds -- today the `uremneed == 0' ones, which need no guard
+		 at all -- so measuring there asks the question of exactly the
+		 loops that do not pose it.  The loops that would USE an
+		 IV-relative guard are `ok-rem' and `ok-dyn', which the emitter
+		 declines, so their unfolded pressure is unreachable that way:
+		 the guard cannot be afforded until it exists and cannot exist
+		 until it is afforded.  Colouring the ladder's own unfolded
+		 schedule breaks that circle -- it is built for every payer
+		 whatever the emitter later does with it.
+
+		 The same sequence as the kernel assignment below:
+		 collect_values then colour, with AVAIL all-ones as the II
+		 search's own call passes it.  That makes UFREE the OPTIMISTIC
+		 headroom (§7ter.10) -- an upper bound on what is spare, which
+		 is the right direction for a refusal and the wrong one for a
+		 promise.  */
+	      {
+		auto_vec<int> ud, ul, ug, un, ue, uo, ur, uuf;
+		auto_vec<int> uav, uan, uar;
+		int unn, une, umsq, uspill, uper, ukun2, umaxreg = -1;
+		int upin, upinfail;
+
+		/* The UNFOLDED schedule's own low date, not the u = 1 one --
+		   which is not in scope here anyway, being computed after this
+		   block.  */
+		int ulo = psigma[0];
+
+		for (unsigned q = 1; q < psigma.length (); q++)
+		  if (psigma[q] < ulo)
+		    ulo = psigma[q];
+		lvx_lms_collect_values (pseq, parcs, psigma, pii, ud, ul, ug,
+					un, ue, &uo, &ur, &uuf);
+		lvx_lms_colour (ud, ul, ug, un, ue, pii, ulo,
+				&unn, &une, &umsq, &uspill, &uper, &ukun2,
+				NULL, &uav, &uan, &uar, &umaxreg,
+				~(unsigned HOST_WIDE_INT) 0, &ur, &uuf,
+				&upin, &upinfail,
+				NULL, NULL, 0, NULL, &ufreeu);
+	      }
 	      uplanok = upl.ok;
 	      uplanwhy = upl.why ? upl.why : "?";
 	      uplanslots = upl.slots;
@@ -16310,11 +16364,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
       lvx_lms_dump (";; lvx cms: fn=%s loop %d LADDER u=%d ii=%d"
 		    " (%.2f/iter vs %.2f at u=1) rungs=%d/%d/%d why=%s"
-		    " plan=%s slots=%d newblocks=%d exep=%d kun=%d undec=%d\n",
+		    " plan=%s slots=%d newblocks=%d exep=%d kun=%d undec=%d"
+		    " ufree=%d\n",
 		    current_function_name (), loop->num, uladu, uladii,
 		    best, (double) found, ulad1, ulad2, ulad4, uladwhy,
 		    uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks,
-		    uplanexep, uplankun, uladundec);
+		    uplanexep, uplankun, uladundec, ufreeu);
     }
 
   {
