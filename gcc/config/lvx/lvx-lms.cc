@@ -11659,6 +11659,22 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      hardware loop that mentions the pipeline's counter nowhere can count
      its trips in the counter's own register.  */
   bool ctrip = false, ct_cut = false;
+  /* A COUNTED EXIT'S SOFTWARE DECREMENT GETS ITS OWN BUNDLE WHEN THE SCHEDULE
+     DID NOT PAY FOR IT.  §7tricies.263.  Since the exact doloop_end charge
+     (07778fa2357) a mapped loop's loopback is costed as the `# loopdo end'
+     it becomes in the hardware loop -- nothing -- so the scheduler may fill
+     all four TINY slots of its cycle.  The K - 1 non-closing instances in the
+     leftover copy, and the prologue's decrements under a constant trip, are
+     nevertheless emitted as a real `addd' (and a `cb'), and tagging the
+     decrement into its cycle's group put a FIFTH ALU instruction in a bundle:
+     validation's maxindex, "too many ALU instructions in bundle", from the
+     leftover copy at -mlms-pipeline.  An untagged insn starts a bundle of its
+     own (lvx_lms_own_blocks), which costs one cycle where the instance runs
+     once per loop execution and nothing where it is never emitted.  When the
+     loopback WAS charged -- an unmapped loop, every arm under -fno-hwloop --
+     its slot is reserved in the cycle and the decrement keeps its tag, so
+     the counted kernel pays no cycle it did not before.  */
+  const bool dl_untagged = (lvx_lms_free_doloop_end || lvx_lms_loop_is_hwloop);
   /* CT_PROLOG: N <= P, the exit is a prologue instance and nothing after it
      runs -- no kernel, no hardware loop.  CT_NOHW: T <= 1, the hardware loop
      would run zero or one trips, so none is issued and the exit-free copy
@@ -12525,8 +12541,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      edge ne = make_edge (bb, blocks[ep], 0);
 		      ne->probability = profile_probability::always ();
 		    }
-		  lvx_lms_group_tag (after, nd, slots[q].date,
-				     slots[q].iter * 65536 + (int) i);
+		  if (!dl_untagged)
+		    lvx_lms_group_tag (after, nd, slots[q].date,
+				       slots[q].iter * 65536 + (int) i);
 		  tail[nd] = uj;
 		  nemit += 2;
 		  ct_cut = true;
@@ -12543,8 +12560,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 			      : gen_adddi3 (creg_rtx, creg_rtx, constm1_rtx));
 		  rtx_insn *di = emit_insn_after_noloc (decr, after, NULL);
 
-		  lvx_lms_group_tag (after, nd, slots[q].date,
-				     slots[q].iter * 65536 + (int) i);
+		  if (!dl_untagged)
+		    lvx_lms_group_tag (after, nd, slots[q].date,
+				       slots[q].iter * 65536 + (int) i);
 		  tail[nd] = di;
 		  nemit++;
 		  lvx_lms_dump (";; lvx cms:   const trip: prologue counted"
@@ -12582,8 +12600,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      edge ne = make_edge (bb, blocks[ep], 0);
 		      ne->probability = profile_probability::always ();
 		    }
-		  lvx_lms_group_tag (after, nd, slots[q].date,
-				     slots[q].iter * 65536 + (int) i);
+		  if (!dl_untagged)
+		    lvx_lms_group_tag (after, nd, slots[q].date,
+				       slots[q].iter * 65536 + (int) i);
 		  tail[nd] = uj;
 		  nemit += 2;
 		  ct_cut = true;
@@ -12623,8 +12642,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		   derives BB_DISABLE_SCHEDULE from these tags, and the group
 		   invariant must not be asserted over a block LMS no longer
 		   owns.  */
-		if (!lvx_lms_sched2_epilogue
-		    || nodes[nd].kind != LVX_LMS_NODE_EPILOGUE)
+		if (!dl_untagged
+		    && (!lvx_lms_sched2_epilogue
+			|| nodes[nd].kind != LVX_LMS_NODE_EPILOGUE))
 		  lvx_lms_group_tag (after, nd, slots[q].date,
 				     slots[q].iter * 65536 + (int) i);
 		tail[nd] = cj;
