@@ -16086,6 +16086,21 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      be captured before, and only values that are still meaningful afterwards
      may be read there.  */
   const int unodes = (int) loop->num_nodes;
+  /* A HARD REGISTER FOR THE GUARD'S INVARIANT BOUND, asked of the loop rather
+     than inferred from a colouring.  7tricies.255l measured that the kernel's
+     colouring leaves registers free; this asks the stronger question an emitter
+     needs -- WHICH register -- and lvx_lms_free_hard_reg already answers it,
+     accounting for live-in and live-out across every block of the loop, every
+     def and use in it, the fixed and global registers, mode validity and
+     multi-register clashes.
+
+     ONE is enough.  `limit = iv_start + count * step' is loop-invariant and
+     must survive the schedule, so it is chosen here; the per-trip difference
+     `t = limit - iv', which the per-copy compares test against the constants
+     j * step, is an ordinary body value the scheduler allocates like any
+     other.  Captured with the rest: the walk reads the loop's blocks, which
+     stop being the loop's blocks once the pipeline is emitted.  */
+  const int ubndreg = lvx_lms_free_hard_reg (loop, body, Pmode);
 
   if (lvx_lms_unfold_ladder)
     lvx_lms_unfold_divide_trip (loop, body, 2, false, &utwas, &utnow,
@@ -19103,7 +19118,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
-		" uremneed=%d unodes=%d umat=%s umins=%d umdels=%d"
+		" uremneed=%d unodes=%d ubndreg=%d umat=%s umins=%d umdels=%d"
 		" utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
 		" utnow=" HOST_WIDE_INT_PRINT_DEC
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
@@ -19138,7 +19153,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
-		unodes, umwhy, umins, umdels, utdivwhy, utwas, utnow,
+		unodes, ubndreg, umwhy, umins, umdels, utdivwhy, utwas, utnow,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
