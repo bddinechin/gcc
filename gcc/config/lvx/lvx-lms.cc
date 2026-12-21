@@ -7030,13 +7030,22 @@ static int lvx_lms_anode_of (const auto_vec<int> &, const auto_vec<int> &,
 	dataflow update after it is wrong.  */
 
 static int
-lvx_lms_free_hard_reg (class loop *loop, basic_block *body, machine_mode mode)
+lvx_lms_free_hard_reg (class loop *loop, basic_block *body, machine_mode mode,
+		       HARD_REG_SET *also_taken = NULL)
 {
   HARD_REG_SET taken;
   df_ref ref;
   rtx_insn *insn;
 
   CLEAR_HARD_REG_SET (taken);
+  /* ALSO_TAKEN lets a caller pick SEVERAL registers, which the unfold's guard
+     needs and the first version of this interface could not express: calling
+     this twice returns the same register twice.  The guard introduces u + 1
+     values -- the invariant bound, the per-trip difference, and one predicate
+     per surplus copy -- and post-reload every one of them must be a real hard
+     register, because there are no pseudos left to create.  */
+  if (also_taken != NULL)
+    taken |= *also_taken;
   for (unsigned b = 0; b < loop->num_nodes; b++)
     {
       bitmap_iterator bi;
@@ -16101,6 +16110,29 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      other.  Captured with the rest: the walk reads the loop's blocks, which
      stop being the loop's blocks once the pipeline is emitted.  */
   const int ubndreg = lvx_lms_free_hard_reg (loop, body, Pmode);
+  /* HOW MANY OF THE GUARD'S u + 1 REGISTERS ARE ACTUALLY AVAILABLE.  An earlier
+     note here said one was enough; that was wrong.  Only the bound is
+     loop-invariant, but the per-trip difference and the per-copy predicates are
+     values too, and post-reload a value needs a hard register at the moment it
+     is created -- the pipeliner RENAMES values into the pool, it does not
+     conjure registers for new ones.  So the guard costs u + 1: three at u = 2,
+     five at u = 4.  */
+  int uguardregs = 0;
+  {
+    HARD_REG_SET got;
+    int want = (uroll > 1 ? uroll + 1 : 0);
+
+    CLEAR_HARD_REG_SET (got);
+    for (int q = 0; q < want; q++)
+      {
+	int r = lvx_lms_free_hard_reg (loop, body, Pmode, &got);
+
+	if (r < 0)
+	  break;
+	SET_HARD_REG_BIT (got, r);
+	uguardregs++;
+      }
+  }
 
   if (lvx_lms_unfold_ladder)
     lvx_lms_unfold_divide_trip (loop, body, 2, false, &utwas, &utnow,
@@ -19137,7 +19169,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" uladu=%d uladii=%d ulad1=%d ulad2=%d ulad4=%d uladwhy=%s"
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
-		" uremneed=%d unodes=%d ubndreg=%d umat=%s umins=%d umdels=%d"
+		" uremneed=%d unodes=%d ubndreg=%d uguardregs=%d"
+		" umat=%s umins=%d umdels=%d"
 		" utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
 		" utnow=" HOST_WIDE_INT_PRINT_DEC
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
@@ -19172,7 +19205,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   divided whatever computed it.  The verdict the shape above is
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
-		unodes, ubndreg, umwhy, umins, umdels, utdivwhy, utwas, utnow,
+		unodes, ubndreg, uguardregs,
+		umwhy, umins, umdels, utdivwhy, utwas, utnow,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
 		delta, (int) loop->safelen, dropped_safelen,
