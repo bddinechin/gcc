@@ -1032,9 +1032,22 @@ lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
   if (cnt == NULL_RTX)
     { *why = "nocounter"; return false; }
 
-  /* The consumer this must precede.  Its absence means the loop was not
-     mapped, which the gate already refuses -- asked again so this function
-     cannot be called into a wrong order by a later caller.  */
+  /* THE INSERTION POINT, not a re-asked eligibility question.  The add and the
+     shift go BEFORE the LOOPDO, so its absence means there is nothing to insert
+     before and the dereference below would be of null.  An earlier version of
+     this comment called it a guard against a later caller getting the ORDER
+     wrong, which conflates two different things: order is enforced by inserting
+     before this insn, not by testing for it.
+
+     The distinction matters because a check that merely duplicates the gate's
+     `not-mapped' would be a liability.  If the gate were relaxed to admit an
+     unmapped software doloop -- a reasonable extension, since such a loop keeps
+     a real decrement-and-branch that could be rewritten directly -- a duplicate
+     here would silently refuse while the gate said ok, and the refusal would
+     read as "this loop cannot be unfolded" rather than "this path is not
+     implemented".  That is fe75c209962's conflation one layer down, and
+     CLAUDE.md's lesson from ISSUE/IWORD: check a derived condition twice and
+     the second copy goes stale.  */
   loopdo = lvx_lms_find_loopdo (loop);
   if (loopdo == NULL)
     { *why = "not-mapped"; return false; }
