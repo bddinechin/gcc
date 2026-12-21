@@ -850,6 +850,130 @@ lvx_lms_regno_increment_p (rtx_insn *insn, unsigned regno, HOST_WIDE_INT *c)
   return true;
 }
 
+/* THE INDUCTION VARIABLE THE UNFOLD'S GUARD TESTS.  7tricies.255m.
+
+   A register whose every definition in the body is an increment by a
+   constant, which appears in at least one memory address, and whose total
+   step per iteration is positive.  That is wider than "a collapsed base":
+   a static array indexed by the counter -- `b[$r0]', the address
+   `(plus (reg) (symbol_ref))' -- is not an affine reference to
+   lvx_lms_collect_mem_ivs (MEM_IV_ADDR_SHAPE), so its index is never
+   collapsed and is replicated in every copy instead, and the guard can test
+   it all the same: at the start of iteration t it holds iv0 + t * step
+   whichever way the copies advance it.  A collapsed base is preferred when
+   there is one, since its bump is the one definition and its name is what
+   every reference reads; the step returned is the TOTAL over the body, which
+   for a collapsed base is the one increment and for a replicated index the
+   sum.  Asked of the ORIGINAL body, where that total is the per-iteration
+   step the bound `iv0 + n * step' needs.  */
+
+static int
+lvx_lms_unfold_guard_iv (const auto_vec<rtx_insn *> &seq,
+			 const auto_vec<lvx_mem_iv> &ivs,
+			 HOST_WIDE_INT *step_out)
+{
+  unsigned n = seq.length ();
+  int best = -1;
+  HOST_WIDE_INT beststep = 0;
+  bool bestaffine = false;
+
+  *step_out = 0;
+  for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
+    {
+      HOST_WIDE_INT total = 0;
+      bool defd = false, bad = false, inaddr = false, affine = false;
+
+      for (unsigned i = 0; i < n && !bad; i++)
+	{
+	  HOST_WIDE_INT c;
+	  subrtx_iterator::array_type array;
+
+	  if (!NONDEBUG_INSN_P (seq[i]))
+	    continue;
+	  if (lvx_lms_regno_increment_p (seq[i], (unsigned) r, &c))
+	    { total += c; defd = true; continue; }
+	  if (reg_set_p (regno_reg_rtx[r], seq[i]))
+	    { bad = true; break; }
+	  FOR_EACH_SUBRTX (iter, array, PATTERN (seq[i]), NONCONST)
+	    if (MEM_P (*iter)
+		&& refers_to_regno_p ((unsigned) r, (unsigned) r + 1,
+				      XEXP (*iter, 0), NULL))
+	      {
+		inaddr = true;
+		if (i < ivs.length () && ivs[i].valid
+		    && ivs[i].sym != NULL_RTX && REG_P (ivs[i].sym)
+		    && REGNO (ivs[i].sym) == (unsigned) r)
+		  affine = true;
+	      }
+	}
+      if (bad || !defd || !inaddr || total <= 0)
+	continue;
+      if (best < 0 || (affine && !bestaffine))
+	best = r, beststep = total, bestaffine = affine;
+    }
+  *step_out = beststep;
+  return best;
+}
+
+/* THE MATERIALISED UNFOLD'S STATE, for the re-analysis that pipelines it and
+   for the rollback that undoes it.  7tricies.255m.  Reset per loop by
+   lvx_lms_pipeline_loop_floored; meaningful only while lvx_lms_unfold_did.
+
+   FACTOR is u.  REM says what the LAST TRIP needs: 0 when the count was a
+   constant multiple of u, so every copy of every trip is real; 1 when it was
+   a constant with a remainder, so copies 0 .. R-1 of the last trip are real
+   and the rest are surplus, which the emission resolves STATICALLY wherever
+   the constant trip is resolved (7tricies.236); 2 when it is a run-time
+   count, so the surplus is decided by the guard `iv + j * step < limit' on
+   each instance that can belong to the last trip.
+
+   LIMITREG holds `limit = iv0 + n * step', written in the preheader and read
+   by NOTHING in the body: the guards that read it are emitted with the
+   pipeline.  No liveness problem can therefore see a use of it, which is why
+   both reserved-set builders hold it by hand -- a pool that does not know
+   about it hands it to the colouring, and the first drain guard then tests
+   against a rotating name.  BASEREG and STEP are the collapsed induction
+   variable the guard tests, chosen by lvx_lms_unfold_emit_limit so that the
+   bound and the test agree on which register advances.  */
+static int lvx_lms_unfold_factor;
+static int lvx_lms_unfold_rem;
+static int lvx_lms_unfold_r;
+static int lvx_lms_unfold_limitreg = -1;
+static int lvx_lms_unfold_basereg = -1;
+static HOST_WIDE_INT lvx_lms_unfold_step;
+/* Set by the emission when the unfolded loop's pipeline was built.  A body
+   whose last trip is partial (REM != 0) is wrong code without one, and is
+   rolled back by lvx_lms_unfold_rollback.  */
+static bool lvx_lms_unfold_pipelined;
+/* WHY the re-analysis did not emit, kept for the rollback's report: the only
+   acceptable reason is register allocation, and the census has to be able to
+   say whether any other ever occurs.  */
+static const char *lvx_lms_unfold_nopipe_why = "";
+/* THE ROLLBACK RECORD: the original body's patterns in order, the counter's
+   initialisation and what it set before the rewrite, and every insn the
+   unfold put in the preheader.  */
+static auto_vec<rtx> lvx_lms_unfold_saved;
+static rtx_insn *lvx_lms_unfold_init_insn;
+static rtx lvx_lms_unfold_init_src;
+static auto_vec<rtx_insn *> lvx_lms_unfold_pre;
+
+static void
+lvx_lms_unfold_reset_state (void)
+{
+  lvx_lms_unfold_factor = 0;
+  lvx_lms_unfold_rem = 0;
+  lvx_lms_unfold_r = 0;
+  lvx_lms_unfold_limitreg = -1;
+  lvx_lms_unfold_basereg = -1;
+  lvx_lms_unfold_step = 0;
+  lvx_lms_unfold_pipelined = false;
+  lvx_lms_unfold_nopipe_why = "";
+  lvx_lms_unfold_saved.truncate (0);
+  lvx_lms_unfold_init_insn = NULL;
+  lvx_lms_unfold_init_src = NULL_RTX;
+  lvx_lms_unfold_pre.truncate (0);
+}
+
 /* Rewrite the displacement of the single MEM in PAT to BASE + DISP.  False if
    PAT does not hold exactly one MEM, which the caller has already established
    for the original but which copy_rtx cannot be assumed to preserve.  */
@@ -900,8 +1024,10 @@ lvx_lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
 
 static bool
 lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
+			   const auto_vec<rtx_insn *> &seq,
 			   const auto_vec<lvx_mem_iv> &ivs, int reg,
-			   bool apply, int *step_out, const char **why)
+			   bool apply, int *step_out, const char **why,
+			   int *base_out = NULL, rtx_insn **insn_out = NULL)
 {
   rtx cnt = NULL_RTX, base = NULL_RTX;
   basic_block entry = NULL;
@@ -912,24 +1038,32 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
 
   *step_out = 0;
   *why = "ok";
+  if (base_out)
+    *base_out = -1;
+  if (insn_out)
+    *insn_out = NULL;
   if (reg < 0)
     { *why = "no-register"; return false; }
 
-  /* The collapsed base and its step.  Every eligible loop has one
-     (7tricies.255l), and all references on one base carry the same step.  */
-  for (unsigned i = 0; i < ivs.length (); i++)
-    if (ivs[i].valid && ivs[i].sym != NULL_RTX && REG_P (ivs[i].sym))
-      { base = ivs[i].sym; step = ivs[i].step; break; }
-  if (base == NULL_RTX)
-    { *why = "no-base"; return false; }
+  /* The induction variable and its step: a collapsed base when there is
+     one, a replicated index otherwise (lvx_lms_unfold_guard_iv).  */
+  {
+    int b = lvx_lms_unfold_guard_iv (seq, ivs, &step);
+
+    if (b < 0)
+      { *why = "no-base"; return false; }
+    base = gen_rtx_REG (Pmode, (unsigned) b);
+  }
   if (step <= 0)
     { *why = "step-not-positive"; return false; }
   for (int q = 1; q <= 8; q++)
     if (step == ((HOST_WIDE_INT) 1 << q))
       { k = q; break; }
-  if (k < 0)
-    { *why = "step-not-a-scale"; return false; }	/* addx2 .. addx256 */
+  /* K < 0 -- a step that is not a scale -- refuses only the run-time form
+     below; a constant count folds `n * step' into an immediate.  */
   *step_out = (int) step;
+  if (base_out)
+    *base_out = (int) REGNO (base);
 
   for (unsigned i = 0; i < loop->num_nodes && cnt == NULL_RTX; i++)
     cnt = lvx_hwloop_pattern_reg (BB_END (body[i]));
@@ -958,13 +1092,32 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
 	  || REGNO (SET_DEST (set)) != REGNO (cnt))
 	continue;
 
-      pat = gen_rtx_SET (gen_rtx_REG (Pmode, (unsigned) reg),
-			 gen_rtx_PLUS (Pmode,
-				       gen_rtx_ASHIFT (Pmode,
-						       gen_rtx_REG (Pmode,
-								    REGNO (cnt)),
-						       GEN_INT (k)),
-				       gen_rtx_REG (Pmode, REGNO (base))));
+      if (CONST_INT_P (SET_SRC (set)))
+	{
+	  /* A CONSTANT COUNT: `limit = base + n * step', one add with an
+	     immediate, and the step need not be a scale.  Read from the
+	     initialisation BEFORE lvx_lms_unfold_divide_trip rewrites it,
+	     which the apply order guarantees.  */
+	  HOST_WIDE_INT n = INTVAL (SET_SRC (set));
+
+	  if (n <= 0 || n > HOST_WIDE_INT_MAX / step)
+	    { *why = "count-overflow"; return false; }
+	  pat = gen_rtx_SET (gen_rtx_REG (Pmode, (unsigned) reg),
+			     gen_rtx_PLUS (Pmode, gen_rtx_REG (Pmode, REGNO (base)),
+					   GEN_INT (n * step)));
+	}
+      else
+	{
+	  if (k < 0)
+	    { *why = "step-not-a-scale"; return false; }	/* addx2 .. addx256 */
+	  pat = gen_rtx_SET (gen_rtx_REG (Pmode, (unsigned) reg),
+			     gen_rtx_PLUS (Pmode,
+					   gen_rtx_ASHIFT (Pmode,
+							   gen_rtx_REG (Pmode,
+									REGNO (cnt)),
+							   GEN_INT (k)),
+					   gen_rtx_REG (Pmode, REGNO (base))));
+	}
       if (!apply)
 	{
 	  /* Recognise it without keeping it: a pattern the target cannot
@@ -980,6 +1133,8 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
       ni = emit_insn_after_noloc (pat, insn, entry);
       if (recog_memoized (ni) < 0)
 	{ delete_insn (ni); *why = "unrecognised"; return false; }
+      if (insn_out)
+	*insn_out = ni;
       return true;
     }
   *why = "noinit";
@@ -1012,13 +1167,18 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
 
 static bool
 lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
-			 bool apply, const char **why)
+			 bool apply, const char **why,
+			 rtx_insn **a_out = NULL, rtx_insn **b_out = NULL)
 {
   rtx cnt = NULL_RTX;
   rtx_insn *loopdo;
   int k = -1;
 
   *why = "ok";
+  if (a_out)
+    *a_out = NULL;
+  if (b_out)
+    *b_out = NULL;
   if (u < 2)
     { *why = "no-factor"; return false; }
   for (int q = 1; q <= 8; q++)
@@ -1089,6 +1249,10 @@ lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
 	*why = "unrecognised";
 	return false;
       }
+    if (a_out)
+      *a_out = a;
+    if (b_out)
+      *b_out = b;
   }
   return true;
 }
@@ -1191,18 +1355,26 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
 	{ *why = "runtime-trip"; return false; }
 
       *was = INTVAL (SET_SRC (set));
-      if (*was < u)
-	{ *why = "trip-below-u"; return false; }
-      if ((*was % u) != 0)
-	{ *why = "needs-remainder"; return false; }
-      *now = *was / u;
+      if (*was <= 0)
+	{ *why = "trip-nonpositive"; return false; }
+      /* ROUNDED UP, NOT DOWN (7tricies.255l): ceil (was / u) trips, of which
+	 the last may be partial -- its copies from `was - (now - 1) * u' on
+	 are surplus, and the emission suppresses them statically because
+	 the count is a constant (lvx_lms_unfold_r).  A count below u is one
+	 trip whose first WAS copies are real.  The two shapes are named
+	 apart so the census can still count them; neither refuses.  */
+      *now = (*was + u - 1) / u;
+      *why = (*was < u ? "ok-below-u" : (*was % u) != 0 ? "ok-rem" : "ok");
       if (!apply)
 	return true;
 
       /* validate_change / apply_change_group, as everywhere else in this pass:
 	 the counter's mode has to accept the smaller constant and the insn has
 	 to still recognise, and a refusal must leave the insn alone rather
-	 than half-rewritten.  */
+	 than half-rewritten.  The rewritten insn and its old source are kept
+	 for lvx_lms_unfold_rollback.  */
+      lvx_lms_unfold_init_insn = insn;
+      lvx_lms_unfold_init_src = SET_SRC (set);
       validate_change (insn, &SET_SRC (set), GEN_INT (*now), 1);
       if (!apply_change_group ())
 	{ *why = "rewrite-refused"; return false; }
@@ -2070,6 +2242,95 @@ lvx_lms_unfold_copy_of (rtx_insn *insn)
     return -1;
   uid = INSN_UID (insn);
   return uid < lvx_lms_unfold_copyof.length () ? lvx_lms_unfold_copyof[uid] : -1;
+}
+
+/* CAN THE LAST TRIP'S SURPLUS COPIES BE SUPPRESSED?  7tricies.255m.
+
+   The construction predicates, in the prologue, the leftover copy and the
+   drains, every instance of a copy j >= 1 that cannot be speculated -- a
+   store, a load that is not dismissible, a flag-raising FP operation under
+   -ftrapping-math, anything volatile -- and lets everything else of a surplus
+   copy execute on whatever its registers hold.  A surplus copy is an
+   iteration that does not exist: its loads read past the data (dismissibly,
+   or guarded), so every value it computes from them is garbage, and the
+   construction is sound exactly when NO VALUE COMPUTED IN THE LOOP IS READ
+   OUTSIDE IT.  Within the loop nothing is at risk: the copies after a
+   surplus one are surplus too, there is no iteration after the last trip,
+   and a store is guarded -- so even a value carried from copy to copy (a
+   recurrence feeding only stores) is harmless, because no real instance ever
+   reads what a surplus one wrote.  Across the exit everything is: a live-out
+   value is the one the LAST REAL iteration left, and that is copy R - 1 of
+   the last trip for an R the compiler does not know (or knows per loop, in
+   the static form), while the register after the loop holds copy u - 1's --
+   for a reduction `s += a[i]' that is garbage folded in, for a live-out
+   pointer or index, including the loop's own induction variable, it is the
+   value past the end.  So the condition is that the body define no register
+   live at the loop's exit, the doloop counter excepted (the hardware-loop
+   gate already guarantees it dead, lvx_hwloop_optimize's ITER_REG_USED).
+   lvx-mlir's remainder=guard declines the same shape -- "loops carrying a
+   value through the loop" -- and the agreement is not an accident: a
+   predicated surplus copy can suppress effects, not produce the right
+   value.
+
+   An earlier version of this test taint-propagated from the guarded
+   instructions and refused a carried value; that was both too weak (a
+   reduction whose load is dismissible has nothing non-speculatable to
+   propagate from, so it passed) and too strong (a carried value nothing
+   reads after the loop is fine).  Liveness at the exit is the whole of it.
+
+   Two more conditions come from the prefix: every instruction the guard
+   would take must RECOGNISE under a GUARD cond_exec, and the body must
+   carry no predication of its own, because the emission puts one prefix
+   beside a cycle's instances without re-checking the BCU budget the schedule
+   met without it.  TAGGED says whether only copies j >= 1 are candidates
+   (the materialised body) or every instruction is (the original, at the
+   gate).  Decided here, once, so the emission never discovers any of it
+   mid-way.  */
+
+static bool
+lvx_lms_unfold_guard_feasible_p (const auto_vec<rtx_insn *> &seq,
+				 const auto_vec<bool> &exitlive, bool tagged,
+				 const char **why, int *nguard_out)
+{
+  unsigned n = seq.length ();
+  int nguard = 0;
+
+  *why = "ok";
+  *nguard_out = 0;
+  for (unsigned i = 0; i < n; i++)
+    {
+      rtx_insn *insn = seq[i];
+
+      if (!NONDEBUG_INSN_P (insn) || JUMP_P (insn))
+	continue;
+      if (GET_CODE (PATTERN (insn)) == COND_EXEC)
+	{ *why = "predicated-body"; return false; }
+      if (i < exitlive.length () && exitlive[i])
+	{ *why = "exit-live"; return false; }
+      if (tagged && lvx_lms_unfold_copy_of (insn) < 1)
+	continue;
+      if (lvx_speculatable_p (insn))
+	continue;
+      {
+	/* The prefix must be accepted: a GUARD on a register tested against
+	   zero, as control.md's define_cond_exec takes it.  The register
+	   used here is a stand-in; recog does not care which GPR.  */
+	rtx cond = gen_rtx_LT (VOIDmode, gen_rtx_REG (Pmode, 1), const0_rtx);
+	rtx_insn *t;
+	bool ok;
+
+	start_sequence ();
+	t = emit_insn (gen_rtx_COND_EXEC (VOIDmode, cond,
+					  copy_rtx (PATTERN (insn))));
+	ok = recog_memoized (t) >= 0;
+	end_sequence ();
+	if (!ok)
+	  { *why = "unguardable-insn"; return false; }
+      }
+      nguard++;
+    }
+  *nguard_out = nguard;
+  return true;
 }
 
 static void
@@ -4366,6 +4627,12 @@ lvx_lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
 	if (r < FIRST_PSEUDO_REGISTER)
 	  SET_HARD_REG_BIT (*reserved, r);
     }
+  /* 7tricies.255m: the unfold's bound register is written in the preheader
+     and read only by guards the emission has not produced yet, so no
+     liveness problem can hold it; it is held here, and in HARD so that the
+     freeing below cannot release it.  */
+  if (lvx_lms_unfold_limitreg >= 0)
+    SET_HARD_REG_BIT (*reserved, lvx_lms_unfold_limitreg);
   hard = *reserved;
 
   for (unsigned i = 0; i < seq.length (); i++)
@@ -7128,6 +7395,12 @@ lvx_lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
 	if (r < FIRST_PSEUDO_REGISTER)
 	  SET_HARD_REG_BIT (*reserved, r);
     }
+  /* 7tricies.255m: the unfold's bound register is written in the preheader
+     and read only by guards the emission has not produced yet, so no
+     liveness problem can hold it; it is held here, and in HARD so that the
+     freeing below cannot release it.  */
+  if (lvx_lms_unfold_limitreg >= 0)
+    SET_HARD_REG_BIT (*reserved, lvx_lms_unfold_limitreg);
   hard = *reserved;
 
   for (unsigned i = 0; i < seq.length (); i++)
@@ -9919,6 +10192,12 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
 	if (NONDEBUG_INSN_P (i))
 	  dead.safe_push (i);
       }
+    /* THE ORIGINALS ARE KEPT, as patterns, for lvx_lms_unfold_rollback: the
+       body is wrong code until the pipeline that guards its last trip is
+       emitted, and the emission may yet refuse.  */
+    lvx_lms_unfold_saved.truncate (0);
+    for (unsigned q = 0; q < dead.length (); q++)
+      lvx_lms_unfold_saved.safe_push (copy_rtx (PATTERN (dead[q])));
 
     for (unsigned q = 0; q < built.length (); q++)
       {
@@ -9945,6 +10224,77 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
       delete_insn (dead[q]);
   }
   return true;
+}
+
+/* UNDO THE UNFOLD'S PREHEADER HALF: the count back to what it was, the bound
+   and the round-up gone.  Shared by the rollback and by the apply path, for
+   the case where a dry run passed and the apply did not.  */
+
+static void
+lvx_lms_unfold_restore_preheader (void)
+{
+  if (lvx_lms_unfold_init_insn != NULL && lvx_lms_unfold_init_src != NULL_RTX)
+    {
+      rtx set = single_set (lvx_lms_unfold_init_insn);
+      bool ok;
+
+      gcc_assert (set != NULL_RTX);
+      validate_change (lvx_lms_unfold_init_insn, &SET_SRC (set),
+		       lvx_lms_unfold_init_src, 1);
+      ok = apply_change_group ();
+      gcc_assert (ok);
+    }
+  for (unsigned q = 0; q < lvx_lms_unfold_pre.length (); q++)
+    if (lvx_lms_unfold_pre[q] != NULL)
+      delete_insn (lvx_lms_unfold_pre[q]);
+  lvx_lms_unfold_pre.truncate (0);
+  lvx_lms_unfold_init_insn = NULL;
+  lvx_lms_unfold_init_src = NULL_RTX;
+}
+
+/* UNDO THE UNFOLD.  7tricies.255m.
+
+   A body unfolded with a rounded-up count is wrong code until the pipeline
+   that suppresses its last trip's surplus is emitted, so the materialisation
+   is a TRANSACTION: when the re-analysis emits no pipeline the body goes back
+   to what it was and the loop is pipelined again at u = 1.  That is the
+   ladder's "not allocatable at u, try a smaller u" (7tricies.255f) in the one
+   place it can be acted on -- register allocation is the only reason the
+   emission is entitled to refuse here, and lvx_lms_pipeline_loop_floored
+   reports every other one by name, because any other is a defect to fix and
+   not a fallback to rely on.
+
+   The inverse of lvx_lms_unfold_materialise is the same operation with the
+   roles swapped -- delete what is before the latch, emit the saved originals
+   there -- then the preheader half.  The latch itself was never touched.  */
+
+static void
+lvx_lms_unfold_rollback (class loop *loop, basic_block *body)
+{
+  basic_block bb = body[0];
+  rtx_insn *latch = BB_END (bb);
+  auto_vec<rtx_insn *> dead;
+
+  gcc_assert (loop->num_nodes == 1 && latch != NULL && JUMP_P (latch));
+  for (rtx_insn *i = BB_HEAD (bb); i != NULL && i != latch; i = NEXT_INSN (i))
+    if (NONDEBUG_INSN_P (i))
+      dead.safe_push (i);
+  for (unsigned q = 0; q < dead.length (); q++)
+    delete_insn (dead[q]);
+  for (unsigned q = 0; q < lvx_lms_unfold_saved.length (); q++)
+    {
+      rtx_insn *ni = emit_insn_before_noloc (lvx_lms_unfold_saved[q], latch,
+					     bb);
+      gcc_assert (recog_memoized (ni) >= 0);
+    }
+  lvx_lms_unfold_restore_preheader ();
+  lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLD ROLLED BACK u=%d rem=%d:"
+		" %d insns deleted, %u restored, because %s\n",
+		current_function_name (), loop->num, lvx_lms_unfold_factor,
+		lvx_lms_unfold_rem, (int) dead.length (),
+		lvx_lms_unfold_saved.length (), lvx_lms_unfold_nopipe_why);
+  lvx_lms_unfold_reset_state ();
+  lvx_lms_unfold_copyof.truncate (0);
 }
 
 
@@ -11193,9 +11543,20 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
   for (unsigned i = 0; i < seq.length (); i++)
     if (JUMP_P (seq[i]) && (int) i != loopback)
       data_exit = true;
-  bool hwkern = (doloop && site->kunroll > 1 && lvx_lms_hwkern
+  /* 7tricies.255m: AN UNFOLDED LOOP WHOSE LAST TRIP IS PARTIAL NEEDS THE
+     EXIT-FREE COPY AT EVERY FACTOR.  Its surplus copies are suppressed by
+     guards in the prologue, the leftover copy and the drains, and the kernel
+     the hardware loop runs must carry none of them -- which is sound because
+     no non-speculatable instance of the exiting iteration can fall inside
+     it: the control arc from the loopback to every such instruction has
+     theta = 1 at distance 1, so a store of iteration L is dated no earlier
+     than the first cycle of L's slab, and the slab whose loopback exits is
+     by construction in the leftover copy.  At KUNROLL = 1 the structure is
+     the same with T = M - 1 trips and a leftover of one window.  */
+  bool uguard = (lvx_lms_unfold_did && lvx_lms_unfold_rem != 0);
+  bool hwkern = (doloop && (site->kunroll > 1 || uguard) && lvx_lms_hwkern
 		 && (!data_exit || lvx_lms_hwkern_dataexit));
-  if (doloop && site->kunroll > 1 && lvx_lms_hwkern && data_exit
+  if (doloop && (site->kunroll > 1 || uguard) && lvx_lms_hwkern && data_exit
       && !lvx_lms_hwkern_dataexit)
     lvx_lms_dump (";; lvx cms:   hwkern declined: a data-dependent exit"
 		  " (§7tricies.65), the kernel stays counted\n");
@@ -11426,6 +11787,106 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
     }
   if (hk)
     hk->const_trip = ctrip;
+
+  /* THE UNFOLD'S GUARDS: WHAT THEY NEED, DECIDED BEFORE ANYTHING IS TOUCHED.
+     7tricies.255m.  Two forms.  Under a constant trip the exiting iteration
+     is CT_LIVE_ITER and copies R .. u-1 of it are surplus, so their
+     non-speculatable instances are simply not emitted (the STATIC form).
+     Otherwise each such instance of a copy j >= 1 is predicated on
+     `iv + j * step < limit', computed into one scratch register beside it
+     (the DYNAMIC form): `g = iv - limit; g = g + j * step; GUARD (g < 0)'.
+     IV is the collapsed base's name for the instance's iteration, read off
+     the live range of the bump's own source operand, which is what every
+     reference of that iteration reads too.
+
+     The refusals here are those the gate could not ask -- a free register,
+     the exit-free copy having survived its own demotions -- and the one it
+     did ask (lvx_lms_unfold_guard_feasible_p) re-asked on this body.  */
+  int ugreg = -1, ubidx = -1, ubslot = -1, nuguard = 0, nudrop = 0;
+  rtx ulimit_rtx = NULL_RTX;
+  if (uguard)
+    {
+      *why = "the unfold's guard needs the exit-free copy, and hwkern was"
+	     " declined";
+      if (!hwkern && !ct_prolog)
+	return false;
+      if (!ctrip)
+	{
+	  unsigned HOST_WIDE_INT free_regs = avail;
+
+	  *why = "the unfold's guard has no bound register";
+	  if (lvx_lms_unfold_limitreg < 0 || lvx_lms_unfold_basereg < 0)
+	    return false;
+	  ulimit_rtx = gen_rtx_REG (Pmode, lvx_lms_unfold_limitreg);
+	  /* THE FIRST READ OF THE INDUCTION VARIABLE IN BODY ORDER is what
+	     holds its value at the start of the iteration, whether the
+	     variable is a collapsed base (one bump, after the last copy) or a
+	     replicated index (one increment per copy): every definition comes
+	     after it.  Its live range, at the instance's iteration, names the
+	     register the guard subtracts from.  */
+	  for (unsigned z = 0; z < seq.length () && ubidx < 0; z++)
+	    {
+	      HOST_WIDE_INT c;
+	      rtx *loc = NULL;
+
+	      if (!NONDEBUG_INSN_P (seq[z])
+		  || !refers_to_regno_p ((unsigned) lvx_lms_unfold_basereg,
+					 (unsigned) lvx_lms_unfold_basereg + 1,
+					 PATTERN (seq[z]), NULL))
+		continue;
+	      if (lvx_lms_regno_increment_p (seq[z],
+					     (unsigned) lvx_lms_unfold_basereg,
+					     &c))
+		loc = &XEXP (SET_SRC (PATTERN (seq[z])), 0);
+	      else
+		{
+		  subrtx_ptr_iterator::array_type array;
+		  FOR_EACH_SUBRTX_PTR (iter, array, &PATTERN (seq[z]), NONCONST)
+		    if (REG_P (**iter)
+			&& REGNO (**iter) == (unsigned) lvx_lms_unfold_basereg)
+		      { loc = *iter; break; }
+		}
+	      if (loc)
+		{
+		  ubidx = (int) z;
+		  ubslot = lvx_lms_reg_index (PATTERN (seq[z]), loc);
+		}
+	    }
+	  *why = "the unfold's guard cannot find a read of the base";
+	  if (ubidx < 0 || ubslot < 0)
+	    return false;
+	  /* A register no live range holds, as the hardware loop's own
+	     counter is found, less that counter and the bound.  */
+	  for (unsigned g = 0; g < lr.length (); g++)
+	    {
+	      lvx_lms_lrange_part *q = lr[g];
+	      for (int x = 0; x < LVX_LMS_MAX_KUNROLL; x++)
+		if (q->reg[x] >= 0 && q->reg[x] < 64)
+		  for (int t = 0; t < MAX (q->nregs, 1) && q->reg[x] + t < 64;
+		       t++)
+		    free_regs &= ~((unsigned HOST_WIDE_INT) 1
+				   << (q->reg[x] + t));
+	    }
+	  if (hwreg >= 0)
+	    free_regs &= ~((unsigned HOST_WIDE_INT) 1 << hwreg);
+	  free_regs &= ~((unsigned HOST_WIDE_INT) 1 << lvx_lms_unfold_limitreg);
+	  for (int r = 0; r < 64; r++)
+	    if ((free_regs >> r) & 1)
+	      {
+		ugreg = r;
+		break;
+	      }
+	  *why = "no free register for the unfold's guard";
+	  if (ugreg < 0)
+	    return false;
+	}
+      lvx_lms_dump (";; lvx cms:   unfold guards: %s form, R=%d live_iter=%d"
+		    " scratch=r%d limit=r%d base=r%d bump=%d/%d step="
+		    HOST_WIDE_INT_PRINT_DEC "\n",
+		    ctrip ? "static" : "dynamic", lvx_lms_unfold_r,
+		    ct_live_iter, ugreg, lvx_lms_unfold_limitreg,
+		    lvx_lms_unfold_basereg, ubidx, ubslot, lvx_lms_unfold_step);
+    }
 
   /* A SIDE EFFECT IN THE PROLOGUE IS NOT THE SAME AS A SPECULATED ONE.
      §7tricies.42.
@@ -12275,8 +12736,67 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	}
 
       /* An ordinary instruction: a copy, renamed for this iteration.  */
+      /* 7tricies.255m: AND, FOR A SURPLUS-CAPABLE COPY, GUARDED.  Every
+	 instance reaching here is outside the hardware loop -- the exit-free
+	 copy is emitted by its own walk below -- so a prefix here costs the
+	 loop once, not per trip.  */
+      int ucopy = uguard ? lvx_lms_unfold_copy_of (seq[i]) : -1;
+      bool ugd = (ucopy >= 1 && !lvx_speculatable_p (seq[i]));
+      rtx_insn *uafter = after;
+
+      if (ugd && ctrip)
+	{
+	  /* THE STATIC FORM: the exiting iteration is known, so a surplus
+	     copy's instance of it is not emitted at all, and every other
+	     instance is a real one.  */
+	  if (slots[q].iter == ct_live_iter && ucopy >= lvx_lms_unfold_r)
+	    {
+	      nudrop++;
+	      lvx_lms_dump (";; lvx cms:   unfold: surplus copy %d insn=%u"
+			    " iter=%d node %d not emitted\n", ucopy, i,
+			    slots[q].iter, nd);
+	      continue;
+	    }
+	  ugd = false;
+	}
+      if (ugd)
+	{
+	  /* THE DYNAMIC FORM.  The two computations are untagged on purpose:
+	     an untagged insn starts its own bundle (lvx_lms_own_blocks), so
+	     the chain g1 -> g2 -> GUARD is sequential, as the doloop early
+	     exit's decrement-then-branch already is.  */
+	  bool bdly = false;
+	  lvx_lms_lrange_part *bg
+	    = lvx_lms_lrange_of (lr, (unsigned) ubidx, ubslot, &bdly, NULL,
+				 NULL);
+	  int bname = bg ? lvx_lms_lrange_reg (bg, slots[q].iter, bdly)
+			 : lvx_lms_unfold_basereg;
+	  rtx g = gen_rtx_REG (Pmode, ugreg);
+	  rtx_insn *g1, *g2;
+
+	  *why = "the unfold's guard has no name for the base";
+	  if (bname < 0)
+	    return false;
+	  g1 = emit_insn_after_noloc (gen_rtx_SET (g,
+						  gen_rtx_MINUS (Pmode,
+								 gen_rtx_REG (Pmode,
+									      bname),
+								 ulimit_rtx)),
+				      after, NULL);
+	  g2 = emit_insn_after_noloc (gen_rtx_SET (g,
+						  gen_rtx_PLUS (Pmode, g,
+								GEN_INT ((HOST_WIDE_INT) ucopy
+									 * lvx_lms_unfold_step))),
+				      g1, NULL);
+	  *why = "the unfold's guard arithmetic does not recognise";
+	  if (recog_memoized (g1) < 0 || recog_memoized (g2) < 0)
+	    return false;
+	  uafter = g2;
+	  nemit += 2;
+	  nuguard++;
+	}
       rtx_insn *c
-	= emit_insn_after_noloc (copy_insn (PATTERN (seq[i])), after, NULL);
+	= emit_insn_after_noloc (copy_insn (PATTERN (seq[i])), uafter, NULL);
       int n = 0;
       /* RESOLVED ON THE ORIGINAL, APPLIED TO THE COPY.  copy_insn produces an
 	 insn DF has never seen, so the references are looked up on SEQ[I] and
@@ -12287,11 +12807,28 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  *why = "the renamed copy does not recognise";
 	  return false;
 	}
-      lvx_lms_group_tag (after, nd, slots[q].date,
+      if (ugd)
+	{
+	  /* Wrapped AFTER the renaming, which addresses registers by their
+	     position in the pattern: the condition's register would shift
+	     every position by one.  */
+	  rtx cond = gen_rtx_LT (VOIDmode, gen_rtx_REG (Pmode, ugreg),
+				 const0_rtx);
+
+	  *why = "the guarded copy does not recognise";
+	  if (!validate_change (c, &PATTERN (c),
+				gen_rtx_COND_EXEC (VOIDmode, cond, PATTERN (c)),
+				0))
+	    return false;
+	}
+      lvx_lms_group_tag (uafter, nd, slots[q].date,
 			     slots[q].iter * 65536 + (int) i);
       tail[nd] = c;
       nemit++;
     }
+  if (uguard)
+    lvx_lms_dump (";; lvx cms:   unfold guards: %d instances guarded, %d"
+		  " surplus instances dropped\n", nuguard, nudrop);
 
   /* THE EPILOGUE COPIES FOR THE LIVE-OUT LIVE RANGES.  §7tricies.63 and .66.
 
@@ -12866,6 +13403,10 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 					at, NULL);
 	    nemit++;
 	  }
+	else if (k2 == 1)
+	  /* 7tricies.255m: at KUNROLL = 1 the leftover copy has no counted
+	     exit to read R, so only the trip count is set up: T = M - 1.  */
+	  at = emit_insn_after_noloc (seq4[0], at, NULL), nemit++;
 	else
 	  for (int x = 0; x < 4; x++)
 	    at = emit_insn_after_noloc (seq4[x], at, NULL), nemit++;
@@ -15822,6 +16363,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   int ulimstep = 0;
   const char *ulimwhy = "notrun";
   const char *uroundwhy = "notrun";
+  int ubasereg = -1;
   /* A HARD REGISTER FOR THE GUARD'S INVARIANT BOUND, asked of the loop rather
      than inferred from a colouring.  7tricies.255l measured that the kernel's
      colouring leaves registers free; this asks the stronger question an emitter
@@ -16016,9 +16558,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  {
 	    lvx_lms_unfold_materialise (loop, body, seq, uivs, uroll, false,
 					&umins, &umdels, &umwhy);
-	    lvx_lms_unfold_emit_limit (loop, body, uivs, ubndreg, false,
+	    lvx_lms_unfold_emit_limit (loop, body, seq, uivs, ubndreg, false,
 				       &ulimstep, &ulimwhy);
 	    lvx_lms_unfold_round_up (loop, body, uroll, false, &uroundwhy);
+	    /* WHICH register the collapsed base IS, so the question of whether
+	       modulo expansion renames it can be answered against the rename
+	       map rather than reasoned about.  */
+	    for (unsigned z = 0; z < uivs.length (); z++)
+	      if (uivs[z].valid && uivs[z].sym != NULL_RTX
+		  && REG_P (uivs[z].sym))
+		{ ubasereg = (int) REGNO (uivs[z].sym); break; }
 	  }
 
 	/* STAGE 2.  Only for a payer: a loop the gain test declined has no
@@ -16095,6 +16644,15 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		     && bitmap_bit_p (df_get_live_in (exitbb),
 				      REGNO (SET_DEST (dl))));
     }
+  /* 7tricies.255m: WHETHER THE LAST TRIP'S SURPLUS CAN BE GUARDED, decided on
+     this body's graph.  On the original body it is part of the gate; on the
+     materialised body it is the emission's precondition, and the two must
+     agree.  */
+  const char *uguardwhy = "notrun";
+  int uguardn = 0;
+  const bool uguardok
+    = lvx_lms_unfold_guard_feasible_p (seq, exitlive, lvx_lms_unfold_did,
+				       &uguardwhy, &uguardn);
   /* The pool, as lvx_lms_lrange_reserved reserves before it knows the
      renaming: fixed registers, call-saved ones never touched, and anything
      live into the header -- less what the body defines, since those are the
@@ -16713,12 +17271,18 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   {
     bool uconst = (strcmp (utrip, "const") == 0);
 
+    /* THE GUARD'S OWN CONDITIONS ARE ASKED ONLY WHEN A GUARD IS NEEDED: a
+       constant count that is a multiple of the factor has no surplus, and
+       a reduction loop with such a count unfolds without one.  */
+    bool uneedguard = !uconst || (utripn % uladu) != 0;
+
     ufactorwhy
       = (uladu <= 1 ? "no-factor"
 	 : strcmp (ufbwhy, "ok") != 0 ? "body"
 	 : !lvx_lms_loop_is_hwloop ? "not-mapped"
 	 : !utripdiv ? "nocounter"
-	 : (uconst && utripn < uladu) ? "trip-below-u"
+	 : (uneedguard && !uguardok) ? uguardwhy
+	 : (uconst && utripn < uladu) ? "ok-below-u"
 	 : !uconst ? "ok-dyn"
 	 : (utripn % uladu) != 0 ? "ok-rem"
 	 : "ok");
@@ -16726,54 +17290,106 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       {
 	ufactor = uladu;
 	uremneed = (strcmp (ufactorwhy, "ok-dyn") == 0 ? 2
-		    : strcmp (ufactorwhy, "ok-rem") == 0 ? 1 : 0);
+		    : strcmp (ufactorwhy, "ok") == 0 ? 0 : 1);
       }
   }
 
   /* APPLY IT.  The first point in this pass where the unfold changes the
-     program rather than describing it.
+     program rather than describing it.  7tricies.255m.
 
-     ONLY UREMNEED == 0, and the restriction belongs HERE rather than in the
-     gate: the gate answers whether the LOOP can be unfolded, which `ok-rem'
-     and `ok-dyn' can, while this answers whether the EMITTER can do it yet,
-     which it cannot until the remainder loop and the runtime short-trip guard
-     are written.  Putting that distinction in the gate is what fe75c209962
-     corrected -- a compiler's incompleteness is not a property of the loop.
+     EVERY SHAPE THE GATE ADMITS, not only the exact constant multiple: the
+     count is rounded UP -- a constant rewritten to ceil (n / u), a run-time
+     one shifted after `limit = iv0 + n * step' has read it -- and the body is
+     replaced by its u copies with NOTHING ADDED TO IT.  The surplus copies of
+     the last trip are suppressed by the pipeline's emission, in the prologue,
+     the leftover copy and the drains, never in the kernel the hardware loop
+     runs (lvx_lms_emit_pipeline, "the unfold's guards").  So the body that
+     is scheduled is exactly the unfolded body, and the kernel carries no
+     guard code and no predicate computation.
 
-     THE TRIP COUNT GOES FIRST.  If it is divided and the body is then refused,
-     the loop runs count/u iterations of a single body -- wrong code.  Taken in
-     the other order a refused division leaves u copies with the original count,
-     equally wrong.  So the division is asked with apply=false first and only
-     applied once the body is known to be materialisable, which the dry run
-     beside it has already established for every eligible loop.
+     IT IS A TRANSACTION.  The unfolded body is correct only under that
+     pipeline, so the dry runs come first -- all of them, so nothing is
+     changed unless every step will succeed -- the apply follows in the
+     preheader's order (bound, then count, then body), and if the re-analysis
+     emits no pipeline the caller rolls the whole thing back and pipelines the
+     original at u = 1 (lvx_lms_unfold_rollback).
 
      AND THEN THIS ATTEMPT IS ABANDONED, not continued.  Everything analysed
      above -- seq, the arcs, the schedule, the plan -- describes the body that
-     has just been deleted.  The caller re-runs the loop from scratch, where the
-     gain test will see a body with no rounding left to divide and choose u = 1,
-     so there is no recursion; the counter guards that reasoning rather than
-     trusting it.  */
-  if (lvx_lms_unfold_emit && ufactor > 1 && uremneed == 0
-      && !lvx_lms_unfold_did)
+     has just been deleted.  The caller re-runs the loop from scratch, where
+     the gain test will see a body with no rounding left to divide and choose
+     u = 1, so there is no recursion; lvx_lms_unfold_did guards that reasoning
+     rather than trusting it.  */
+  if (lvx_lms_unfold_emit && ufactor > 1 && !lvx_lms_unfold_did)
     {
       HOST_WIDE_INT dwas = -1, dnow = -1;
-      const char *dwhy = NULL, *mwhy = NULL;
-      int mins = 0, mdels = 0;
+      const char *dwhy = "notrun", *mwhy = "notrun", *lwhy = "notrun";
+      const char *rwhy = "notrun";
+      int mins = 0, mdels = 0, lstep = 0, lbase = -1;
+      bool uconst2 = (strcmp (utrip, "const") == 0);
+      bool needlimit = false, ok;
       /* Collected here rather than carried from the stage-1 block: SEQ is
 	 still the source body at this point, so this is the same answer, and
 	 a fresh call cannot go stale against an edit in between.  */
       auto_vec<lvx_mem_iv> amivs;
 
       lvx_lms_collect_mem_ivs (loop, seq, amivs);
+      lvx_lms_unfold_reset_state ();
 
-      if (lvx_lms_unfold_divide_trip (loop, body, ufactor, false, &dwas, &dnow,
-				      &dwhy)
-	  && lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor, false,
-					 &mins, &mdels, &mwhy)
-	  && lvx_lms_unfold_divide_trip (loop, body, ufactor, true, &dwas,
-					 &dnow, &dwhy)
-	  && lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor, true,
-					 &mins, &mdels, &mwhy))
+      /* DRY RUNS.  */
+      ok = lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor, false,
+				       &mins, &mdels, &mwhy);
+      if (ok)
+	ok = (uconst2
+	      ? lvx_lms_unfold_divide_trip (loop, body, ufactor, false, &dwas,
+					    &dnow, &dwhy)
+	      : lvx_lms_unfold_round_up (loop, body, ufactor, false, &rwhy));
+      /* The bound is needed whenever the last trip can be partial: always
+	 for a run-time count, for a constant one unless it is a multiple.
+	 For the constant case it is kept even where the emission will
+	 resolve the surplus statically, because that resolution can be
+	 declined and the dynamic form is then what remains.  */
+      needlimit = ok && (!uconst2 || (dwas % ufactor) != 0);
+      if (ok && needlimit)
+	ok = lvx_lms_unfold_emit_limit (loop, body, seq, amivs, ubndreg, false,
+					&lstep, &lwhy, &lbase);
+
+      /* APPLY, in the order the preheader needs: the bound reads the count
+	 BEFORE the round-up rewrites it.  */
+      if (ok)
+	{
+	  rtx_insn *li = NULL, *ra = NULL, *rb = NULL;
+
+	  if (needlimit)
+	    {
+	      ok = lvx_lms_unfold_emit_limit (loop, body, seq, amivs, ubndreg,
+					      true, &lstep, &lwhy, &lbase, &li);
+	      if (li)
+		lvx_lms_unfold_pre.safe_push (li);
+	    }
+	  if (ok)
+	    ok = (uconst2
+		  ? lvx_lms_unfold_divide_trip (loop, body, ufactor, true,
+						&dwas, &dnow, &dwhy)
+		  : lvx_lms_unfold_round_up (loop, body, ufactor, true, &rwhy,
+					     &ra, &rb));
+	  if (ra)
+	    lvx_lms_unfold_pre.safe_push (ra);
+	  if (rb)
+	    lvx_lms_unfold_pre.safe_push (rb);
+	  if (ok)
+	    ok = lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor,
+					     true, &mins, &mdels, &mwhy);
+	  if (!ok)
+	    {
+	      /* A dry run passed and the apply did not.  The body is either
+		 untouched (the materialiser refuses before inserting) or
+		 fully rewritten, never half; the preheader is put back.  */
+	      lvx_lms_unfold_restore_preheader ();
+	      lvx_lms_unfold_saved.truncate (0);
+	    }
+	}
+      if (ok)
 	{
 	  /* How many insns carry a copy index, which is what the guard will
 	     read.  Counted from the table rather than assumed from MINS: the
@@ -16784,17 +17400,30 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  for (unsigned q = 0; q < lvx_lms_unfold_copyof.length (); q++)
 	    if (lvx_lms_unfold_copyof[q] >= 0)
 	      ntagged++;
+	  lvx_lms_unfold_factor = ufactor;
+	  lvx_lms_unfold_rem = (!uconst2 ? 2 : (dwas % ufactor) != 0 ? 1 : 0);
+	  lvx_lms_unfold_r = (uconst2
+			      ? (int) (dwas - (dnow - 1) * (HOST_WIDE_INT) ufactor)
+			      : 0);
+	  lvx_lms_unfold_limitreg = needlimit ? ubndreg : -1;
+	  lvx_lms_unfold_basereg = lbase;
+	  lvx_lms_unfold_step = lstep;
 	  lvx_lms_unfold_did = true;
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLDED u=%d trip "
+	  lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLDED u=%d trip %s "
 			HOST_WIDE_INT_PRINT_DEC " -> " HOST_WIDE_INT_PRINT_DEC
-			" body %d -> %d insns (%d tagged) -- re-analysing\n",
+			" rem=%d R=%d limit=r%d base=r%d step=%d body %d -> %d"
+			" insns (%d tagged) -- re-analysing\n",
 			current_function_name (), loop->num, ufactor,
-			dwas, dnow, mdels, mins, ntagged);
+			uconst2 ? "const" : "runtime", dwas, dnow,
+			lvx_lms_unfold_rem, lvx_lms_unfold_r,
+			lvx_lms_unfold_limitreg, lbase, lstep, mdels, mins,
+			ntagged);
 	  return;
 	}
       lvx_lms_dump (";; lvx cms: fn=%s loop %d unfold NOT applied:"
-		    " trip=%s body=%s\n", current_function_name (), loop->num,
-		    dwhy ? dwhy : "?", mwhy ? mwhy : "?");
+		    " body=%s trip=%s roundup=%s limit=%s\n",
+		    current_function_name (), loop->num, mwhy, dwhy, rwhy,
+		    lwhy);
     }
 
   /* The telling figure is not II against its lower bound but II against ONE
@@ -19004,6 +19633,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 						       plnodes, cgblocks,
 						       cglr, cgavail, &nemit,
 						       &iwhy, &hk);
+		    /* 7tricies.255m: the unfolded body has its pipeline, or
+		       the caller rolls it back.  */
+		    if (emitted && lvx_lms_unfold_did)
+		      lvx_lms_unfold_pipelined = true;
 		      /* THE LOAN IS MATERIALISED ONLY NOW.  §7tricies.256.
 			 The pipeline is emitted, so the registers it was
 			 lent are genuinely in use and must be preserved
@@ -19113,6 +19746,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 				current_function_name (), loop->num,
 				nbb - n_basic_blocks_for_fn (cfun));
 		}
+	      /* 7tricies.255m: the reason the unfolded body got no pipeline,
+		 for the rollback's report.  */
+	      if (lvx_lms_unfold_did && !emitted)
+		lvx_lms_unfold_nopipe_why = iwhy ? iwhy : "no reason given";
 	      lvx_lms_dump (";; lvx cms: fn=%s loop %d pipeline %s emitted=%d"
 			    " slots=%u\n", current_function_name (),
 			    loop->num, emitted ? "built" : iwhy, nemit,
@@ -19120,10 +19757,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    }
 
 	}
-      else if (dump_file)
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d codegen declined, %s\n",
-		      current_function_name (), loop->num,
-		      !site.preheader ? "no preheader" : "latch has no exit edge");
+      else
+	{
+	  if (lvx_lms_unfold_did)
+	    lvx_lms_unfold_nopipe_why = (!site.preheader ? "no preheader"
+					 : "latch has no exit edge");
+	  lvx_lms_dump (";; lvx cms: fn=%s loop %d codegen declined, %s\n",
+			current_function_name (), loop->num,
+			!site.preheader ? "no preheader"
+			: "latch has no exit edge");
+	}
     }
 
   /* LINEAGES over the omega = 0 subgraph, and the interference graph they give
@@ -19470,7 +20113,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
 		" uremneed=%d unodes=%d ubndreg=%d uguardregs=%d"
-		" umat=%s umins=%d umdels=%d ulim=%s ulimstep=%d uround=%s"
+		" umat=%s umins=%d umdels=%d ulim=%s ulimstep=%d uround=%s ubase=%d"
 		" utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
 		" utnow=" HOST_WIDE_INT_PRINT_DEC
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
@@ -19506,7 +20149,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
 		unodes, ubndreg, uguardregs,
-		umwhy, umins, umdels, ulimwhy, ulimstep, uroundwhy,
+		umwhy, umins, umdels, ulimwhy, ulimstep, uroundwhy, ubasereg,
 		utdivwhy, utwas, utnow,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
@@ -20079,6 +20722,7 @@ lvx_lms_pipeline_loop_floored (class loop *loop, basic_block *body)
     {
       lvx_lms_linear_retry_ii = 0;
       lvx_lms_unfold_did = false;
+      lvx_lms_unfold_reset_state ();
       /* Cleared per loop, so a stale tag cannot be read as a fresh one.  */
       lvx_lms_unfold_copyof.truncate (0);
       lvx_lms_pipeline_loop (loop, body);
@@ -20089,7 +20733,21 @@ lvx_lms_pipeline_loop_floored (class loop *loop, basic_block *body)
 	 unfolded twice however the gain test reads the new body.  */
       if (lvx_lms_unfold_did)
 	{
+	  lvx_lms_unfold_pipelined = false;
+	  lvx_lms_unfold_nopipe_why = "no reason recorded";
 	  lvx_lms_pipeline_loop (loop, body);
+	  /* 7tricies.255m: a body whose last trip is partial is correct only
+	     under the pipeline that suppresses the surplus.  Without one it
+	     goes back, and the loop is pipelined as it was -- the ladder's
+	     "try a smaller u", which register allocation is the only
+	     legitimate cause of; the rollback names the cause so that any
+	     other shows in the census as the defect it is.  An exact
+	     constant multiple (rem = 0) is correct unpipelined and stays.  */
+	  if (lvx_lms_unfold_rem != 0 && !lvx_lms_unfold_pipelined)
+	    {
+	      lvx_lms_unfold_rollback (loop, body);
+	      lvx_lms_pipeline_loop (loop, body);
+	    }
 	  break;
 	}
       if (lvx_lms_linear_retry_ii <= 0 || k >= LVX_LMS_MAX_LINEAR_RETRIES)
