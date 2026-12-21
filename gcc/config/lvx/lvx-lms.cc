@@ -1062,7 +1062,8 @@ static bool
 lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 			   const auto_vec<lvx_mem_iv> &ivs, int u,
 			   auto_vec<rtx_insn *> *out, int *ncoll,
-			   int *nforeign, const char **why, int level)
+			   int *nforeign, const char **why, int level,
+			   auto_vec<int> *ocopy_out = NULL)
 {
   unsigned n = seq.length ();
   auto_vec<unsigned> bases;	/* base regnos that CAN be collapsed */
@@ -1313,6 +1314,9 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 	  || got != want)
 	{ *why = "read-back"; return false; }
     }
+
+  if (ocopy_out != NULL)
+    ocopy_out->safe_splice (ocopy);
 
   /* Check 3: the count is u copies less the collapsed increments, plus one
      bump per collapsed base.  */
@@ -1801,6 +1805,54 @@ static bool lvx_lms_loop_is_hwloop;
 /* Set when the unfold has transformed the loop, so the caller re-analyses it
    instead of continuing on an analysis of a body that no longer exists.  */
 static bool lvx_lms_unfold_did;
+
+/* WHICH UNFOLD COPY EACH MATERIALISED INSN CAME FROM, indexed by INSN_UID, and
+   -1 for everything else.  The guard of 7tricies.255l cannot be written without
+   it: it predicates the DRAIN's instances of the last trip, and deciding which
+   predicate an instance takes means knowing which copy j its insn belongs to.
+
+   THE RE-ANALYSIS IS WHY THIS HAS TO EXIST.  The materialiser deletes the
+   original body, inserts u copies and abandons the attempt so the loop is
+   analysed again; the second analysis sees one larger body and nothing that
+   says where its instructions came from.  The schedule's own bookkeeping does
+   not help -- lvx_lms_slot carries insn, iter, date and node, which tells a
+   drain instance from a kernel one but says nothing about the unfold.
+
+   A table rather than a REG_NOTE because a note kind is a change to generic
+   GCC's reg-notes.def for one target's transformation.  Keyed by uid because
+   the insns persist across the re-entry, which is within one
+   lvx_lms_pipeline_loop_floored call; cleared per loop so a stale entry cannot
+   be read as a fresh one.  */
+static auto_vec<int> lvx_lms_unfold_copyof;
+
+static void
+lvx_lms_unfold_tag_copy (rtx_insn *insn, int copy)
+{
+  unsigned uid = INSN_UID (insn);
+
+  if (uid >= lvx_lms_unfold_copyof.length ())
+    {
+      unsigned was = lvx_lms_unfold_copyof.length ();
+
+      lvx_lms_unfold_copyof.safe_grow (uid + 64);
+      for (unsigned q = was; q < lvx_lms_unfold_copyof.length (); q++)
+	lvx_lms_unfold_copyof[q] = -1;
+    }
+  lvx_lms_unfold_copyof[uid] = copy;
+}
+
+/* The copy INSN belongs to, or -1 if it is not a materialised unfold copy.  */
+
+static int
+lvx_lms_unfold_copy_of (rtx_insn *insn)
+{
+  unsigned uid;
+
+  if (insn == NULL)
+    return -1;
+  uid = INSN_UID (insn);
+  return uid < lvx_lms_unfold_copyof.length () ? lvx_lms_unfold_copyof[uid] : -1;
+}
 
 static void
 lvx_lms_resources_sub_prefix (struct lvx_sched_resources *resources,
@@ -9533,15 +9585,16 @@ lvx_lms_jump_exit_dest (const struct lvx_lms_site *site, rtx_insn *jmp)
    because that is the predicate this file already tests BB_END with, and
    cfgbuild.h is not included here.  */
 
-static void
+static rtx_insn *
 lvx_lms_emit_at_block_end (rtx pat, basic_block bb)
 {
   rtx_insn *last = BB_END (bb);
 
+  /* Returns the insn it made, which the unfold's materialiser needs so it can
+     record which copy the instruction came from (lvx_lms_unfold_tag_copy).  */
   if (last != NULL && JUMP_P (last))
-    emit_insn_before_noloc (pat, last, bb);
-  else
-    emit_insn_after_noloc (pat, last, bb);
+    return emit_insn_before_noloc (pat, last, bb);
+  return emit_insn_after_noloc (pat, last, bb);
 }
 
 /* MATERIALISE THE UNFOLDED BODY IN THE LOOP -- stage 2's builder emitting into
@@ -9579,6 +9632,7 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
 			    const char **why)
 {
   auto_vec<rtx_insn *> built;
+  auto_vec<int> ocopy;
   int ncoll = 0, nforeign = 0, ndrop = 0, njump = 0;
   const char *bwhy = "ok";
   basic_block bb;
@@ -9597,7 +9651,7 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
     { *why = "no-doloop-latch"; return false; }
 
   if (!lvx_lms_unfold_build_body (seq, ivs, u, &built, &ncoll, &nforeign,
-				  &bwhy, 3))
+				  &bwhy, 3, &ocopy))
     { *why = bwhy; return false; }
 
   /* Count first, so a refusal after this point cannot leave the block half
@@ -9657,7 +9711,15 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
 	    njump++;
 	    continue;
 	  }
-	lvx_lms_emit_at_block_end (copy_rtx (PATTERN (built[q])), bb);
+	{
+	  rtx_insn *ni = lvx_lms_emit_at_block_end (copy_rtx (PATTERN (built[q])),
+						    bb);
+
+	  /* OCOPY[q] is which copy this instruction came from, which the guard
+	     needs and nothing downstream could otherwise recover.  */
+	  if (ni != NULL)
+	    lvx_lms_unfold_tag_copy (ni, ocopy[q]);
+	}
       }
     if (njump != 1)
       { *why = "unexpected-jumps"; return false; }
@@ -16484,12 +16546,21 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  && lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor, true,
 					 &mins, &mdels, &mwhy))
 	{
+	  /* How many insns carry a copy index, which is what the guard will
+	     read.  Counted from the table rather than assumed from MINS: the
+	     tag is applied at insertion and a miscount here would be the
+	     guard silently predicating the wrong instances.  */
+	  int ntagged = 0;
+
+	  for (unsigned q = 0; q < lvx_lms_unfold_copyof.length (); q++)
+	    if (lvx_lms_unfold_copyof[q] >= 0)
+	      ntagged++;
 	  lvx_lms_unfold_did = true;
 	  lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLDED u=%d trip "
 			HOST_WIDE_INT_PRINT_DEC " -> " HOST_WIDE_INT_PRINT_DEC
-			" body %d -> %d insns -- re-analysing\n",
+			" body %d -> %d insns (%d tagged) -- re-analysing\n",
 			current_function_name (), loop->num, ufactor,
-			dwas, dnow, mdels, mins);
+			dwas, dnow, mdels, mins, ntagged);
 	  return;
 	}
       lvx_lms_dump (";; lvx cms: fn=%s loop %d unfold NOT applied:"
@@ -19778,6 +19849,8 @@ lvx_lms_pipeline_loop_floored (class loop *loop, basic_block *body)
     {
       lvx_lms_linear_retry_ii = 0;
       lvx_lms_unfold_did = false;
+      /* Cleared per loop, so a stale tag cannot be read as a fresh one.  */
+      lvx_lms_unfold_copyof.truncate (0);
       lvx_lms_pipeline_loop (loop, body);
       /* The unfold transformed the body and abandoned its attempt; everything
 	 that attempt analysed described the body it replaced, so the loop is
