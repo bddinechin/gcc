@@ -986,6 +986,99 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
   return false;
 }
 
+/* ROUND THE TRIP COUNT UP: counter = (counter + u - 1) >> log2 u.
+
+   The other half of 7tricies.255l's trip arithmetic.  Emitted as instructions
+   after the counter's initialisation rather than folded into it, which is
+   uniform across a constant and a run-time count and costs one instruction in a
+   block that runs once.
+
+   THE ORDER IS INIT, LIMIT, ROUND-UP, LOOPDO, and three of those constraints
+   are load-bearing:
+
+     - the round-up must FOLLOW lvx_lms_unfold_emit_limit, because the bound is
+       `iv0 + n * step' for the ORIGINAL n and this overwrites n;
+     - the round-up must PRECEDE the LOOPDO, because reorg_loops put the LOOPDO
+       in this same block and it READS the counter -- which is the only reason
+       rewriting the counter does anything.  Appending at the end of the block
+       would put the division after its only consumer and change nothing, while
+       looking exactly like a correct transformation;
+     - nothing else may read the counter in between, which holds because the
+       span between the initialisation and the LOOPDO is the preheader.
+
+   NOT SOUND ON ITS OWN.  A rounded-up count with unguarded copies runs up to
+   u - 1 iterations too many, so this is emitted only together with the drain
+   guard and never alone.  */
+
+static bool
+lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
+			 bool apply, const char **why)
+{
+  rtx cnt = NULL_RTX;
+  rtx_insn *loopdo;
+  int k = -1;
+
+  *why = "ok";
+  if (u < 2)
+    { *why = "no-factor"; return false; }
+  for (int q = 1; q <= 8; q++)
+    if (u == (1 << q))
+      { k = q; break; }
+  if (k < 0)
+    { *why = "factor-not-a-power-of-two"; return false; }
+
+  for (unsigned i = 0; i < loop->num_nodes && cnt == NULL_RTX; i++)
+    cnt = lvx_hwloop_pattern_reg (BB_END (body[i]));
+  if (cnt == NULL_RTX)
+    { *why = "nocounter"; return false; }
+
+  /* The consumer this must precede.  Its absence means the loop was not
+     mapped, which the gate already refuses -- asked again so this function
+     cannot be called into a wrong order by a later caller.  */
+  loopdo = lvx_lms_find_loopdo (loop);
+  if (loopdo == NULL)
+    { *why = "not-mapped"; return false; }
+
+  if (!apply)
+    {
+      rtx_insn *a, *b;
+      bool ok;
+
+      start_sequence ();
+      a = emit_insn (gen_rtx_SET (cnt, gen_rtx_PLUS (GET_MODE (cnt), cnt,
+						     GEN_INT (u - 1))));
+      b = emit_insn (gen_rtx_SET (cnt, gen_rtx_LSHIFTRT (GET_MODE (cnt), cnt,
+							 GEN_INT (k))));
+      ok = (recog_memoized (a) >= 0 && recog_memoized (b) >= 0);
+      end_sequence ();
+      if (!ok)
+	{ *why = "unrecognised"; return false; }
+      return true;
+    }
+
+  {
+    basic_block bb = BLOCK_FOR_INSN (loopdo);
+    rtx_insn *a, *b;
+
+    a = emit_insn_before_noloc (gen_rtx_SET (cnt,
+					     gen_rtx_PLUS (GET_MODE (cnt), cnt,
+							   GEN_INT (u - 1))),
+				loopdo, bb);
+    b = emit_insn_before_noloc (gen_rtx_SET (cnt,
+					     gen_rtx_LSHIFTRT (GET_MODE (cnt),
+							       cnt, GEN_INT (k))),
+				loopdo, bb);
+    if (recog_memoized (a) < 0 || recog_memoized (b) < 0)
+      {
+	delete_insn (a);
+	delete_insn (b);
+	*why = "unrecognised";
+	return false;
+      }
+  }
+  return true;
+}
+
 /* DIVIDE THE TRIP COUNT BY U, which is half the unfold's trip arithmetic -- the
    other half is dropping copies 0 .. u-2's latch test, and on LVX that is the
    same thing seen from the body rather than from the count, because doloop_end
@@ -15714,6 +15807,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      counter still answer.  */
   int ulimstep = 0;
   const char *ulimwhy = "notrun";
+  const char *uroundwhy = "notrun";
   /* A HARD REGISTER FOR THE GUARD'S INVARIANT BOUND, asked of the loop rather
      than inferred from a colouring.  7tricies.255l measured that the kernel's
      colouring leaves registers free; this asks the stronger question an emitter
@@ -15910,6 +16004,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 					&umins, &umdels, &umwhy);
 	    lvx_lms_unfold_emit_limit (loop, body, uivs, ubndreg, false,
 				       &ulimstep, &ulimwhy);
+	    lvx_lms_unfold_round_up (loop, body, uroll, false, &uroundwhy);
 	  }
 
 	/* STAGE 2.  Only for a payer: a loop the gain test declined has no
@@ -19361,7 +19456,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		" utrip=%s utripn=" HOST_WIDE_INT_PRINT_DEC " utripcode=%d"
 		" uremain=%d utripdiv=%d uexits=%d ufactor=%d ufactorwhy=%s"
 		" uremneed=%d unodes=%d ubndreg=%d uguardregs=%d"
-		" umat=%s umins=%d umdels=%d ulim=%s ulimstep=%d"
+		" umat=%s umins=%d umdels=%d ulim=%s ulimstep=%d uround=%s"
 		" utdiv=%s utwas=" HOST_WIDE_INT_PRINT_DEC
 		" utnow=" HOST_WIDE_INT_PRINT_DEC
 		" uplan=%s uplanslots=%d uplanblocks=%d uplanexep=%d"
@@ -19397,7 +19492,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   only a refinement of.  */
 		utripdiv, uexits, ufactor, ufactorwhy, uremneed,
 		unodes, ubndreg, uguardregs,
-		umwhy, umins, umdels, ulimwhy, ulimstep,
+		umwhy, umins, umdels, ulimwhy, ulimstep, uroundwhy,
 		utdivwhy, utwas, utnow,
 		uplanok ? "ok" : uplanwhy, uplanslots, uplanblocks, uplanexep,
 		ltunref,
