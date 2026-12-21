@@ -1032,25 +1032,26 @@ lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
   if (cnt == NULL_RTX)
     { *why = "nocounter"; return false; }
 
-  /* THE INSERTION POINT, not a re-asked eligibility question.  The add and the
-     shift go BEFORE the LOOPDO, so its absence means there is nothing to insert
-     before and the dereference below would be of null.  An earlier version of
-     this comment called it a guard against a later caller getting the ORDER
-     wrong, which conflates two different things: order is enforced by inserting
-     before this insn, not by testing for it.
+  /* THE INSERTION POINT.  The add and the shift go BEFORE the LOOPDO, so the
+     CALL is necessary -- the function needs the insn, which a boolean from the
+     gate could not supply -- but the null TEST is not: the gate set
+     lvx_lms_loop_is_hwloop from this same callback before the bounds, the
+     factor's verdict requires it, and nothing between removes the LOOPDO (the
+     materialiser touches only the body block, the bound emission only inserts).
 
-     The distinction matters because a check that merely duplicates the gate's
-     `not-mapped' would be a liability.  If the gate were relaxed to admit an
-     unmapped software doloop -- a reasonable extension, since such a loop keeps
-     a real decrement-and-branch that could be rewritten directly -- a duplicate
-     here would silently refuse while the gate said ok, and the refusal would
-     read as "this loop cannot be unfolded" rather than "this path is not
-     implemented".  That is fe75c209962's conflation one layer down, and
-     CLAUDE.md's lesson from ISSUE/IWORD: check a derived condition twice and
-     the second copy goes stale.  */
+     So this is an ASSERTION, and is written as one.  Two earlier versions of
+     this comment justified a refusal here -- first as defending a later caller's
+     ORDERING, which is enforced by inserting before this insn rather than by
+     testing for it, then as preventing a null dereference, which the caller
+     already makes unreachable.  Both were wrong, and a redundant check written
+     as a silent refusal is the worst form of one: returning a reason string
+     makes it indistinguishable from an eligibility verdict, so if the gate were
+     later relaxed to admit an unmapped software doloop this would refuse while
+     the gate said ok, reading as "cannot be unfolded" rather than "not
+     implemented".  An assertion fails loudly instead, which is what a violated
+     precondition deserves.  */
   loopdo = lvx_lms_find_loopdo (loop);
-  if (loopdo == NULL)
-    { *why = "not-mapped"; return false; }
+  gcc_assert (loopdo != NULL);
 
   if (!apply)
     {
@@ -9850,7 +9851,7 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
 {
   auto_vec<rtx_insn *> built;
   auto_vec<int> ocopy;
-  int ncoll = 0, nforeign = 0, ndrop = 0, njump = 0;
+  int ncoll = 0, nforeign = 0, njump = 0;
   const char *bwhy = "ok";
   basic_block bb;
   rtx_insn *latch;
