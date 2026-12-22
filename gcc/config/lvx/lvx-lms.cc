@@ -13845,6 +13845,15 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		  }
 		lvx_lms_dump (" bb%d:%u/%d@%dX->bb%d", cur->index, i,
 			      slots[q].iter, slots[q].date, target->index);
+		/* §7tricies.269: THE EXIT-FREE COPY IS OWNED.  Its instances
+		   carry their kernel node and cycle like the counted kernel's,
+		   so lvx_lms_own_blocks marks its blocks and the modulo
+		   schedule's cycles are its bundles.  Until now it was never
+		   tagged and SCHED2 rescheduled the hardware loop's body --
+		   dyntrip's g: 24 bundles for a kernel of 16 cycles.  The
+		   author's rule: the unrolled kernel must not be rescheduled.  */
+		lvx_lms_group_tag (at, nd, slots[q].date,
+				   slots[q].iter * 65536 + (int) i);
 		nemit++;
 		nx++;
 
@@ -13869,6 +13878,8 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	      return false;
 	    lvx_lms_dump (" bb%d:%u/%d@%d", cur->index, i, slots[q].iter,
 			  slots[q].date);
+	    lvx_lms_group_tag (at, nd, slots[q].date,
+			       slots[q].iter * 65536 + (int) i);	/* §7tricies.269 */
 	    at = c;
 	    nemit++;
 	    nk++;
