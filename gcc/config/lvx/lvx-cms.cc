@@ -1343,9 +1343,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	     a failed projection actually accused.  */
 	  if (lvx_cms_squeak == 1 && culprit[i] > 0 && slack[i] > 0)
 	    move = true;
-	  else if (lvx_cms_squeak == 2
-		   && lvx_cms_release_policy != 0
-		   && lvx_cms_release_policy != 3)
+	  else if (lvx_cms_squeak == 2 && lvx_cms_release_policy != 0)
 	    move = (culprit[i] > 0 && slack[i] > 0);
 	  /* Its ALAP when moved.  When not moved, back to the MCRL date under
 	     the persistent-base reading and to nothing under the pass-0 one. */

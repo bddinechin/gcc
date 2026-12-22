@@ -6061,44 +6061,6 @@ lvx_hwloop_pattern_reg (rtx_insn *insn)
   return reg;
 }
 
-/* THE doloop_end INSNS THE MAPPING HAS CONSUMED, by UID.
-
-   The pipeliner runs AFTER reorg_loops and copies the latch into its kernel,
-   so the kernel's closing doloop_end is one the mapping never saw -- and
-   doloop_end_<mode>'s register alternative prints `# loopdo end'
-   unconditionally, so an unmapped one emits no loop-back at all.  The
-   kernel's copy is therefore either relinked onto the inherited LOOPDO
-   (lvx_hwloop_relink) or rewritten into a branch loop
-   (lvx_hwloop_unmap_end), and this set says which doloop_ends a LOOPDO
-   drives.
-
-   A mapped doloop_end must never be handed to hw-doloop again: declining in
-   lvx_hwloop_optimize calls `fail', and lvx_hwloop_fail REWRITES the
-   doloop_end into a decrement and a branch, destroying the working hardware
-   loop.  The mark cannot live in lvx_hwloop_pattern_reg itself, because
-   lvx_lms_doloop_trip_count calls that same function to find the counter of
-   a loop that IS mapped, so blinding it there would blind LMS's own
-   trip-count detection.  */
-static bitmap lvx_hwloop_mapped_ends;
-
-static void
-lvx_hwloop_mark_mapped (rtx_insn *insn)
-{
-  if (insn == NULL)
-    return;
-  if (lvx_hwloop_mapped_ends == NULL)
-    lvx_hwloop_mapped_ends = BITMAP_ALLOC (NULL);
-  bitmap_set_bit (lvx_hwloop_mapped_ends, INSN_UID (insn));
-}
-
-static bool
-lvx_hwloop_mapped_p (rtx_insn *insn)
-{
-  return (insn != NULL
-	  && lvx_hwloop_mapped_ends != NULL
-	  && bitmap_bit_p (lvx_hwloop_mapped_ends, INSN_UID (insn)));
-}
-
 static int lvx_loopend_marker (rtx_insn *);
 static void lvx_loopend_set_marker (rtx_insn *, int);
 
@@ -6377,11 +6339,6 @@ lvx_hwloop_optimize (hwloop_info loop)
      unmapped doloop_end keeps 0 and prints the plain `# loopdo end' it always
      did.  */
   lvx_loopend_set_marker (loop->loop_end, endnum);
-
-  /* TAKEN.  Recorded so that no later pass maps it again -- and recorded on
-     loop_end rather than on the loop, because that insn is what
-     `end_pattern_reg' is handed.  */
-  lvx_hwloop_mark_mapped (loop->loop_end);
   return true;
 }
 
@@ -6390,9 +6347,8 @@ lvx_hwloop_optimize (hwloop_info loop)
 
    Kept in a table keyed by the terminator's UID rather than in an operand of
    the pattern: an extra operand changes `gen_doloop_end_*''s arity, and its
-   two callers would then have to construct the match_scratch by hand.  The
-   same idiom as `lvx_hwloop_mapped_ends' beside it, and for the same span --
-   written when the loop is mapped, read when it is emitted, both within one
+   two callers would then have to construct the match_scratch by hand.
+   Written when the loop is mapped, read when it is emitted, both within one
    function.  Allocated fresh per function, because the default obstack is
    released between functions and a stale pointer segfaults.  */
 
@@ -6518,9 +6474,8 @@ lvx_hwloop_relink (rtx_insn *loopdo, rtx_insn *closing, basic_block before,
   emit_insn_after_noloc (gen_lvx_loopdo (cnt, GEN_INT (endnum)), at, ldbb);
   delete_insn (loopdo);
 
-  /* The marker and the mapped bit move to the closing copy.  */
+  /* The marker moves to the closing copy.  */
   lvx_loopend_set_marker (closing, endnum);
-  lvx_hwloop_mark_mapped (closing);
 
   /* And the counter is what the software loop would have left: 0.  ON THE
      KERNEL'S FALL-THROUGH EDGE, not in the block it reaches: the main
@@ -14062,14 +14017,6 @@ static void
 lvx_machine_dependent_reorg (void)
 {
   compute_bb_for_insn ();
-
-  /* PER FUNCTION, because the mark is keyed on INSN_UID -- and ALLOCATED
-     FRESH rather than cleared.  The default bitmap obstack is released
-     between functions, so the static pointer from the previous function
-     names freed memory and `bitmap_clear' on it would segfault inside
-     bitmap_elt_clear_from.  The old pointer is dropped unread; the storage
-     goes with its obstack.  */
-  lvx_hwloop_mapped_ends = BITMAP_ALLOC (NULL);
 
   /* Superblock formation for inner loops.  Speed only: it trades layout and
      a forwarder block or two for scheduling freedom, which is not what -Os
