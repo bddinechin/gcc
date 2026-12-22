@@ -532,7 +532,7 @@ lvx_lms_region_start_p (basic_block bb)
 /* Seed insn_cycle and the HEAD/START/STOP flags for the owned blocks from the
    modes, so that NOTHING downstream needs a special case: the emission's STOP
    path keeps its (stalled) note and its prev_cycle tracking, and
-   lvx_fix_debug_for_bundles keeps the non-selective path it already has.
+   lvx_cfi_notes_for_bundles reads them like any other bundle.
    A parallel mode-reading path in the emission would have to duplicate all
    of that and could disagree with it.
 
@@ -2616,7 +2616,32 @@ lvx_accumulator_bypass_p (rtx_insn *prod_insn, rtx_insn *cons_insn)
 
 /* scheduling.md }}} */
 
-/* Debug info and Bundle Interactions {{{ */
+/* Call-frame information and bundles {{{ */
+
+/* CALL-FRAME INFORMATION ACROSS BUNDLES.
+
+   dwarf2cfi runs after this reorg and reads the insn stream SEQUENTIALLY: a
+   frame-related insn (a callee-save store, the stack adjustment, the frame
+   pointer set) carries REG_CFA_* notes, and each note changes the unwind
+   row at that insn's address.  A bundle is one address, and inside it every
+   operand is read before any result is written.  Two things therefore have
+   to be put right once the bundles are known, and lvx_cfi_notes_for_bundles
+   does both at the end of the reorg:
+
+   - a row cannot change in the middle of a bundle, so every CFA note of a
+     bundle is moved onto its last insn and only that insn stays
+     frame-related (lvx_cfi_notes_to_bundle_end).  A frame-related store
+     that carries no note -- the argument-register saves of
+     builtin_saveregs are emitted before the frame is laid out -- gets a
+     REG_CFA_OFFSET made from its own pattern;
+
+   - a save bundled with, or scheduled across, the insn that moves the CFA
+     between the stack and the frame pointer reads the OLD base, while its
+     note names whichever base sequential order had made current.  Walking
+     the bundles in layout order with the CFA register tracked from the
+     REG_CFA_DEF_CFA notes, a REG_CFA_OFFSET whose store addresses the other
+     base is rewritten to the current one at the equivalent offset
+     (lvx_cfi_notes_rebase, lvx_swap_fp_sp_in_note).  */
 
 /* Used during CFA note fixups.  When a FRAME_RELATED_P insn is being
    moved around a CFA-defining insn, its CFA NOTE must be changed
@@ -2659,7 +2684,7 @@ lvx_swap_fp_sp_in_note (rtx note, rtx old_base)
 }
 
 static void
-lvx_fix_debug_for_bundle_1 (rtx_insn *start_insn, rtx_insn *stop_insn)
+lvx_cfi_notes_to_bundle_end (rtx_insn *start_insn, rtx_insn *stop_insn)
 {
   /* Start from the end so that NOTEs will be added in the correct order. */
   rtx_insn *insn = stop_insn;
@@ -2718,8 +2743,8 @@ lvx_fix_debug_for_bundle_1 (rtx_insn *start_insn, rtx_insn *stop_insn)
 }
 
 static unsigned
-lvx_fix_debug_for_bundle_2 (rtx_insn *start_insn, rtx_insn *stop_insn,
-			    unsigned cur_cfa_reg)
+lvx_cfi_notes_rebase (rtx_insn *start_insn, rtx_insn *stop_insn,
+		      unsigned cur_cfa_reg)
 {
   rtx_insn *insn = start_insn;
   bool last_do = false;
@@ -2783,7 +2808,7 @@ lvx_fix_debug_for_bundle_2 (rtx_insn *start_insn, rtx_insn *stop_insn,
   return cur_cfa_reg;
 }
 
-/* Debug info and Bundle Interactions }}} */
+/* Call-frame information and bundles }}} */
 
 /* Split big RTX moves {{{ */
 
@@ -7658,9 +7683,8 @@ lvx_expand_builtin_saveregs (void)
 					      LVX_ARGUMENT_POINTER_REGNO +
 					      regno));
       RTX_FRAME_RELATED_P (insn) = 1;
-      /* Do not attach a NOTE here as the frame has not been laid out yet.
-         Let the lvx_fix_debug_for_bundles function during reorg pass handle
-         these.  */
+      /* No note here, the frame not being laid out yet: the reorg's
+	 lvx_cfi_notes_for_bundles makes one from the pattern.  */
 
       regno++;
       slot++;
@@ -7676,9 +7700,8 @@ lvx_expand_builtin_saveregs (void)
 
       rtx insn = emit_move_insn (addr, src);
       RTX_FRAME_RELATED_P (insn) = 1;
-      /* Do not attach a NOTE here as the frame has not been laid out yet.
-         Let the lvx_fix_debug_for_bundles function during reorg pass handle
-         these.  */
+      /* No note here, the frame not being laid out yet: the reorg's
+	 lvx_cfi_notes_for_bundles makes one from the pattern.  */
     }
 
   return area;
@@ -10687,108 +10710,88 @@ lvx_sched_reassociation_width (tree_code opc, enum machine_mode mode)
 #define TARGET_SCHED_REASSOCIATION_WIDTH lvx_sched_reassociation_width
 
 
-/* Visit all bundles and force all debug insns after the last insn in
-   the bundle. */
+/* The insns a bundle is made of: not a note, not a debug insn, and not a
+   USE or CLOBBER, which the schedulers never annotate and final never
+   prints.  */
+static bool
+lvx_bundle_member_p (rtx_insn *insn)
+{
+  return (NONDEBUG_INSN_P (insn)
+	  && GET_CODE (PATTERN (insn)) != USE
+	  && GET_CODE (PATTERN (insn)) != CLOBBER);
+}
+
+/* An insn SCHED2's table has not seen -- created after the table was sized,
+   or never scheduled -- is a bundle of its own, which is how final emits
+   it.  */
+static bool
+lvx_bundle_singleton_p (rtx_insn *insn)
+{
+  int uid = INSN_UID (insn);
+
+  return ((unsigned) uid >= (unsigned) lvx_sched2->max_uid
+	  || lvx_sched2->insn_cycle[uid] < 0);
+}
+
+/* Does INSN start a bundle, PREV being the previous member insn of its
+   block or null?  Selective scheduling leaves the boundaries as TImode on
+   the first insn of each cycle, haifa's convention; the list scheduler's
+   and the pipeliner's bundles are read from SCHED2's table instead.  */
+static bool
+lvx_bundle_start_p (rtx_insn *insn, rtx_insn *prev, bool selective)
+{
+  if (prev == NULL)
+    return true;
+  if (selective)
+    return GET_MODE (insn) == TImode;
+  if (lvx_bundle_singleton_p (insn) || lvx_bundle_singleton_p (prev))
+    return true;
+  return (lvx_sched2->insn_flags[INSN_UID (insn)] & LVX_SCHED2_INSN_START) != 0;
+}
+
+/* Put the call-frame notes right for the bundles the schedulers built: see
+   the section comment above.
+
+   The CFA register is tracked once through the function, from the stack
+   pointer at entry: frame-related insns occur only in the prologue and the
+   epilogue, and no scheduling-region boundary resets it.
+
+   A BUNDLE NEVER CROSSES A BLOCK HERE, whatever region the scheduler
+   formed: a note moved into a successor block would make that successor's
+   predecessors disagree on the unwind row, which dwarf2cfi rejects
+   (cfi_row_equal_p in maybe_record_trace_start).  So a bundle still open
+   at the end of a block closes on the block's last member insn.  */
 static void
-lvx_fix_debug_for_bundles (bool selective_scheduling2)
+lvx_cfi_notes_for_bundles (bool selective_scheduling2)
 {
   unsigned cur_cfa_reg = REGNO (stack_pointer_rtx);
-  rtx_insn *start_insn = 0, *stop_insn = 0;
   basic_block bb;
+
   FOR_EACH_BB_FN (bb, cfun)
     {
-      rtx_insn *insn, *last_insn = 0;
-      if (selective_scheduling2)
-	{
-	  FOR_BB_INSNS (bb, insn)
-	    {
-	      if (NONDEBUG_INSN_P (insn)
-		  && GET_CODE (PATTERN (insn)) != USE
-		  && GET_CODE (PATTERN (insn)) != CLOBBER)
-		{
-		  rtx_insn *next_insn = NEXT_INSN (insn);
-		  last_insn = insn;
-		  if (!start_insn
-		      || GET_MODE (insn) == TImode)
-		    start_insn = insn;
-		  if (insn == BB_END (bb)
-		      || GET_MODE (next_insn) == TImode)
-		    stop_insn = insn;
-		}
-	      if (start_insn && stop_insn)
-		{
-		  lvx_fix_debug_for_bundle_1 (start_insn, stop_insn);
-		  cur_cfa_reg
-		    = lvx_fix_debug_for_bundle_2 (start_insn, stop_insn,
-						  cur_cfa_reg);
-		  start_insn = stop_insn = 0;
-		}
-	    }
-	}
-      else
-	{
-	  FOR_BB_INSNS (bb, insn)
-	    {
-	      if (NONDEBUG_INSN_P (insn)
-		  && GET_CODE (PATTERN (insn)) != USE
-		  && GET_CODE (PATTERN (insn)) != CLOBBER)
-		{
-		  int uid = INSN_UID (insn);
-		  last_insn = insn;
-		  if ((unsigned) uid >= (unsigned) lvx_sched2->max_uid
-		      || lvx_sched2->insn_cycle[uid] < 0)
-		    {
-		      if (!start_insn)
-			start_insn = stop_insn = insn;
-		    }
-		  else
-		    {
-		      unsigned flags = lvx_sched2->insn_flags[uid];
-		      if (flags & LVX_SCHED2_INSN_HEAD)
-			cur_cfa_reg = REGNO (stack_pointer_rtx);
-		      if (flags & LVX_SCHED2_INSN_START)
-			start_insn = insn;
-		      else if (!start_insn)
-			/* Tail of a bundle whose START flag sits in an
-			   earlier block, force closed there: reopen it on
-			   this block's first insn so that STOP_INSN can
-			   never precede START_INSN.  */
-			start_insn = insn;
-		      if (flags & LVX_SCHED2_INSN_STOP)
-			stop_insn = insn;
-		    }
-		}
-	      if (start_insn && stop_insn)
-		{
-		  lvx_fix_debug_for_bundle_1 (start_insn, stop_insn);
-		  cur_cfa_reg
-		    = lvx_fix_debug_for_bundle_2 (start_insn, stop_insn,
-						  cur_cfa_reg);
-		  start_insn = stop_insn = 0;
-		}
-	    }
-	}
+      rtx_insn *insn, *start = NULL, *prev = NULL;
 
-      /* A post-reload scheduling region spans a whole extended basic block,
-	 so a bundle still open at BB_END is only closed by the STOP flag of
-	 an insn in a *later* block.  Force it closed here: the CFA notes
-	 that lvx_fix_debug_for_bundle_1 relocates onto STOP_INSN must stay
-	 in the block whose CFI row they describe.  Letting one migrate into
-	 a successor makes that successor's predecessors disagree on the
-	 unwind row, which trips the cfi_row_equal_p assertion in dwarf2cfi's
-	 maybe_record_trace_start.  */
-      if (start_insn)
+      FOR_BB_INSNS (bb, insn)
 	{
-	  if (!stop_insn)
-	    stop_insn = last_insn;
-	  lvx_fix_debug_for_bundle_1 (start_insn, stop_insn);
-	  cur_cfa_reg
-	    = lvx_fix_debug_for_bundle_2 (start_insn, stop_insn, cur_cfa_reg);
-	  start_insn = stop_insn = 0;
+	  if (!lvx_bundle_member_p (insn))
+	    continue;
+	  if (start != NULL
+	      && lvx_bundle_start_p (insn, prev, selective_scheduling2))
+	    {
+	      lvx_cfi_notes_to_bundle_end (start, prev);
+	      cur_cfa_reg = lvx_cfi_notes_rebase (start, prev, cur_cfa_reg);
+	      start = NULL;
+	    }
+	  if (start == NULL)
+	    start = insn;
+	  prev = insn;
+	}
+      if (start != NULL)
+	{
+	  lvx_cfi_notes_to_bundle_end (start, prev);
+	  cur_cfa_reg = lvx_cfi_notes_rebase (start, prev, cur_cfa_reg);
 	}
     }
-  if (start_insn || stop_insn)
-    gcc_assert (!start_insn && !stop_insn);
 }
 
 /* THE AUXR-RAW STALL SCOREBOARD IS GONE.
@@ -14123,7 +14126,7 @@ lvx_machine_dependent_reorg (void)
   lvx_fix_pcreljump_ranges ();
 
   /* BEFORE regrename and SCHED2, both of which must leave the owned blocks
-     alone, and early enough that the flags lvx_fix_debug_for_bundles reads
+     alone, and early enough that the flags lvx_cfi_notes_for_bundles reads
      are seeded for them.  Still conditional, so a build with neither SCHED2
      nor an owned block keeps the state it had: an absent insn_cycle, which
      the emission reads as "one bundle per insn".  */
@@ -14159,7 +14162,7 @@ lvx_machine_dependent_reorg (void)
     }
 
   if (lvx_sched2->max_uid)
-    lvx_fix_debug_for_bundles (selective_scheduling2);
+    lvx_cfi_notes_for_bundles (selective_scheduling2);
 
   /* This is needed. Else final pass will crash on debug_insn-s */
   if (flag_var_tracking)
