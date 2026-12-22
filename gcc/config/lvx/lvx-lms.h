@@ -419,6 +419,12 @@ lvx_lms_group_tag (rtx_insn *after, int node, int date, int key);
    placement (§7tricies.263).  */
 extern int
 lvx_lms_group_of_uid (int uid);
+/* Every insn the pipeliner emitted, and whether a block holds one -- what
+   keeps the inner-loop renamer out of pipelined code (§7tricies.264).  */
+extern void
+lvx_lms_mark_pipelined (rtx_insn *insn);
+extern bool
+lvx_lms_pipelined_bb_p (basic_block bb);
 
 extern int lvx_lms_flow_region;
 

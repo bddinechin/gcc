@@ -11947,6 +11947,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
     }
 
   int hwreg = -1;
+  /* The hardware loop's own blocks -- SETUP and the exit-free chain -- kept
+     so the whole pipeline can be marked as built at the end (§7tricies.264).  */
+  basic_block hw_sbb = NULL, hw_kbb = NULL, hw_last = NULL;
   if (hwkern && kfirst == 0)
     {
       lvx_lms_dump (";; lvx cms:   hwkern declined: no prologue to set the"
@@ -12006,6 +12009,19 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
     }
   if (hk)
     hk->const_trip = ctrip;
+
+  /* WHICH NODES THE PIPELINER OWNS.  7tricies.264.  Only a kernel that loops
+     in software -- the counted kernel, hwkern demoted -- keeps its group
+     tags and so its bundles; the prologue, the leftover copy (the plan's
+     kernel node under hwkern, run once) and every drain are left untagged
+     for SCHED2, like the exit-free copy always was.  Decided after the
+     demotions, since hwkern's final value is what says whether the plan's
+     kernel node loops.  */
+  auto owned = [&] (int n) -> bool
+    {
+      return (!lvx_lms_sched2_acyclic
+	      || (nodes[n].kind == LVX_LMS_NODE_KERNEL && !hwkern));
+    };
 
   /* THE UNFOLD'S GUARDS: WHAT THEY NEED, DECIDED BEFORE ANYTHING IS TOUCHED.
      7tricies.255m.  Two forms.  Under a constant trip the exiting iteration
@@ -12748,7 +12764,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, di, uj,
-							 true);
+							 owned (nd));
 		  nemit += 2;
 		  ct_cut = true;
 		  lvx_lms_dump (";; lvx cms:   const trip: prologue counted"
@@ -12768,7 +12784,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, di, NULL,
-							 true);
+							 owned (nd));
 		  nemit++;
 		  lvx_lms_dump (";; lvx cms:   const trip: prologue counted"
 				" exit insn=%u iter=%d cannot fire, decrement"
@@ -12809,7 +12825,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, zi, uj,
-							 true);
+							 owned (nd));
 		  nemit += 2;
 		  ct_cut = true;
 		  lvx_lms_dump (";; lvx cms:   const trip: leftover counted"
@@ -12851,8 +12867,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		tail[nd] = lvx_lms_place_counted_exit
 			     (bb, nd, after, slots[q].date,
 			      slots[q].iter * 65536 + (int) i, di, cj,
-			      !lvx_lms_sched2_epilogue
-			      || nodes[nd].kind != LVX_LMS_NODE_EPILOGUE);
+			      owned (nd));
 		nemit++;
 		lvx_lms_dump (";; lvx cms:   doloop early exit insn=%u iter=%d"
 			      " counter=r%d -> node %d\n", i, slots[q].iter,
@@ -12951,8 +12966,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		fe->probability = profile_probability::even ();
 	    }
 	  /* §7tricies.218: see above -- an epilogue insn carries no group.  */
-	  if (!lvx_lms_sched2_epilogue
-	      || nodes[nd].kind != LVX_LMS_NODE_EPILOGUE)
+	  if (owned (nd))
 	    lvx_lms_group_tag (after, nd, slots[q].date,
 			       slots[q].iter * 65536 + (int) i);
 	  tail[nd] = j;
@@ -13046,8 +13060,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 				0))
 	    return false;
 	}
-      lvx_lms_group_tag (uafter, nd, slots[q].date,
-			     slots[q].iter * 65536 + (int) i);
+      if (owned (nd))
+	lvx_lms_group_tag (uafter, nd, slots[q].date,
+			   slots[q].iter * 65536 + (int) i);
       tail[nd] = c;
       nemit++;
     }
@@ -13593,10 +13608,12 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
       if (!e || !(e->flags & EDGE_FALLTHRU))
 	return false;
       sbb = split_edge (e);
+      hw_sbb = sbb;
       e = find_edge (sbb, blocks[kfirst]);
       if (!e)
 	return false;
       kbb = split_edge (e);
+      hw_kbb = kbb;
 
       /* SETUP.  The order matters: HW carries M - 1 until the shift, so the
 	 remainder is taken from it before it is divided.  */
@@ -13760,6 +13777,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    nk++;
 	  }
 	lvx_lms_dump ("\n");
+	hw_last = cur;
 	*why = "the exit-free kernel came out empty";
 	if (nk == 0)
 	  return false;
@@ -13897,6 +13915,30 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	lvx_lms_dump ("\n");
       }
 
+  /* EVERYTHING BUILT IS MARKED AS BUILT, whether or not it is owned for
+     bundling: the renamer reads this (§7tricies.264).  The hwkern blocks are
+     marked too; the borrow saves the caller adds afterwards land in blocks
+     already marked by their other insns.  */
+  for (unsigned k = 0; k < blocks.length (); k++)
+    {
+      rtx_insn *bi;
+      FOR_BB_INSNS (blocks[k], bi)
+	lvx_lms_mark_pipelined (bi);
+    }
+  if (hw_sbb)
+    {
+      rtx_insn *bi;
+      FOR_BB_INSNS (hw_sbb, bi)
+	lvx_lms_mark_pipelined (bi);
+    }
+  for (basic_block b = hw_kbb; b; b = b->next_bb)
+    {
+      rtx_insn *bi;
+      FOR_BB_INSNS (b, bi)
+	lvx_lms_mark_pipelined (bi);
+      if (b == hw_last)
+	break;
+    }
   *nemit_out = nemit;
   *why = NULL;
   return true;

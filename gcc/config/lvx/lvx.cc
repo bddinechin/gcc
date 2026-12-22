@@ -291,6 +291,56 @@ static int lvx_lms_flow_nrecs;
 static int lvx_lms_flow_recs_max;
 static int lvx_lms_bundle_index;
 
+/* EVERY INSN THE PIPELINER EMITTED, by uid, whichever node it belongs to and
+   whether or not its block is owned for bundling.  §7tricies.264.  The group
+   tags above say which blocks the pipeliner BUNDLES; this says which blocks
+   it BUILT, and the two came apart when the acyclic blocks were handed to
+   SCHED2: the inner-loop renamer was designed for code that never went
+   through the pipeliner (the author, 2026-12-22), so it must leave every
+   pipelined block alone -- prologue, kernel copies, exit-free copy, SETUP,
+   leftover copy, drains -- whether SCHED2 reschedules them or not.  Derived
+   from insns rather than kept as block pointers, for the reason the group
+   marks are: blocks are renumbered and merged behind the emission's back.  */
+static char *lvx_lms_pipelined;
+static int lvx_lms_pipelined_max;
+
+void
+lvx_lms_mark_pipelined (rtx_insn *insn)
+{
+  int uid;
+
+  if (insn == NULL || !NONDEBUG_INSN_P (insn))
+    return;
+  uid = INSN_UID (insn);
+  if (uid < 0)
+    return;
+  if (uid >= lvx_lms_pipelined_max)
+    {
+      int old = lvx_lms_pipelined_max;
+
+      lvx_lms_pipelined_max = uid + 256;
+      lvx_lms_pipelined = (char *) xrealloc (lvx_lms_pipelined,
+					     lvx_lms_pipelined_max);
+      memset (lvx_lms_pipelined + old, 0, lvx_lms_pipelined_max - old);
+    }
+  lvx_lms_pipelined[uid] = 1;
+}
+
+/* Does BB hold an insn the pipeliner emitted?  */
+bool
+lvx_lms_pipelined_bb_p (basic_block bb)
+{
+  rtx_insn *insn;
+
+  if (lvx_lms_pipelined == NULL)
+    return false;
+  FOR_BB_INSNS (bb, insn)
+    if (NONDEBUG_INSN_P (insn) && INSN_UID (insn) < lvx_lms_pipelined_max
+	&& lvx_lms_pipelined[INSN_UID (insn)])
+      return true;
+  return false;
+}
+
 int
 lvx_lms_group_of_uid (int uid)
 {
@@ -604,6 +654,9 @@ lvx_lms_group_free (void)
   lvx_lms_owns_blocks = false;
   free (lvx_lms_group);
   lvx_lms_group = NULL;
+  free (lvx_lms_pipelined);
+  lvx_lms_pipelined = NULL;
+  lvx_lms_pipelined_max = 0;
   free (lvx_lms_key);
   lvx_lms_key = NULL;
   lvx_lms_group_max = 0;
@@ -13889,6 +13942,36 @@ lvx_regrename_one_loop (class loop *loop, HARD_REG_SET fixed_unavail,
     }
 
   lvx_regrename_fill_blocks (loop, blocks);
+  /* NOTHING THE PIPELINER BUILT IS RENAMED.  §7tricies.264.  This renamer was
+     designed for code that does not go through the software pipeliner; a
+     pipelined loop's body -- the exit-free copy the hardware loop runs, or a
+     counted kernel -- is skipped whole, and a pipelined block adjacent to
+     some other loop is left out of the analysed set, so that chains live
+     into it are frozen at the boundary exactly as BB_DISABLE_SCHEDULE used
+     to freeze them.  Until the acyclic blocks were handed to SCHED2 the
+     owned mark did this for the prologue, leftover copy and drains, and
+     renaming them produced wrong answers (validation's indexiv and
+     widehalves, 2026-12-22).  */
+  for (unsigned i = 0; i < loop->num_nodes; i++)
+    if (lvx_lms_pipelined_bb_p (body[i]))
+      {
+	if (dump_file)
+	  fprintf (dump_file, ";; lvx regrename: loop %d is pipelined, left"
+		   " alone\n", loop->num);
+	free (chain);
+	free (body);
+	return;
+      }
+  {
+    bitmap_iterator bi;
+    unsigned ix;
+    auto_bitmap drop;
+
+    EXECUTE_IF_SET_IN_BITMAP (blocks, 0, ix, bi)
+      if (lvx_lms_pipelined_bb_p (BASIC_BLOCK_FOR_FN (cfun, ix)))
+	bitmap_set_bit (drop, ix);
+    bitmap_and_compl_into (blocks, drop);
+  }
   regrename_init (true);
   /* FALSE, not the default: regrename_analyze's include_all_block_p defaults
      to TRUE and is documented to process all blocks "ignoring
