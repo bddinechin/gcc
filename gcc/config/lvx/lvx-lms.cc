@@ -290,14 +290,53 @@ lvx_lms_doloop_trip_count (class loop *loop, basic_block *body)
    is about every loop, and §7tricies.255f's ladder cannot be the thing that
    discovers a loop was never countable.  */
 
+/* THE BLOCK THE LOOP IS ENTERED FROM, PAST THE EMPTY FORWARDERS A REFUSED
+   EMISSION LEAVES BEHIND.  §7tricies.265.  lvx_lms_make_nodes splits the
+   preheader edge before lvx_lms_emit_pipeline runs, and an emission refused
+   after that leaves those blocks in place, empty: the next analysis of the
+   same loop -- the interval retry, or the run after an unfold is rolled back
+   -- then finds an empty block where the entry was, and neither the LOOPDO
+   nor the counter's initialisation in it.  The LOOPDO is where it always was,
+   one or more empty single-predecessor blocks up.  Returns NULL when the
+   header has no single out-of-loop predecessor.  */
+static basic_block
+lvx_lms_loop_entry_block (class loop *loop)
+{
+  basic_block entry = NULL;
+  edge e;
+  edge_iterator ei;
+
+  if (loop->header == NULL)
+    return NULL;
+  FOR_EACH_EDGE (e, ei, loop->header->preds)
+    if (!flow_bb_inside_loop_p (loop, e->src))
+      {
+	if (entry != NULL)
+	  return NULL;
+	entry = e->src;
+      }
+  for (int guard = 0; entry != NULL && guard < 16; guard++)
+    {
+      rtx_insn *i;
+      bool empty = true;
+
+      FOR_BB_INSNS (entry, i)
+	if (NONDEBUG_INSN_P (i))
+	  { empty = false; break; }
+      if (!empty || !single_pred_p (entry)
+	  || single_pred (entry) == ENTRY_BLOCK_PTR_FOR_FN (cfun))
+	break;
+      entry = single_pred (entry);
+    }
+  return entry;
+}
+
 static const char *
 lvx_lms_unfold_trip (class loop *loop, basic_block *body,
 		     HOST_WIDE_INT *count_out, int *code_out)
 {
   rtx cnt = NULL_RTX;
   basic_block entry = NULL;
-  edge e;
-  edge_iterator ei;
 
   *count_out = -1;
   *code_out = 0;
@@ -310,13 +349,7 @@ lvx_lms_unfold_trip (class loop *loop, basic_block *body,
   if (cnt == NULL_RTX)
     return "nocounter";
 
-  FOR_EACH_EDGE (e, ei, loop->header->preds)
-    if (!flow_bb_inside_loop_p (loop, e->src))
-      {
-	if (entry)
-	  return "multientry";
-	entry = e->src;
-      }
+  entry = lvx_lms_loop_entry_block (loop);
   if (!entry)
     return "noentry";
 
@@ -367,20 +400,10 @@ lvx_lms_find_loopdo (class loop *loop)
 {
   basic_block entry = NULL;
   rtx_insn *insn;
-  edge e;
-  edge_iterator ei;
 
-  if (loop->header == NULL)
-    return NULL;
-  FOR_EACH_EDGE (e, ei, loop->header->preds)
-    if (!flow_bb_inside_loop_p (loop, e->src))
-      {
-	if (entry != NULL)
-	  return NULL;		/* two entries: not a hardware loop's shape */
-	entry = e->src;
-      }
+  entry = lvx_lms_loop_entry_block (loop);
   if (entry == NULL)
-    return NULL;
+    return NULL;		/* two entries: not a hardware loop's shape */
   FOR_BB_INSNS_REVERSE (entry, insn)
     if (NONDEBUG_INSN_P (insn)
 	&& recog_memoized (insn) == CODE_FOR_lvx_loopdo)
@@ -1033,8 +1056,6 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
   basic_block entry = NULL;
   HOST_WIDE_INT step = 0;
   int k = -1;
-  edge e;
-  edge_iterator ei;
 
   *step_out = 0;
   *why = "ok";
@@ -1070,13 +1091,7 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
   if (cnt == NULL_RTX)
     { *why = "nocounter"; return false; }
 
-  FOR_EACH_EDGE (e, ei, loop->header->preds)
-    if (!flow_bb_inside_loop_p (loop, e->src))
-      {
-	if (entry)
-	  { *why = "multientry"; return false; }
-	entry = e->src;
-      }
+  entry = lvx_lms_loop_entry_block (loop);
   if (!entry)
     { *why = "noentry"; return false; }
 
@@ -1211,6 +1226,11 @@ lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
      implemented".  An assertion fails loudly instead, which is what a violated
      precondition deserves.  */
   loopdo = lvx_lms_find_loopdo (loop);
+  /* The dry run may find none -- it is also asked by the measurement block
+     of every analysis, including one after a refused emission -- and then
+     answers no; the apply is the assertion (see above).  */
+  if (!apply && loopdo == NULL)
+    { *why = "no-loopdo"; return false; }
   gcc_assert (loopdo != NULL);
 
   if (!apply)
@@ -1312,8 +1332,6 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
 {
   rtx cnt = NULL_RTX;
   basic_block entry = NULL;
-  edge e;
-  edge_iterator ei;
 
   *was = *now = -1;
   *why = "ok";
@@ -1325,13 +1343,7 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
   if (cnt == NULL_RTX)
     { *why = "nocounter"; return false; }
 
-  FOR_EACH_EDGE (e, ei, loop->header->preds)
-    if (!flow_bb_inside_loop_p (loop, e->src))
-      {
-	if (entry)
-	  { *why = "multientry"; return false; }
-	entry = e->src;
-      }
+  entry = lvx_lms_loop_entry_block (loop);
   if (!entry)
     { *why = "noentry"; return false; }
 
@@ -11502,7 +11514,10 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		       const auto_vec<lvx_lms_lrange_part *> &lr,
 		       unsigned HOST_WIDE_INT avail,
 		       int *nemit_out, const char **why,
-		       struct lvx_lms_hwkernel *hk = NULL)
+		       struct lvx_lms_hwkernel *hk = NULL,
+		       /* §7tricies.265: the register withheld from the
+			  colouring for the hardware loop's counter, or -1.  */
+		       int hwres = -1)
 {
   unsigned nnode = nodes.length ();
   int nemit = 0;
@@ -11967,7 +11982,12 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	      for (int t = 0; t < MAX (q->nregs, 1) && q->reg[x] + t < 64; t++)
 		free_regs &= ~((unsigned HOST_WIDE_INT) 1 << (q->reg[x] + t));
 	}
-      for (int r = 0; r < 64; r++)
+      /* §7tricies.265: the reserved register first -- it is in AVAIL and
+	 no range holds it, since the colouring never saw it; the search below
+	 is what finds one when nothing was reserved.  */
+      if (hwres >= 0 && hwres < 64 && ((free_regs >> hwres) & 1))
+	hwreg = hwres;
+      for (int r = 0; r < 64 && hwreg < 0; r++)
 	if ((free_regs >> r) & 1)
 	  {
 	    hwreg = r;
@@ -12090,27 +12110,36 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  *why = "the unfold's guard cannot find a read of the base";
 	  if (ubidx < 0 || ubslot < 0)
 	    return false;
-	  /* A register no live range holds, as the hardware loop's own
-	     counter is found, less that counter and the bound.  */
-	  for (unsigned g = 0; g < lr.length (); g++)
-	    {
-	      lvx_lms_lrange_part *q = lr[g];
-	      for (int x = 0; x < LVX_LMS_MAX_KUNROLL; x++)
-		if (q->reg[x] >= 0 && q->reg[x] < 64)
-		  for (int t = 0; t < MAX (q->nregs, 1) && q->reg[x] + t < 64;
-		       t++)
-		    free_regs &= ~((unsigned HOST_WIDE_INT) 1
-				   << (q->reg[x] + t));
-	    }
+	  /* THE SCRATCH IS THE HARDWARE LOOP'S OWN COUNTER.  §7tricies.265,
+	     the author's question "can the guard be computed in place?".
+	     HW is written by SETUP, after the prologue, and is dead once the
+	     hardware loop has run -- so it is free in every block a guard is
+	     emitted in: the prologue (before SETUP), the leftover copy and the
+	     drains (after the loop).  The pipeline's own counter would serve
+	     only in the drains, since the prologue's and the leftover copy's
+	     counted exits still read it.  No second register is needed; the
+	     search below is the fallback for the shapes without a hardware
+	     counter, which the static form covers in practice.  */
 	  if (hwreg >= 0)
-	    free_regs &= ~((unsigned HOST_WIDE_INT) 1 << hwreg);
-	  free_regs &= ~((unsigned HOST_WIDE_INT) 1 << lvx_lms_unfold_limitreg);
-	  for (int r = 0; r < 64; r++)
-	    if ((free_regs >> r) & 1)
-	      {
-		ugreg = r;
-		break;
-	      }
+	    ugreg = hwreg;
+	  else
+	    {
+	      for (unsigned g = 0; g < lr.length (); g++)
+		{
+		  lvx_lms_lrange_part *q = lr[g];
+		  for (int x = 0; x < LVX_LMS_MAX_KUNROLL; x++)
+		    if (q->reg[x] >= 0 && q->reg[x] < 64)
+		      for (int t = 0; t < MAX (q->nregs, 1) && q->reg[x] + t < 64;
+			   t++)
+			free_regs &= ~((unsigned HOST_WIDE_INT) 1
+				       << (q->reg[x] + t));
+		}
+	      free_regs &= ~((unsigned HOST_WIDE_INT) 1
+			     << lvx_lms_unfold_limitreg);
+	      for (int r = 0; r < 64 && ugreg < 0; r++)
+		if ((free_regs >> r) & 1)
+		  ugreg = r;
+	    }
 	  *why = "no free register for the unfold's guard";
 	  if (ugreg < 0)
 	    return false;
@@ -19658,11 +19687,96 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
 		lvx_lms_borrowable_regs (seq, df_get_live_in (loop->header),
 					 &cgborrowable);
+		/* THE HARDWARE LOOP'S COUNTER IS RESERVED BEFORE THE COLOURING.
+		   §7tricies.265.  hwkern needs a register no live range
+		   holds, and asked for it AFTER the colouring, from what the
+		   colouring left; on 4 of 1233 census pipelines it left
+		   nothing and the hardware loop was demoted to a counted
+		   kernel.  So one register is withheld from the pool here,
+		   when the loop is a mapped doloop, and handed to the emitter
+		   as the counter.  If the colouring fails WITH it withheld it
+		   is run again on the full pool and the loop is exactly what
+		   it was before -- so this is never worse, and costs nothing
+		   where the pool has slack, which is nearly always.  The
+		   highest free register is taken, since the colouring's
+		   first-fit scan starts from the lowest.
+
+		   The alternative, a pre-RA reservation through doloop_begin
+		   and an extra operand on doloop_end, was considered and not
+		   taken: the register allocator can satisfy "one more value
+		   live across the loop" by spilling something else or by
+		   reloading the value before every doloop_end, in every
+		   doloop whether pipelined or not, and exactly in the loops
+		   that are short of a register.  */
+		int cghwres = -1;
+		unsigned HOST_WIDE_INT cgavail_full = cgavail;
+
+		if (lvx_lms_hwkern && lvx_lms_loop_is_hwloop && cgavail != 0)
+		  {
+		    cghwres = floor_log2 (cgavail);
+		    cgavail &= ~((unsigned HOST_WIDE_INT) 1 << cghwres);
+		  }
+		/* The unfold's guard scratch needs no reservation of its own:
+		   it is the hardware loop's counter, dead in every block a
+		   guard goes to (see the emitter).  A first version withheld
+		   a second register for it, after reserving the counter alone
+		   had handed the guard's last free register away (widehalves'
+		   saxpyf on lvx-1: emission refused, unfold rolled back).  */
 		cok = lvx_lms_colour_borrowing (seq, cglr, found, lo, cgavail,
 						cgborrowable, &nn, &nst, &mx,
 						&kun, &pin, &pinf, &wide, 0,
 						NULL, cgentry, &cgavail,
 						&cgborrowed, &cgnborrow);
+		if (!cok && cghwres >= 0)
+		  {
+		    lvx_lms_dump (";; lvx cms: fn=%s loop %d colouring failed"
+				  " with r%d reserved for the hardware loop,"
+				  " retried on the full pool\n",
+				  current_function_name (), loop->num, cghwres);
+		    cghwres = -1;
+		    cgavail = cgavail_full;
+		    cok = lvx_lms_colour_borrowing (seq, cglr, found, lo,
+						    cgavail, cgborrowable, &nn,
+						    &nst, &mx, &kun, &pin, &pinf,
+						    &wide, 0, NULL, cgentry,
+						    &cgavail, &cgborrowed,
+						    &cgnborrow);
+		  }
+		/* AND WHEN THE POOL HAD NOTHING TO WITHHOLD, BORROW THE COUNTER.
+		   §7tricies.265, the author's reminder: the borrow area
+		   (-mlms-borrow-livethrough, -mlms-borrow-slots) lends a
+		   register that is live across the loop and never referenced
+		   inside it, parked in the frame before the pipeline and
+		   restored after.  The hardware loop's counter is exactly
+		   such a value's shape -- used from SETUP to the loop's end,
+		   dead after -- so when the colouring succeeded only on the
+		   full pool, and the kernel will be a hardware loop (KUNROLL
+		   above one, or an unfolded loop whose guard needs the
+		   exit-free copy), one more borrowable register becomes the
+		   counter.  Added to AVAIL so the emitter sees it as free; no
+		   range holds it, since no colouring ever saw it.  The save
+		   and restore are emitted with the other borrows, after the
+		   pipeline, by lvx_lms_emit_borrow_saves.  */
+		if (cok && cghwres < 0 && lvx_lms_hwkern
+		    && lvx_lms_loop_is_hwloop
+		    && lvx_lms_borrow_livethrough && lvx_lms_borrow_allowed
+		    && cgnborrow < lvx_lms_borrow_slots
+		    && (kun > 1
+			|| (lvx_lms_unfold_did && lvx_lms_unfold_rem != 0)))
+		  for (int r = 63; r >= 0; r--)
+		    if (TEST_HARD_REG_BIT (cgborrowable, r)
+			&& !TEST_HARD_REG_BIT (cgborrowed, r)
+			&& !((cgavail >> r) & 1))
+		      {
+			cghwres = r;
+			SET_HARD_REG_BIT (cgborrowed, r);
+			cgnborrow++;
+			cgavail |= (unsigned HOST_WIDE_INT) 1 << r;
+			lvx_lms_dump (";; lvx cms: fn=%s loop %d r%d BORROWED"
+				      " for the hardware loop's counter\n",
+				      current_function_name (), loop->num, r);
+			break;
+		      }
 		/* §7tricies.158: AND NO ASSIGNED REGISTER MAY LIE OUTSIDE
 		   AVAIL.  The colouring is handed AVAIL and picks within it
 		   by construction -- `(busy & want) || (~avail & want)' --
@@ -19904,7 +20018,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		      emitted = lvx_lms_emit_pipeline (&site, seq, plslots,
 						       plnodes, cgblocks,
 						       cglr, cgavail, &nemit,
-						       &iwhy, &hk);
+						       &iwhy, &hk, cghwres);
 		    /* 7tricies.255m: the unfolded body has its pipeline, or
 		       the caller rolls it back.  */
 		    if (emitted && lvx_lms_unfold_did)
@@ -19941,14 +20055,15 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			      " linear=%d claimed=%d lrantidep=%s losplit=%s"
 			      " conf=%d"
 			      " held=%d inv=%d occ=%d"
-			      " pair=%d/%d/r%d@%d avail=%d savepool=%d\n",
+			      " pair=%d/%d/r%d@%d avail=%d savepool=%d"
+			      " hwres=%d\n",
 			      current_function_name (), loop->num,
 			      cok ? "ok" : "no", nn, mx, kun, subst, refused,
 			      lok ? 1 : 0, plclaimed,
 			      aok ? "ok" : "BAD",
 			      losok ? "ok" : "BAD", nconf,
 			      cnheld, cninv, cnocc, ca, cb, creg, ccyc,
-			      (int) popcount_hwi (cgavail), pool);
+			      (int) popcount_hwi (cgavail), pool, cghwres);
 		/* THE CODEGEN SET, TAGGED.  Only the probe set was dumped,
 		   and the two are built at different stages from different
 		   schedules -- reading the probe set as if it were this one
