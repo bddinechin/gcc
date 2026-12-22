@@ -1105,23 +1105,22 @@
                      (match_operand 1 "const_int_operand" "")] UNSPEC_DOLOOP)]
   ""
   {
-    /* THE END LABEL BY NAME, NOT BY RTX.  §7tricies.203.
+    /* THE END LABEL BY NAME, NOT BY RTX.
 
-       Operand 1 used to be the CODE_LABEL itself, and a bare label inside a
-       pattern is what made the end label unmaintainable: `rtl_merge_blocks'
+       A bare CODE_LABEL inside a pattern is unmaintainable: `rtl_merge_blocks'
        deletes the label heading a merged successor block unconditionally, so
        LABEL_PRESERVE_P turns it into a NOTE_INSN_DELETED_LABEL -- which still
        EMITS, but which `verify_rtx_sharing' rejects inside a pattern, because
-       it whitelists CODE_LABEL and not NOTE.  39 corpus files failed with
-       "invalid rtl sharing found in the insn" (§7tricies.202).
+       it whitelists CODE_LABEL and not NOTE ("invalid rtl sharing found in
+       the insn").
 
        So the pattern carries the label's NUMBER and prints the name the label
-       will emit under.  Nothing in the RTL refers to the label any more:
-       there is no sharing to violate, nothing for block merging to claim, and
-       no second loop can collide with it the way one successor block's label
-       could be shared by two.  The label itself stays in the insn stream,
-       which is what keeps its PLACEMENT right -- outside the bundle, after
-       the body's last one -- and LABEL_PRESERVE_P is what keeps it emitted.  */
+       will emit under.  Nothing in the RTL refers to the label: there is no
+       sharing to violate, nothing for block merging to claim, and no second
+       loop can collide with it the way one successor block's label could be
+       shared by two.  The label itself stays in the insn stream, which is
+       what keeps its PLACEMENT right -- outside the bundle, after the body's
+       last one -- and LABEL_PRESERVE_P is what keeps it emitted.  */
     static char tmpl[64];
 
     snprintf (tmpl, sizeof tmpl, "loopdo %%0, .L" HOST_WIDE_INT_PRINT_DEC,
@@ -1164,8 +1163,8 @@
    (set (match_dup 0)
         (plus:SIDI (match_dup 0)
                    (const_int -1)))
-   ;; 7tricies.215: a mapped hardware loop re-enters when the address of the
-   ;; NEXT bundle reaches its end marker, so the marker must sit immediately
+   ;; A mapped hardware loop re-enters when the address of the NEXT bundle
+   ;; reaches its end marker, so the marker must sit immediately
    ;; after this instruction's bundle-closing ";;" -- which only
    ;; lvx_asm_final_postscan_insn knows where to put.  It prints it there,
    ;; reading the number from a side table keyed by this insn's UID rather

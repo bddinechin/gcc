@@ -155,12 +155,12 @@ static struct lvx_sched2
   enum lvx_bcu_kind bcu_kind[2];   /* Which prefix kind that slot holds. */
   int bcu_lanetodo[2];             /* lanetodo polarity for a mask-prefix slot. */
   rtx_insn *cond_insn;
-  /* A scratch DFA state, state_size () bytes -- one byte per automaton, so it
+  /* A scratch DFA state, state_size  bytes -- one byte per automaton, so it
      grows whenever scheduling.md is split into more of them.  It used to be a
      fixed size_t[1] copied with sizeof, which state_transition then read and
-     wrote past, into bundle_size below.  state_size () rather than
+     wrote past, into bundle_size below.  state_size  rather than
      dfa_state_size: the constructor below runs before schedule_ebbs, so
-     dfa_start () has not set dfa_state_size yet on the first function.  */
+     dfa_start  has not set dfa_state_size yet on the first function.  */
   void *bundle_state;
   int bundle_size;
 } lvx_sched2[1];
@@ -169,7 +169,7 @@ static struct lvx_sched2
 #define LVX_SCHED2_INSN_START 2	// Start instruction bundle.
 #define LVX_SCHED2_INSN_STOP 4	// Stop instruction bundle.
 /* Bit 8 was LVX_SCHED2_INSN_STALL, the AUXR-RAW scoreboard's marker.  Retired
-   with the scoreboard: §7tricies.220.  */
+   with the scoreboard:.  */
 #define LVX_SYLLABLE_SIZE 4
 /* THE LARGEST BUNDLE THE ARCHITECTURE ALLOWS, IN BYTES.  A bundle is bounded
    by its resource counters and by nothing else: 10 issue slots (BCU0 BCU1 ALU0
@@ -199,7 +199,7 @@ static struct lvx_sched2
 static basic_block lvx_final_prev_bb;
 
 /* THE PARALLEL GROUP AN EMITTED SLOT BELONGS TO, so that bundling can be
-   CHECKED against the schedule rather than trusted.  §7tricies.191.
+   CHECKED against the schedule rather than trusted.
 
    THE INVARIANT: an instruction schedule group always fits in a bundle, and
    bundling must never break a parallel group the scheduler assembled.  It is
@@ -209,15 +209,12 @@ static basic_block lvx_final_prev_bb;
    bundleable and a violation is an authoring error upstream, never a thing to
    repair late.
 
-   IT HAS BEEN VIOLATED SILENTLY MORE THAN ONCE, and the symptom is never a
-   bundle: it is a wrong answer a long way away.  A bundle reads every operand
-   before it writes any, so two slots of one group may legitimately read and
-   write the same register; split across two bundles that pair becomes a
-   sequential clobber.  huft_build loop 6 of zlib's inftrees.c lost its array
-   base exactly so -- `addw $r2 = $r5, 1' and `addx4d $r6 = $r11, $r2' are both
-   slots of node 0's date-8 group, emitted into different bundles, so $r6 took
-   1 + 4*4 = 17 instead of the base and the store faulted 1336 bytes below it.
-   Hence an ICE: a split group has no correct code to emit.
+   A VIOLATION IS SILENT, and the symptom is never a bundle: it is a wrong
+   answer a long way away.  A bundle reads every operand before it writes any,
+   so two slots of one group may legitimately read and write the same
+   register; split across two bundles that pair becomes a sequential clobber,
+   and a slot that was meant to read the old value reads the new one.  Hence
+   an ICE: a split group has no correct code to emit.
 
    ONE INSN PER SLOT IS TAGGED, the first emitted for it.  A slot can expand
    into a DEPENDENT sequence -- a doloop early exit becomes a decrement and
@@ -240,8 +237,8 @@ static rtx_insn *lvx_lms_group_prev_insn;
 /* Where each tagged slot ended up: its group, the bundle it landed in, and
    the insn.  Collected during final and checked once per function, because
    the two slots of a split group need not be ADJACENT across the boundary --
-   in huft_build loop 6 the insn that closed the bundle was a third slot and
-   the hwkern setup sat between -- so an adjacency test sees nothing.  */
+   a third slot may close the bundle and the hardware-loop setup may sit
+   between them -- so an adjacency test sees nothing.  */
 struct lvx_lms_group_rec
 {
   int group;
@@ -253,13 +250,13 @@ static struct lvx_lms_group_rec *lvx_lms_group_recs;
 static int lvx_lms_group_nrecs;
 static int lvx_lms_group_recs_max;
 
-/* WHAT THE PLAN MEANT EACH OPERAND TO READ.  §7tricies.209.
+/* WHAT THE PLAN MEANT EACH OPERAND TO READ.
 
-   Every check LMS has validates the MODEL against itself, and all of them
-   passed on the loop of §7tricies.190 while the emitted code was wrong: the
-   colouring is consistent, the intervals are right, no parallel group spans
-   two bundles.  What none of them asks is the one question that matters --
-   does an emitted use RECEIVE the value the plan assigned to it?
+   Every other check LMS has validates the MODEL against itself, and all of
+   them can pass while the emitted code is wrong: the colouring is
+   consistent, the intervals are right, no parallel group spans two bundles.
+   What none of them asks is the one question that matters -- does an
+   emitted use RECEIVE the value the plan assigned to it?
 
    Renaming is where the answer is known: for each operand slot it resolves
    the live range and the register that range's name holds.  Recording the
@@ -292,15 +289,15 @@ static int lvx_lms_flow_recs_max;
 static int lvx_lms_bundle_index;
 
 /* EVERY INSN THE PIPELINER EMITTED, by uid, whichever node it belongs to and
-   whether or not its block is owned for bundling.  §7tricies.264.  The group
-   tags above say which blocks the pipeliner BUNDLES; this says which blocks
-   it BUILT, and the two came apart when the acyclic blocks were handed to
-   SCHED2: the inner-loop renamer was designed for code that never went
-   through the pipeliner (the author, 2026-12-22), so it must leave every
-   pipelined block alone -- prologue, kernel copies, exit-free copy, SETUP,
-   leftover copy, drains -- whether SCHED2 reschedules them or not.  Derived
-   from insns rather than kept as block pointers, for the reason the group
-   marks are: blocks are renumbered and merged behind the emission's back.  */
+   whether or not its block is owned for bundling.  The group tags above say
+   which blocks the pipeliner BUNDLES; this says which blocks it BUILT, and
+   the two differ because the acyclic blocks are handed to SCHED2: the
+   inner-loop renamer is designed for code that never went through the
+   pipeliner, so it must leave every pipelined block alone -- prologue,
+   kernel copies, exit-free copy, SETUP, leftover copy, drains -- whether
+   SCHED2 reschedules them or not.  Derived from insns rather than kept as
+   block pointers, for the reason the group marks are: blocks are renumbered
+   and merged behind the emission's back.  */
 static char *lvx_lms_pipelined;
 static int lvx_lms_pipelined_max;
 
@@ -391,29 +388,27 @@ lvx_lms_group_tag (rtx_insn *after, int node, int date, int key)
   lvx_lms_key[uid] = key;
 }
 
-/* THE BLOCKS THE PIPELINER OWNS, AND THE BUNDLES IT WANTS IN THEM.
-   §7tricies.193 -- AND, SINCE §7tricies.264, ONLY THE KERNELS THAT LOOP IN
-   SOFTWARE.  The prologue, the leftover copy and the drains are emitted
-   without group tags and so are never marked: SCHED2 schedules them, as it
-   always has the exit-free copy the hardware loop runs.  Register renaming
-   is kept out of every pipelined block by lvx_lms_mark_pipelined, not by
-   the mark derived here.  The paragraphs below describe the mechanism and
-   predate that narrowing; "the pipelined blocks" in them now means the
-   owned kernels.
+/* THE BLOCKS THE PIPELINER OWNS, AND THE BUNDLES IT WANTS IN THEM -- ONLY
+   THE KERNELS THAT LOOP IN SOFTWARE.  The prologue, the leftover copy and
+   the drains are emitted without group tags and so are never marked: SCHED2
+   schedules them, as it does the exit-free copy the hardware loop runs.
+   Register renaming is kept out of every pipelined block by
+   lvx_lms_mark_pipelined, not by the mark derived here.  "The pipelined
+   blocks" below means the owned kernels.
 
    WHY LMS HAS TO OWN THEM.  Its cycles are otherwise advisory: SCHED2 is
    LVX's own late schedule_ebbs call (TARGET_DELAY_SCHED2 disables the generic
    pass), it rebuilds the dependence graph from the RTL and reschedules, and
    only its hooks write insn_cycle/insn_flags.  So "these two slots share a
-   cycle, therefore a bundle, therefore the reader sees the old value" was
-   never guaranteed -- §7tricies.191 measured 77 corpus files where it does
-   not hold.  Marking the blocks BB_DISABLE_SCHEDULE keeps SCHED2 out
-   (sched-ebb.cc) and regrename out (regrename.cc, given include_all_block_p
-   false at the call), after which a LMS cycle IS a bundle.
+   cycle, therefore a bundle, therefore the reader sees the old value" is not
+   guaranteed by the plan alone.  Marking the blocks BB_DISABLE_SCHEDULE
+   keeps SCHED2 out (sched-ebb.cc) and regrename out (regrename.cc, given
+   include_all_block_p false at the call), after which a LMS cycle IS a
+   bundle.
 
    THE MARK IS DERIVED FROM THE INSNS, NOT FROM THE PLAN'S BLOCK ARRAY,
    because reorg_loops runs cleanup_cfg in between: it renumbers and merges,
-   and accum.c's pipeline prologue ends up merged into the function's entry
+   and a pipeline prologue can end up merged into the function's entry
    block.  A block list captured during emission goes stale; BLOCK_FOR_INSN of
    a tagged insn cannot.
 
@@ -426,8 +421,8 @@ lvx_lms_group_tag (rtx_insn *after, int node, int date, int key)
      the first insn of an owned block -- a bundle cannot be entered in the
        middle, and after this nothing else will annotate these blocks;
      a new (node, date) group -- the group IS the parallel set, and slots of
-       one cycle lying in DIFFERENT nodes are already a sequential stream by
-       §7tricies.182, which is why the key is the pair and not the date;
+       one cycle lying in DIFFERENT nodes are already a sequential stream,
+       which is why the key is the pair and not the date;
      an untagged insn -- only a slot's first insn carries a tag, and the rest
        are dependent sequences that must not share a bundle: a doloop early
        exit is a decrement and then a branch reading what it wrote, and the
@@ -508,7 +503,7 @@ lvx_lms_own_blocks (void)
     }
 }
 
-/* Does BB start one of the pipeliner's scheduling regions?  §7tricies.193.
+/* Does BB start one of the pipeliner's scheduling regions?
 
    The regions are the prologue, the unrolled kernel, and each epilogue, and
    each is a maximal EBB of the emitted code.  So this asks schedule_ebbs' own
@@ -538,10 +533,8 @@ lvx_lms_region_start_p (basic_block bb)
    modes, so that NOTHING downstream needs a special case: the emission's STOP
    path keeps its (stalled) note and its prev_cycle tracking, and
    lvx_fix_debug_for_bundles keeps the non-selective path it already has.
-   (The doloop_end nop that used to be listed here is gone -- §7tricies.215,
-   a KVX rule about jumps in a hardware loop's last bundle that LVX does not
-   have.)  A parallel mode-reading path in the
-   emission would have to duplicate all of that and could disagree with it.
+   A parallel mode-reading path in the emission would have to duplicate all
+   of that and could disagree with it.
 
    THE CYCLE IS RELATIVE TO ITS REGION, counting from zero at the region's
    first insn, which is what the rest of the back end means by a cycle: it is
@@ -586,10 +579,9 @@ lvx_lms_seed_bundles (void)
 	     and that call is what would have stamped STOP on the last insn of
 	     the region BEFORE it.  Marking a block therefore loses the
 	     bundle-close ahead of it, and the preceding region's tail runs
-	     into ours: inftrees.c's `sw -1152[$r1]' merged with the four ALU
-	     insns after the label and the assembler refused the bundle with
-	     "too many ALU instructions".  Nothing else will place it, so we
-	     do.  */
+	     into ours -- a store before the label merged with the ALU insns
+	     after it makes a bundle the assembler refuses.  Nothing else will
+	     place it, so we do.  */
 	  rtx_insn *first = NULL, *before;
 
 	  FOR_BB_INSNS (bb, first)
@@ -682,7 +674,7 @@ lvx_lms_group_free (void)
 }
 
 /* EVERY SPLIT GROUP THAT CHANGES THE ANSWER, checked once the function's
-   bundles are all decided.  §7tricies.191.
+   bundles are all decided.
 
    A split group is not by itself a wrong answer: SCHED2 re-schedules and
    re-bundles every block LMS emitted, so LMS's cycles are ADVISORY and its
@@ -697,19 +689,16 @@ lvx_lms_group_free (void)
    is harmless, the reader having already read before the writer runs, which is
    what the bundle would have done anyway.
 
-   This is the shape that lost huft_build loop 6 of zlib's inftrees.c its array
-   base: `addw $r2 = $r5, 1' and `addx4d $r6 = $r11, $r2' are both slots of
-   node 0's date-8 group, so $r6 took 1 + 4*4 = 17 instead of the base and the
-   store faulted 1336 bytes below it.  An ICE rather than a diagnostic because
-   there is no correct code to emit -- the requirement belongs in the
-   dependence graph, and reaching here means it was not expressed there.  */
+   An ICE rather than a diagnostic because there is no correct code to emit
+   -- the requirement belongs in the dependence graph, and reaching here
+   means it was not expressed there.  */
 static void
 lvx_lms_group_check (FILE *file)
 {
   /* IS THE TABLE EVEN POPULATED?  "Zero splits" is only evidence when there
      were pairs to test: with -mlms-own-bundles the default, LMS places its own
      boundaries and a group should never span two, so a vacuous check and a
-     clean one look identical from the outside.  §7tricies.200.  */
+     clean one look identical from the outside.  */
   if (lvx_lms_probe_groups && file)
     {
       int ngroups = 0, nbundles = 0, npair = 0;
@@ -735,13 +724,11 @@ lvx_lms_group_check (FILE *file)
 	       " cross-bundle-pairs=%d\n", lvx_lms_group_nrecs, ngroups,
 	       nbundles, npair);
       /* EVERY RECORD, so "no cross-bundle pair" can be checked against the
-	 emitted code rather than believed.  §7tricies.208: 7tricies.190's two
-	 instances are plan-simultaneous -- insn 3 at kernel cycle 3 stage 0
-	 and insn 5 at cycle 3 stage 1, sharing r2 on a read-before-write that
-	 only one bundle provides -- yet the emitted code places the write two
-	 bundles before the read.  Either they are not both recorded or the
-	 group key does not separate what it should, and only the records can
-	 say which.  */
+	 emitted code rather than believed.  When two plan-simultaneous
+	 instances share a register on a read-before-write that only one
+	 bundle provides, yet the emitted code places the write bundles before
+	 the read, either they are not both recorded or the group key does not
+	 separate what it should, and only the records can say which.  */
       for (int a = 0; a < lvx_lms_group_nrecs; a++)
 	fprintf (file, "\t# lvx cms: GROUPREC uid=%d node=%d cycle=%d"
 		 " bundle=%d key=%d\n",
@@ -764,20 +751,16 @@ lvx_lms_group_check (FILE *file)
 	   given it and two bundles do not.  The other way round is a RAW pair
 	   and emission order is its semantics: B is SUPPOSED to see A's new
 	   value, and a boundary between them changes nothing.  Without this
-	   test the check fired on 87 files of the corpus that compile and run
-	   correctly, which is how the distinction was found.  */
+	   test the check fires on correct code.  */
 	if (lvx_lms_group_recs[b].key >= lvx_lms_group_recs[a].key)
 	  {
 	    /* REPORTED, NOT SILENT, UNDER -mlms-probe-groups.  The filter's
 	       premise is that a reader later in program order WANTS this
 	       writer's value, so a boundary between them changes nothing.
 	       That is false when a THIRD insn writes the same register
-	       between them after renaming, which is exactly §7tricies.190:
-	       insn 243 `addw $r2 = $r5, 1' precedes insn 246's addx4d, but
-	       246's base comes from insn 906 `r8 = r12 + 0x680', renamed to
-	       the SAME r2.  Program order therefore says nothing, and the
-	       pair the comment above cites as the known failure is the pair
-	       this test drops.  §7tricies.200.  */
+	       between them after renaming: the reader's operand then comes
+	       from that third insn, renamed to the same register, and
+	       program order says nothing about the pair this test drops.  */
 	    rtx s2 = single_set (lvx_lms_group_recs[a].insn);
 	    if (lvx_lms_probe_groups && file && s2 != NULL_RTX
 		&& REG_P (SET_DEST (s2))
@@ -805,16 +788,12 @@ lvx_lms_group_check (FILE *file)
 	    /* Reported rather than fatal at the default, so the sites can be
 	       counted and fixed before the assert becomes the gate.  INTO THE
 	       ASSEMBLY, not the dump: this runs from the function epilogue
-	       during output, by which time the RTL pass's DUMP_FILE is closed
-	       -- which is why the first version of this reported nothing at
-	       all on a corpus that has 77 files' worth of sites.  */
+	       during output, by which time the RTL pass's DUMP_FILE is
+	       closed.  */
 	    if (file)
 	      /* `#', NOT `;;': the latter IS the bundle separator, so a report
-		 written with it closed a bundle and left its own text to be
-		 parsed as instructions -- "Unexpected token when parsing
-		 `lvx cms:GROUPSPLIT ...'", and in inftrees.c a bogus "too
-		 many ALU instructions in bundle".  Invisible to the census,
-		 which stops at -S and never runs gas.  */
+		 written with it would close a bundle and leave its own text
+		 to be parsed as instructions.  */
 	      fprintf (file, "\t# lvx cms: GROUPSPLIT insn %d writes %s,"
 		       " insn %d reads it, node %d cycle %d\n",
 		       INSN_UID (lvx_lms_group_recs[a].insn),
@@ -861,8 +840,8 @@ lvx_lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
   lvx_lms_flow_nrecs++;
 }
 
-/* DOES EVERY EMITTED USE RECEIVE THE VALUE THE PLAN ASSIGNED IT?
-   §7tricies.209.  The one question none of LMS's other checks can ask.
+/* DOES EVERY EMITTED USE RECEIVE THE VALUE THE PLAN ASSIGNED IT?  The one
+   question none of LMS's other checks can ask.
 
    The flow records say, per emitted operand, which live range the plan meant
    it to be -- `lvx_lms_flow_record', filled at renaming.  The group records
@@ -875,32 +854,29 @@ lvx_lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
    Why the bundle and not the insn is the step: inside one bundle every source
    is read before any result is written, so a reader and a writer of one
    register coexist legally and the reader sees the OLD value.  That is the
-   very property §7tricies.190 turned on -- and the property GCC's sequential
-   insn stream cannot express, which is how a same-cycle WAR came to be
-   linearised as a RAW (docs/bundle-linearization.md).  Stepping per bundle
-   models the hardware; stepping per insn would re-import the bug.
+   property GCC's sequential insn stream cannot express, so a same-cycle WAR
+   is linearised as a RAW.  Stepping per bundle models the hardware;
+   stepping per insn would re-import the confusion.
 
    OWNER starts unknown, and an unknown register is not reported: the first
    bundle's reads legitimately come from the preheader.  Only a register this
    walk has SEEN written can be judged, which makes the check sound on an
    entry it cannot see rather than noisy.
 
-   AND A LOOP-CARRIED READ IS NOT A LINEAR READ.  §7tricies.214.  The kernel
+   AND A LOOP-CARRIED READ IS NOT A LINEAR READ.  The kernel
    is ONE copy of the body that executes once per iteration, so a read whose
    range is taken at a DELAY -- `lvx_lms_lrange_of''s `dly', the previous
    iteration's instance -- expects a value this pass has not written.  Where
    the range is expanded that is another register and the walk judges it
    correctly; where it is not, it is the SAME register, and the def of the
    current iteration may sit textually BEFORE the read.  A linear pass then
-   finds the new value and calls correct code wrong.  The 16-report residual
-   on trees.c is exactly this population -- `insn 951 reads r4 expecting lr1
-   but holds lr3 written by insn 948', where r4 is `ivtmp.400'.
+   finds the new value and calls correct code wrong.
 
    SEPARATED AS FLOWCARRIED, AND NOT THEREBY DECLARED BENIGN.  The split is
    so that FLOWBAD holds only what one pass can decide, which is what makes a
-   FLOWBAD count comparable between two pass orders -- the use the check was
-   built for.  It is NOT a statement that the carried reads are correct, and
-   the two sub-cases are not equally innocent:
+   FLOWBAD count comparable between two configurations.  It is NOT a
+   statement that the carried reads are correct, and the two sub-cases are
+   not equally innocent:
 
      p2 >= 2: expansion gives the delayed read a different register from the
        def, so which copy is current depends on the iteration parity the walk
@@ -909,14 +885,12 @@ lvx_lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
      p2 == 1: the def and the delayed read share the one register, so a
        register holding a DIFFERENT range at the read means the previous
        iteration's value is gone, and no iteration subtlety restores it.
-       Suspicious, and the honest reading of trees.c's residual is that the
-       default order may miscompile a loop this input does not exercise --
-       not that the report is spurious.
+       Suspicious: such a report may point at a real miscompile rather than
+       being spurious.
 
    `carried-ambiguous' counts the other side of the same coin: a p2 == 1
    delayed read whose register DOES hold the expected root, which cannot be
-   told from this iteration's def having already run.  The old check passed
-   every one of those silently.  */
+   told from this iteration's def having already run.  */
 static void
 lvx_lms_flow_check (FILE *file)
 {
@@ -940,23 +914,19 @@ lvx_lms_flow_check (FILE *file)
     {
       int b = a;
 
-      /* THE REGION, FROM THE RECORDS THEMSELVES.  §7tricies.212.
+      /* THE REGION, FROM THE RECORDS THEMSELVES.
 
 	 OWNER must not be carried from one pipelined loop into the next: the
 	 ordinary code between them writes registers and has no flow records,
-	 so the map goes stale and every later read looks wrong.  Unchecked,
-	 this check reported `insn 376 reads r3 expecting lr2, but it holds
-	 lr51' -- ranges from DIFFERENT LOOPS -- and reported it identically
-	 in the default order, which runs correctly: 9, 28 and 43 on
-	 inffast.c, inftrees.c and trees.c in both orders.
+	 so the map goes stale and every later read looks wrong, pairing
+	 ranges from DIFFERENT LOOPS.
 
-	 A GAP IN THE BUNDLE NUMBERING IS THE WRONG SIGNAL, and trying it cost
-	 the control: a loop's prologue, kernel and epilogue bundles are not
-	 contiguous in the function's numbering, so invalidating on a gap
-	 wipes the map inside the region and the known violation of
-	 7tricies.190 stopped being reported at all.  The region id each
-	 record carries is the signal; nothing else distinguishes two loops,
-	 since node numbers restart per loop.  */
+	 A GAP IN THE BUNDLE NUMBERING IS THE WRONG SIGNAL: a loop's prologue,
+	 kernel and epilogue bundles are not contiguous in the function's
+	 numbering, so invalidating on a gap wipes the map inside the region
+	 and a real violation goes unreported.  The region id each record
+	 carries is the signal; nothing else distinguishes two loops, since
+	 node numbers restart per loop.  */
 
       while (b < lvx_lms_group_nrecs
 	     && lvx_lms_group_recs[b].bundle == lvx_lms_group_recs[a].bundle)
@@ -995,7 +965,7 @@ lvx_lms_flow_check (FILE *file)
 		  continue;
 		if (owner[r] == fr->root)
 		  {
-		    /* §7tricies.214: for an UNEXPANDED range the def and the
+		    /* For an UNEXPANDED range the def and the
 		       delayed read share the register, so `holds the expected
 		       root' is equally consistent with the previous
 		       iteration's value still standing (right) and with this
@@ -1008,10 +978,10 @@ lvx_lms_flow_check (FILE *file)
 		  }
 		if (fr->dly)
 		  {
-		    /* §7tricies.214: the previous iteration's instance, which
+		    /* A read of the previous iteration's instance, which
 		       this walk does not hold.  Separated from FLOWBAD so the
-		       judged count stays comparable across pass orders -- not
-		       dismissed; p2 == 1 here is suspicious.  */
+		       judged count stays comparable across configurations --
+		       not dismissed; p2 == 1 here is suspicious.  */
 		    carried_bad++;
 		    if (file)
 		      fprintf (file, "\t# lvx cms: FLOWCARRIED insn %d reads"
@@ -1024,11 +994,11 @@ lvx_lms_flow_check (FILE *file)
 		    continue;
 		  }
 		if (file)
-		  /* BOTH SIDES' REGIONS.  §7tricies.213: roots are per-loop
-		     indices, so `expecting lr1 but holds lr2' says nothing
-		     until it also says whether the two lr numbers belong to
-		     the SAME loop.  Without this the residual on trees.c
-		     could not be told from a scoping leak.  */
+		  /* BOTH SIDES' REGIONS: roots are per-loop indices, so
+		     `expecting lr1 but holds lr2' says nothing until it also
+		     says whether the two lr numbers belong to the SAME loop.
+		     Without this a genuine report cannot be told from a
+		     scoping leak.  */
 		  fprintf (file, "\t# lvx cms: FLOWBAD insn %d reads %s"
 			   " expecting lr%d(rgn%d), but it holds lr%d(rgn%d)"
 			   " written by insn %d\n", INSN_UID (fr->insn),
@@ -1037,26 +1007,18 @@ lvx_lms_flow_check (FILE *file)
 	      }
 	  }
 
-      /* AND THE WRITES THE MODEL DOES NOT TRACK.  §7tricies.213.
+      /* AND THE WRITES THE MODEL DOES NOT TRACK.
 
 	 LMS emits insns inside a region that never go through the renamer --
 	 the entry copies, the hardware-loop setup, the drain's reconciliation
 	 -- built with `gen_rtx_SET' directly.  They are group-tagged, they
-	 write registers, and they leave NO flow record, so OWNER kept naming
-	 a range whose register had since been overwritten by one of them.
-	 That is the whole of the residual this check reported on trees.c in
-	 the DEFAULT order, which runs correctly: 16 reports pairing ADJACENT
-	 roots within one region, where the cross-region staleness of
-	 §7tricies.212 paired roots from different loops.
+	 write registers, and they leave NO flow record, so without this OWNER
+	 would keep naming a range whose register has since been overwritten
+	 by one of them.
 
 	 Such an insn makes its destinations UNKNOWN rather than wrong -- the
 	 model has nothing to say about them -- so they are cleared, and a
-	 cleared register is never judged.
-
-	 This did NOT account for the trees.c residual, though the paragraph
-	 above once said it did: the 16 reports survived it unchanged and are
-	 the loop-carried reads of §7tricies.214.  Clearing untracked writes
-	 is still right, and the claim about what it explained was not.  */
+	 cleared register is never judged.  */
       for (int i = a; i < b; i++)
 	{
 	  bool tracked = false;
@@ -1098,10 +1060,10 @@ lvx_lms_flow_check (FILE *file)
     }
 
   /* COVERAGE, STATED RATHER THAN ASSUMED.  Only insns the group table records
-     are walked, and it holds fewer records than the plan has slots -- 66
-     against 76 on §7tricies.190's loop.  A flow record whose insn is in no
-     bundle is never judged, so the count of those is part of the result: a
-     clean report over half the operands is not a clean report.  */
+     are walked, and it holds fewer records than the plan has slots.  A flow
+     record whose insn is in no bundle is never judged, so the count of those
+     is part of the result: a clean report over half the operands is not a
+     clean report.  */
   if (file)
     {
       int seen = 0, unseen = 0;
@@ -1174,7 +1136,7 @@ bool lvx_legitimate_pic_symbolic_ref_p (rtx op);
 static bool lvx_legitimate_constant_p (enum machine_mode, rtx x);
 static bool lvx_shaker_enabled = false;
 static char lvx_final_end_bundle[128];
-/* §7tricies.216: -mlms-probe-bundles' report, flushed with the above by
+/* The -mlms-probe-bundles report, flushed with the above by
    ASM_OUTPUT_OPCODE so it lands at the start of a line like any comment.
    Kept separate because that buffer carries a ";;" the assembler must see.  */
 static char lvx_final_probe_note[512];
@@ -1322,7 +1284,7 @@ lvx_reassociation_width (unsigned int opc, machine_mode mode)
 {
   int res = 1;
 
-  /* see tree.c:associative_tree_code () for possible values of opc. */
+  /* see tree.c:associative_tree_code  for possible values of opc. */
 
   switch (opc)
     {
@@ -1805,7 +1767,7 @@ struct GTY (()) lvx_frame_info
   /* Padding size between register save and outgoing args */
   HOST_WIDE_INT padding3;
 
-  /* THE MODULO SCHEDULER'S BORROW AREA.  §7tricies.256 (author).
+  /* THE MODULO SCHEDULER'S BORROW AREA.
      -mlms-borrow-slots words for the pipeliner to park registers that only
      PASS THROUGH a loop, so the kernel may borrow them.  Reserved at
      frame-layout time rather than when a loop needs it, which is the only
@@ -1843,7 +1805,7 @@ struct GTY (()) machine_function
 
 /*
 				~               ~
-				|  ..........   |
+				|  .........   |
 				|               |    ^
 				|               |    |
 				| Incomming     |    | Caller frame
@@ -2298,7 +2260,7 @@ lvx_compute_frame_info (void)
 
   HOST_WIDE_INT reg_offset = 0;
 
-  /* Mark which register should be saved... */
+  /* Mark which register should be saved.. */
   for (int regno = 0; regno < FIRST_PSEUDO_REGISTER; regno++)
     if (should_be_saved_in_prologue (regno))
       {
@@ -2319,7 +2281,7 @@ lvx_compute_frame_info (void)
       reg_offset = UNITS_PER_WORD * 2;
     }
 
-  /* ... assign stack slots */
+  /* .. assign stack slots */
   for (int regno = 0; regno < FIRST_PSEUDO_REGISTER; regno++)
     if (cfun->machine->frame.reg_rel_offset[regno] == SLOT_REQUIRED)
       {
@@ -2576,11 +2538,11 @@ lvx_expand_epilogue (void)
     }
 }
 
-/* SLOT K OF THE BORROW AREA, AS A MEMORY REFERENCE.  §7tricies.256.
+/* SLOT K OF THE BORROW AREA, AS A MEMORY REFERENCE.
 
    Addressed from the STACK POINTER, which is the idiom the prologue's own
    register saves use (lvx_expand_prologue's gen_mem_ref over
-   plus_constant (Pmode, stack_pointer_rtx, ...)) and the only base that is
+   plus_constant (Pmode, stack_pointer_rtx, ..)) and the only base that is
    certainly constant here: the pipeliner runs after the prologue, so SP has
    been adjusted once and will not move again, while a frame pointer exists
    only when one is needed.
@@ -2930,12 +2892,12 @@ lvx_emit_64bit_halves (rtx dst, HOST_WIDE_INT value)
   machine_mode mode = GET_MODE (dst);
   rtx pair = simplify_gen_subreg (V2DImode, dst, mode, 0);
 
-  /* AND THE VALUE MUST FIT MAKEDP'S IMMEDIATE.  §7tricies.205.
+  /* AND THE VALUE MUST FIT MAKEDP'S IMMEDIATE.
 
      MAKEDP sign-extends a 32-BIT immediate and stores it into each double
      word -- Instruction.yml: "new value = _SX_64(argument2)", the operand is
      `wrapped32' (width 32, encoded upper27_lower5), and the formats are
-     ALU_DPWI and ALU_DPWI.S with NO .X/.Y extended variant.  So the encodable
+     ALU_DPWI and ALU_DPWI.S with NO.X/.Y extended variant.  So the encodable
      lane values are exactly the sign-extensions of 32-bit immediates, and the
      two encodings the opcode table lists are that immediate form and a
      REGISTER form -- which is what gas offers when it refuses:
@@ -2945,7 +2907,7 @@ lvx_emit_64bit_halves (rtx dst, HOST_WIDE_INT value)
      is 0x3ff07ae147ae147b in both halves, and `makedp $r32r33 =
      0x3ff07ae147ae147b' is not an instruction.  It breaks the gate's own
      store.c and lame's quantize.c, with the INSTALLED compiler too, and it is
-     why deleting the splat-register patterns of §7tricies.204 cost 29 corpus
+     why deleting the splat-register patterns of cost 29 corpus
      files: without them more constants route through MAKEDP, so that deletion
      waits on this.
 
@@ -3263,7 +3225,7 @@ lvx_pack_cmp (rtx c, machine_mode mask_mode, bool pack)
    and FCOMP* write one bit per lane and clear the rest of the register, so
    when DST is narrower than a word the mask is emitted as the zero-extension
    of the packed compare into a fresh DImode register -- the
-   `*lvx_packcmp.._zextdi' / `*fcomp.._zextdi' forms, the same instruction --
+   `*lvx_packcmp._zextdi' / `*fcomp._zextdi' forms, the same instruction --
    and DST becomes a lowpart subreg of that register, which the allocator
    makes the same register.  Every reader that wants the mask as a word then
    sees a subreg whose inner register combine can prove clean: the `mask !=
@@ -3415,7 +3377,7 @@ lvx_lower_256_comparison (rtx pred, rtx comp, machine_mode comp_mode)
   lvx_record_mask_wide (pred, acc);
 }
 
-/* Blend for a 256-bit select: DST = MASK ? OP1 : OP2, where MASK is the packed
+/* Blend for a 256-bit select: DST = MASK ? OP1: OP2, where MASK is the packed
    GPR lane mask lvx_lower_256_comparison produced.  BLEND* only reaches 128
    bits, so blend each half on its own -- the low half reads the mask's low
    bits, the high half the bits above them, brought down by nunits/2.  */
@@ -3439,7 +3401,7 @@ lvx_expand_256_blend (rtx dst, rtx op1, rtx op2, rtx mask)
 	m = expand_shift (RSHIFT_EXPR, GET_MODE (mask), mask, half, NULL_RTX, 1);
       m = gen_lowpart (half_mask, m);
 
-      /* BLEND* is dst = mask ? src : dst; seed dst with the false value.  */
+      /* BLEND* is dst = mask ? src: dst; seed dst with the false value.  */
       if (!rtx_equal_p (d, f))
 	emit_move_insn (d, force_reg (half_mode, f));
       emit_insn (gen_rtx_SET
@@ -3453,14 +3415,14 @@ lvx_expand_256_blend (rtx dst, rtx op1, rtx op2, rtx mask)
 
    COMP* reduces a vector comparison to one bit per lane in a GPR, and by the
    time vcond_mask is expanded that GPR is all it is handed -- the comparison
-   itself is gone.  But `mask ? -1 : 0' IS a COMPN*, one instruction, so the
+   itself is gone.  But `mask ? -1: 0' IS a COMPN*, one instruction, so the
    comparison is worth keeping: the integer vec_cmp expander records it here and
    lvx_expand_vcond_mask reads it back.
 
    Walking the insn chain instead does not work, which is worth recording
    because it looks like it should: genemit wraps every define_expand body in
    start_sequence (see gen_vcond_mask_v16qihi in insn-emit), so inside an
-   expander the chain is a fresh empty one and get_last_insn () is NULL.
+   expander the chain is a fresh empty one and get_last_insn  is NULL.
 
    Keyed by REGNO and that is safe: expand gives each SSA name its own pseudo
    and does not recycle pseudos within a function, so a REGNO names one value.
@@ -3512,11 +3474,11 @@ lvx_recorded_packcmp (rtx mask, machine_mode mode)
   return cmp;
 }
 
-/* vcond_mask: DST = MASK ? T : F, for the 128- and 256-bit lane shapes.
+/* vcond_mask: DST = MASK ? T: F, for the 128- and 256-bit lane shapes.
 
    Three forms, cheapest first, and the two constant cases are worth special
    casing because the vectorizer asks for them constantly -- `(vNqi)(a == b)'
-   reaches expand as .VCOND_MASK (mask, {-1...}, {0...}), which is every C
+   reaches expand as.VCOND_MASK (mask, {-1..}, {0..}), which is every C
    vector comparison used as a value.
 
    F == 0 is BLENDZ*, which does not read its destination.  Through BLEND*
@@ -3531,7 +3493,7 @@ lvx_recorded_packcmp (rtx mask, machine_mode mode)
    vector `a == b' means, so it is the shape every value-producing comparison
    takes.  Reaching it needs the comparison, which lvx_packcmp_map carries over
    from the vec_cmp expander; see there for why the insn chain cannot be walked
-   instead, and why gimple-isel cannot fold it for us (its `c ? -1 : 0' -> `c'
+   instead, and why gimple-isel cannot fold it for us (its `c ? -1: 0' -> `c'
    wants the mask's mode to equal the result's, and a packed lane mask is 16 bits
    against the vector's 128).  */
 void
@@ -3650,7 +3612,7 @@ lvx_expand_vcond_mask (rtx dst, rtx t, rtx f, rtx mask)
 }
 
 /* The `lanecount' modifier spelling for an N-lane TAILD, or NULL if N is not a
-   lane count the modifier can name.  Members are .V1 .. .V128, the encoded
+   lane count the modifier can name.  Members are.V1 ..V128, the encoded
    value being log2 of the count, so every power of two up to 128 is sayable --
    which is every vector length this target has.  */
 const char *
@@ -3670,12 +3632,12 @@ lvx_taild_lanecount (unsigned HOST_WIDE_INT n)
     }
 }
 
-/* DST = MASK ? SRC : 0, lane-wise, with BLENDZ*.
+/* DST = MASK ? SRC: 0, lane-wise, with BLENDZ*.
 
    This is the zeroing select, and the reason it is worth an instruction of its
    own rather than a BLEND* against a zero register: BLEND* reads its
    destination to supply the lanes the mask leaves out, so building `mask ? src
-   : 0' with it means seeding a register with zero first -- and GCC
+: 0' with it means seeding a register with zero first -- and GCC
    rematerialises that constant inside the loop (four MAKED per iteration at
    256 bits) rather than keeping a live zero register.  BLENDZ* does not read
    its destination, so the constant never exists.  Measured on
@@ -3873,7 +3835,7 @@ lvx_expand_conditional_move (rtx target, rtx select1, rtx select2, rtx comp)
       vector_any_and_mone = (select2 == constm1_mode_rtx) - (select1 == constm1_mode_rtx);
     }
 
-  // Normalize conditional move as `dst = comp ? src : dst;`.
+  // Normalize conditional move as `dst = comp ? src: dst;`.
   rtx src = NULL_RTX, dst = NULL_RTX;
   enum rtx_code comp_code = GET_CODE (comp);
   if (vector_any_and_zero || vector_any_and_mone)
@@ -3968,7 +3930,7 @@ lvx_expand_masked_move (rtx target, rtx select1, rtx select2, rtx pred)
       vector_any_and_mone = (select2 == constm1_mode_rtx) - (select1 == constm1_mode_rtx);
     }
 
-  // Normalize conditional move as `dst = comp ? src : dst;`.
+  // Normalize conditional move as `dst = comp ? src: dst;`.
   rtx src = NULL_RTX, dst = NULL_RTX;
   enum rtx_code comp_code = NE;
   if (vector_any_and_zero || vector_any_and_mone)
@@ -4168,7 +4130,7 @@ lvx_lane_const (rtx x, machine_mode inner_mode, scalar_int_mode int_inner)
   return (c && CONST_INT_P (c)) ? c : NULL_RTX;
 }
 
-/* Helper function for lvx_expand_vector_init () in case inner mode size < 64 bits.
+/* Helper function for lvx_expand_vector_init  in case inner mode size < 64 bits.
  * The init source has been partioned into 64-bit chunks, which are inserted into
  * the corresponding 64-bit chunks of the target.
  *
@@ -4180,7 +4142,7 @@ lvx_lane_const (rtx x, machine_mode inner_mode, scalar_int_mode int_inner)
  * an all-variable chunk is a zero-extend rather than an insf into a zero: same
  * result, one instruction fewer.
  *
- * This used to emit UNSPEC_INITX4A..D / UNSPEC_INITX8A..H and VEC_CONCAT on the
+ * This used to emit UNSPEC_INITX4A.D / UNSPEC_INITX8A.H and VEC_CONCAT on the
  * 64-bit chunk, the departed 64-bit SIMD family, and none of those had a
  * pattern -- `v4si v = {a,b,c,d}` was an unrecognizable insn at every level.
  * Those unspecs are gone from unspec.md too, so the names above are history and
@@ -4251,7 +4213,7 @@ lvx_expand_chunk_insert (rtx target, rtx source, int index,
 }
 
 /* Called by the vec_duplicate<mode> standard pattern and by
- * lvx_expand_vector_init ().  */
+ * lvx_expand_vector_init.  */
 void
 lvx_expand_vector_duplicate (rtx target, rtx source)
 {
@@ -4563,7 +4525,7 @@ lvx_expand_vector_shift (rtx target, rtx source, rtx chunk,
       rtx ti_source = simplify_gen_subreg (TImode, source, mode, 0);
       if (ti_target && ti_source)
 	{
-	  /* U06 holds 0..63; a wider count has to go through a register, which
+	  /* U06 holds 0.63; a wider count has to go through a register, which
 	     the pattern's "r" alternative takes and the hardware masks to the
 	     7 bits a 128-bit shift needs.  */
 	  rtx count = GEN_INT (bits);
@@ -4855,7 +4817,7 @@ lvx_split_mem (rtx x, rtx *base_out, rtx *offset_out, bool strict)
    NOPS is the number of load/store to consider in OPERANDS array.
  */
 
-/* OPERANDS contains NOPS (set ...) (2 or 4) that must be all load or
+/* OPERANDS contains NOPS (set ..) (2 or 4) that must be all load or
    all store.  The sets are checked for correctness wrt packing.
    On success, the function emits the packed instruction and returns
    TRUE. If the packing could not be done, returns FALSE.
@@ -5185,7 +5147,7 @@ lvx_emit_post_barrier (rtx model)
     {
     case MEMMODEL_RELAXED:
     case MEMMODEL_RELEASE:
-      // No post barrier is required for RELAXED, and ACQUIRE .
+      // No post barrier is required for RELAXED, and ACQUIRE.
       break;
     case MEMMODEL_ACQ_REL:
       /* FENCE.R, the acquire half.  This used to emit only lvx_mem_clobber --
@@ -5451,7 +5413,7 @@ lvx_expand_atomic_op (enum rtx_code code, rtx target, bool after, rtx mem,
 
   /* Perform operation in a cas loop, we do not need to convert
      CURR_MEM_VAL, NEW_MEM_VAL (DImode) and VAL (SImode or
-     DImode). expand_simple_binop () is smart enough to select the right
+     DImode). expand_simple_binop  is smart enough to select the right
      insn depending on MODE.  */
   switch (code)
     {
@@ -5534,7 +5496,7 @@ lvx_expand_atomic_test_and_set (rtx operands[])
   rtx (*and3) (rtx, rtx, rtx) = Pmode == SImode ? gen_andsi3 : gen_anddi3;
   rtx (*mul3) (rtx, rtx, rtx) = Pmode == SImode ? gen_mulsi3 : gen_muldi3;
 
-  /* Mask POINTER to get the word ADDRESS := POINTER & -4. */
+  /* Mask POINTER to get the word ADDRESS:= POINTER & -4. */
   rtx pointer = gen_reg_rtx (Pmode);
   emit_move_insn (pointer, XEXP (mem, 0));
   rtx address = gen_reg_rtx (Pmode);
@@ -5546,12 +5508,12 @@ lvx_expand_atomic_test_and_set (rtx operands[])
   emit_label (retry);
   emit_insn (gen_atomic_loadsi (oldval, memsi, GEN_INT (MEMMODEL_RELAXED)));
 
-  /* Byte SHIFT := ((POINTER & 0x3) * BITS_PER_UNIT). */
+  /* Byte SHIFT:= ((POINTER & 0x3) * BITS_PER_UNIT). */
   rtx shift = gen_reg_rtx (Pmode);
   emit_insn (and3 (shift, pointer, GEN_INT (0x3)));
   emit_insn (mul3 (shift, shift, GEN_INT (BITS_PER_UNIT)));
 
-  /* Byte to test-and-set is BYTE := OLDVAL >> SHIFT & 0xFF. */
+  /* Byte to test-and-set is BYTE:= OLDVAL >> SHIFT & 0xFF. */
   rtx byte = gen_reg_rtx (SImode);
   emit_insn (gen_lshrsi3 (byte, oldval, gen_lowpart (SImode, shift)));
   emit_insn (gen_andsi3 (byte, byte, GEN_INT (0xFF)));
@@ -5562,7 +5524,7 @@ lvx_expand_atomic_test_and_set (rtx operands[])
   emit_cmp_and_jump_insns (byte, const0_rtx, NE, NULL_RTX, SImode, true,
 			   fini);
 
-  /* Build NEWVAL := OLDVAL | TRUE << SHIFT */
+  /* Build NEWVAL:= OLDVAL | TRUE << SHIFT */
   rtx mask = gen_reg_rtx (SImode);
   emit_move_insn (mask, const1_rtx);
   emit_insn (gen_ashlsi3 (mask, mask, gen_lowpart (SImode, shift)));
@@ -5789,7 +5751,7 @@ lvx_uniform_lane_imm_p (rtx x)
 
      This used to test that the constant was one 32-bit word repeated, which
      was the rule while the splat was pinned.  That test is now wrong in both
-     directions: it accepted { 1, 2, 1, 2, ... } at 16-bit lanes, which the
+     directions: it accepted { 1, 2, 1, 2, .. } at 16-bit lanes, which the
      machine would compute as 1 in every lane, and it rejected { 5, 5 } at
      64-bit lanes, which is now a single instruction.  */
   if (GET_CODE (x) != CONST_VECTOR)
@@ -6099,27 +6061,24 @@ lvx_hwloop_pattern_reg (rtx_insn *insn)
   return reg;
 }
 
-/* THE doloop_end INSNS THE MAPPING HAS ALREADY CONSUMED.  §7tricies.201.
+/* THE doloop_end INSNS THE MAPPING HAS CONSUMED, by UID.
 
-   -mcms-after-hwloop runs the pipeliner AFTER reorg_loops, so the kernels it
-   builds carry doloop_end copies that NOTHING HAS MAPPED -- and
+   The pipeliner runs AFTER reorg_loops and copies the latch into its kernel,
+   so the kernel's closing doloop_end is one the mapping never saw -- and
    doloop_end_<mode>'s register alternative prints `# loopdo end'
-   unconditionally, with no test for whether a mapping happened, so an
-   unmapped one emits no loop-back at all.  The fix is to map them: run
-   reorg_loops a SECOND time after the pipeliner.
+   unconditionally, so an unmapped one emits no loop-back at all.  The
+   kernel's copy is therefore either relinked onto the inherited LOOPDO
+   (lvx_hwloop_relink) or rewritten into a branch loop
+   (lvx_hwloop_unmap_end), and this set says which doloop_ends a LOOPDO
+   drives.
 
-   Which needs a way to leave the already-mapped loops alone, and the obvious
-   place is wrong.  Declining in (lvx_hwloop_optimize) calls `fail', and
-   lvx_hwloop_fail REWRITES the doloop_end into a decrement and a branch --
-   destroying the working hardware loop it was asked to preserve.  So the
-   second pass must not DISCOVER them at all, which is `end_pattern_reg''s
-   job: a marked doloop_end is reported as not being one.
-
-   And the mark cannot live in lvx_hwloop_pattern_reg itself, because
-   lvx_lms_doloop_trip_count calls that same function to find the counter --
-   in the after order the loop IS mapped, so blinding it there would blind
-   LMS's own trip-count detection.  Hence a second hooks struct, used only by
-   the second pass.  */
+   A mapped doloop_end must never be handed to hw-doloop again: declining in
+   lvx_hwloop_optimize calls `fail', and lvx_hwloop_fail REWRITES the
+   doloop_end into a decrement and a branch, destroying the working hardware
+   loop.  The mark cannot live in lvx_hwloop_pattern_reg itself, because
+   lvx_lms_doloop_trip_count calls that same function to find the counter of
+   a loop that IS mapped, so blinding it there would blind LMS's own
+   trip-count detection.  */
 static bitmap lvx_hwloop_mapped_ends;
 
 static void
@@ -6255,27 +6214,21 @@ lvx_hwloop_optimize (hwloop_info loop)
       emit_insn (gen_rtx_SET (gen_raw_REG (DImode, REGNO (iter_reg)),
 			      gen_rtx_ZERO_EXTEND (DImode, iter_reg)));
 
-  /* OUR OWN END MARKER, NAMED BY NOTHING ELSE.  §7tricies.215.
-     §7tricies.203 made the LOOPDO carry a NUMBER rather than the label rtx,
-     to keep a bare CODE_LABEL out of the pattern.  That left the reference
-     off the RTL while the DEFINITION stayed an RTL label -- and a label has a
-     position GCC maintains, which it duly stopped doing: the second
-     reorg_loops merged the block the label headed, LABEL_PRESERVE_P turned it
-     into a NOTE_INSN_DELETED_LABEL, and the note drifted past the loop's exit
-     branch (§7tricies.214).
-     So take the definition off the RTL too.  A fresh number nothing else
-     names, printed by the loop's own TERMINATOR after it closes the body's
-     last bundle -- which is where the hardware looks, and which only that
-     instruction knows.  `loop->end_label' is left to GCC to keep or discard
-     as it likes; we no longer depend on it.  */
+  /* OUR OWN END MARKER, NAMED BY NOTHING ELSE.  The LOOPDO carries a
+     NUMBER rather than a label rtx, so that no CODE_LABEL sits in the
+     pattern, and the marker's definition is off the RTL too: an RTL label
+     heading a block can be merged away by cleanup_cfg, after which
+     LABEL_PRESERVE_P keeps only its existence as a NOTE_INSN_DELETED_LABEL
+     and not its position, and the note drifts past the loop's exit branch.
+     Instead a fresh number nothing else names is printed by the loop's own
+     TERMINATOR after it closes the body's last bundle -- which is where the
+     hardware looks, and which only that instruction knows.
+     `loop->end_label' is left to GCC to keep or discard as it likes.  */
   int endnum = CODE_LABEL_NUMBER (gen_label_rtx ());
   rtx_insn *loopdo
     = emit_insn (gen_lvx_loopdo (iter_reg, GEN_INT (endnum)));
-  /* AND NO LABEL TO KEEP ALIVE.  §7tricies.215.  This used to set
-     LABEL_PRESERVE_P and bump LABEL_NUSES on loop->end_label, because the
-     LOOPDO named it and nothing in the RTL did.  Both are gone with the
-     dependency: PRESERVE_P only kept the label's EXISTENCE -- as a note that
-     still printed -- and never its position, which was the bug.  */
+  /* AND NO LABEL TO KEEP ALIVE: neither LABEL_PRESERVE_P nor LABEL_NUSES is
+     touched on loop->end_label, since nothing here depends on it.  */
   rtx_insn *seq = get_insns ();
 
   end_sequence ();
@@ -6345,25 +6298,17 @@ lvx_hwloop_optimize (hwloop_info loop)
 	 performs the loop-back, so the mapped doloop_end emits nothing and
 	 there is no jump to retarget: the surgery is edge-only.
 
-	 THE OLD CODE HANDLED ONE SHAPE AND FABRICATED THE OTHER.  It looked
-	 for a back edge out of the BODY -- which is the single-block loop,
-	 where head == tail, so after the split the doloop_end is in the body
-	 and its self-edge reads `body -> header'.  For a multi-block loop the
-	 back edge comes from `loop->tail', a different block, so the find
-	 returned NULL, nothing was redirected -- leaving the loopdo inside the
-	 cycle -- and `make_edge (hwloop_body, hwloop_body, 0)' ran anyway,
-	 giving the body a successor that NOTHING BRANCHES TO.  When the body
-	 ended in a conditional jump of its own that is two branch edges on one
-	 condjump, which is exactly the `too many outgoing branch edges'
-	 verify_flow_info refuses.
-
-	 It went unseen because NOTHING BETWEEN HERE AND THE END OF COMPILATION
-	 VERIFIES THE CFG: the illegal graph was carried silently to the end of
-	 reorg.  It surfaced only when -mcms-after-hwloop made the pipeliner's
-	 `loop_optimizer_init' the first reader of it -- so LMS reported a bug
-	 it did not create.  Proven in the SHIPPED order with no LMS work at
-	 all, on takehiro.c's `count_bits' and infblock.c's `inflate_blocks'.
-	 §7tricies.198.
+	 BOTH SHAPES MUST BE HANDLED.  In a single-block loop head == tail, so
+	 after the split the doloop_end is in the body and its self-edge reads
+	 `body -> header'.  In a multi-block loop the back edge comes from
+	 `loop->tail', a different block.  Looking only for an edge out of the
+	 body would leave the loopdo inside the cycle for the second shape,
+	 and fabricating a `body -> body' edge would give the body a successor
+	 nothing branches to -- two branch edges on one condjump when the body
+	 ends in a conditional jump of its own, which verify_flow_info refuses
+	 as `too many outgoing branch edges'.  Nothing between here and the
+	 end of compilation verifies the CFG unless the pipeliner's
+	 loop_optimizer_init runs, so such a graph would be carried silently.
 
 	 A back-edge source is in the loop: either a block of `loop->blocks'
 	 (whose bitmap predates the split, so the header's index is in it and
@@ -6394,8 +6339,8 @@ lvx_hwloop_optimize (hwloop_info loop)
 	     jump then names a label that is not in the insn chain: harmless
 	     to the assembly, since a mapped doloop_end prints no branch, but
 	     dwarf2cfi walks every jump's target to start its traces and
-	     ICEs on one it cannot find (maybe_record_trace_start, pr71550.c
-	     at -O3 -g).  Keep RTL and CFG saying the same thing: the jump
+	     ICEs on one it cannot find (maybe_record_trace_start, under
+	     -g).  Keep RTL and CFG saying the same thing: the jump
 	     goes where its edge goes, the body's head.  Should the mapping
 	     later fail and lvx_hwloop_fail rewrite the doloop_end into a
 	     decrement and a real branch, the body is the right target too:
@@ -6427,21 +6372,21 @@ lvx_hwloop_optimize (hwloop_info loop)
 				 (ENTRY_BLOCK_PTR_FOR_FN (cfun)));
     }
 
-  /* AND THE TERMINATOR LEARNS THE MARKER IT HAS TO PRINT.  §7tricies.215.
+  /* AND THE TERMINATOR LEARNS THE MARKER IT HAS TO PRINT.
      Set here, at the one point the mapping is known to have succeeded, so an
      unmapped doloop_end keeps 0 and prints the plain `# loopdo end' it always
      did.  */
   lvx_loopend_set_marker (loop->loop_end, endnum);
 
-  /* TAKEN.  Recorded so a second reorg_loops does not map it again -- and
-     recorded on loop_end rather than on the loop, because that insn is what
-     `end_pattern_reg' is handed.  §7tricies.201.  */
+  /* TAKEN.  Recorded so that no later pass maps it again -- and recorded on
+     loop_end rather than on the loop, because that insn is what
+     `end_pattern_reg' is handed.  */
   lvx_hwloop_mark_mapped (loop->loop_end);
   return true;
 }
 
 /* THE END MARKER A MAPPED LOOP'S TERMINATOR PRINTS, or 0 for one that is not
-   mapped.  §7tricies.215.
+   mapped.
 
    Kept in a table keyed by the terminator's UID rather than in an operand of
    the pattern: an extra operand changes `gen_doloop_end_*''s arity, and its
@@ -6476,17 +6421,18 @@ lvx_loopend_set_marker (rtx_insn *insn, int num)
 static struct hw_doloop_hooks lvx_doloop_hooks
   = { lvx_hwloop_pattern_reg, lvx_hwloop_optimize, lvx_hwloop_fail };
 
-/* RELINK THE INHERITED HARDWARE LOOP ONTO THE KERNEL.  §7tricies.232.
+/* RELINK THE INHERITED HARDWARE LOOP ONTO THE KERNEL.
 
    The pipeliner copies the latch into the kernel, so the kernel's closing
    doloop_end is a fresh insn the mapping never saw, and the LOOPDO the first
    reorg_loops placed describes a loop that no longer exists: its count is the
    original trip count, its end marker names the original latch, and its
-   position is before the prologue.  §7tricies.201 answered that with a
-   SECOND reorg_loops, and measured on tsvc.c that pass found 47 kernels and
-   declined all 47 -- "uses iteration counter register" -- so every pipelined
-   hardware loop came out a branch loop.  Three facts make a direct relink
-   both simpler and correct where the second pass was neither:
+   position is before the prologue.  A second reorg_loops over the kernel
+   cannot repair that: hw-doloop refuses a loop whose counter is live into
+   its successor ("uses iteration counter register"), which the epilogue's
+   exits make true of every pipelined kernel, so every pipelined hardware
+   loop would come out a branch loop.  Three facts make a direct relink both
+   simpler and correct:
 
      COUNT.  lvx_loopdo reads its count from the counter register when it
      EXECUTES.  Placed at the end of the last prologue block it loads exactly
@@ -6494,7 +6440,7 @@ static struct hw_doloop_hooks lvx_doloop_hooks
      which is the quantity the software kernel counts -- so no arithmetic is
      needed and none is done.
      END MARKER.  The terminator prints it from a side table keyed by the
-     insn's UID (§7tricies.215), so the mark moves to the kernel's closing
+     insn's UID, so the mark moves to the kernel's closing
      copy in one table write and the same number stays in the LOOPDO.
      THE COUNTER AFTER THE LOOP.  A mapped doloop_end emits no instruction,
      not even its decrement, so the GPR keeps its entry value while the
@@ -6507,9 +6453,8 @@ static struct hw_doloop_hooks lvx_doloop_hooks
 
    KUNROLL > 1 is not handled here: its K - 1 counted exits are software
    decrements the hardware does not make, so LC would count trips while the
-   GPR counts instances -- the (M - 1) / K arithmetic of hwkern, which is
-   gated as miscompiling.  Those kernels stay branch loops, as they did under
-   the second pass, through lvx_hwloop_unmap_end.
+   GPR counts instances.  Those kernels stay branch loops, through
+   lvx_hwloop_unmap_end.
 
    Returns false, having changed nothing, when the kernel is out of LOOPDO's
    reach or the prologue does not fall through into it -- the same two
@@ -6607,10 +6552,9 @@ lvx_hwloop_relink (rtx_insn *loopdo, rtx_insn *closing, basic_block before,
 
 /* THE KERNEL'S CLOSING doloop_end AS A BRANCH LOOP, when no LOOPDO will drive
    it.  An unmapped doloop_end prints `# loopdo end' and nothing else, so left
-   alone the kernel has no loop-back at all -- this is what the second
-   reorg_loops used to supply through lvx_hwloop_fail.  Same rewrite, on the
-   one insn: decrement, branch while non-zero to where the copy already
-   pointed, delete the copy.  */
+   alone the kernel has no loop-back at all.  The same rewrite as
+   lvx_hwloop_fail, on the one insn: decrement, branch while non-zero to
+   where the copy already pointed, delete the copy.  */
 
 void
 lvx_hwloop_unmap_end (rtx_insn *closing)
@@ -6910,7 +6854,7 @@ lvx_init_expanders (void)
     lvx_packcmp_map->empty ();
   if (lvx_mask_wide_map)
     lvx_mask_wide_map->empty ();
-  /* §7tricies.215: the end markers are keyed by INSN_UID, so they must not
+  /* The hardware-loop end markers are keyed by INSN_UID, so they must not
      survive into another function's numbering.  */
   if (lvx_loopend_markers)
     lvx_loopend_markers->empty ();
@@ -7269,7 +7213,7 @@ lvx_get_arg_info (struct lvx_arg_info *info, cumulative_args_t cum_v,
    ABI puts a multi-word argument at the first free argument register whatever
    its parity, so anything consuming one register ahead of a pair starts that
    pair odd: with `int c' in $r0 an __int128 argument lands on $r1$r2, and a
-   256-bit one on $r1..$r4.  That placement is the ABI -- clang agrees on it,
+   256-bit one on $r1.$r4.  That placement is the ABI -- clang agrees on it,
    and changing it would break calls between the two compilers -- but a wide
    REG at a register number TARGET_HARD_REGNO_MODE_OK rejects is not valid RTL:
    no instruction can name $r1$r2 as a pair, and one that reaches print_operand
@@ -7285,7 +7229,7 @@ lvx_get_arg_info (struct lvx_arg_info *info, cumulative_args_t cum_v,
    instructions naming a wide register were the wide move and the wide
    load/store, everything else being split into 64-bit halves.  LVX has a
    quadword ALU and 128-bit SIMD, so an outgoing argument register is the
-   destination of ordinary arithmetic: `f (c, x | y, ...)' puts an IORTI3
+   destination of ordinary arithmetic: `f (c, x | y, ..)' puts an IORTI3
    straight into $r3, with no move anywhere to split.  Covering that means
    guarding every wide-destination pattern in the port rather than a handful,
    and missing one is a silent ICE in final.  Making the misaligned wide hard
@@ -7458,7 +7402,7 @@ lvx_vector_mode_supported_p (enum machine_mode mode)
   if (mode == V2SFmode)
     return true;
 
-  /* Native SIMD is 128-bit and wider (V16QI ... up to 64-byte / 8-register
+  /* Native SIMD is 128-bit and wider (V16QI .. up to 64-byte / 8-register
      vectors); the patterns are written over SIMD128/256/512.  A sub-128-bit
      vector -- V2HI, V4QI, V8QI, V4HI, V2SI and the like -- has no packed
      instruction and no mov<mode> pattern, so claiming it lets the middle end
@@ -7692,7 +7636,7 @@ static bool
 lvx_function_ok_for_sibcall (tree decl, tree exp ATTRIBUTE_UNUSED)
 {
   /* Sometimes GCC allocates a call_used_register to hold the sibcall
-     destination... This of course  won't work because we can't restore that
+     destination.. This of course  won't work because we can't restore that
      register to the right value and do the call (In fact we could by bundling
      the igoto and the restore together).
      FIXME: I think we can avoid this by defining sibcall and
@@ -7804,11 +7748,11 @@ lvx_expand_va_start (tree valist, rtx)
   gcc_assert (frame->laid_out);
 
   /* All arg registers must be used by named parameter, va_start
-     must point to caller frame for first anonymous parameter ... */
+     must point to caller frame for first anonymous parameter .. */
   if (va_start_addr == const0_rtx
       && crtl->args.info.anonymous_arg_offset_valid)
     {
-      /* ... and there are some more arguments. */
+      /* .. and there are some more arguments. */
       va_start_addr
 	= gen_rtx_PLUS (Pmode, frame_pointer_rtx,
 			GEN_INT (crtl->args.info.anonymous_arg_offset
@@ -7816,7 +7760,7 @@ lvx_expand_va_start (tree valist, rtx)
     }
   else
     {
-      /* ... and there are no more argument. */
+      /* .. and there are no more argument. */
       va_start_addr
 	= gen_rtx_PLUS (Pmode, frame_pointer_rtx, GEN_INT (arg_fp_offset));
     }
@@ -7928,7 +7872,7 @@ lvx_legitimate_address_register_p (rtx reg, bool strict)
 }
 
 /**
- * Legitimate address :
+ * Legitimate address:
  * - (reg)
  * - (plus (reg) (constant))
  * - (plus (reg) (reg))
@@ -8148,7 +8092,7 @@ lvx_expand_vec_perm_const_emit_insf (rtx target, rtx source1, rtx source2,
     = (-1ULL >> __builtin_clzll (constanti)) & (LVX_SBMM8D_IDENTITY << shift);
 
   // For speed we prevent the generation of extract as SBMM8D is faster.
-  //if (optimize_insn_for_speed_p () && (shift & 7))
+  //if (optimize_insn_for_speed_p  && (shift & 7))
   //  return NULL_RTX;
 
   if (maski == constanti && origm >= 0 && origi >= 0)
@@ -8982,7 +8926,7 @@ lvx_builtin_vectorization_cost (enum vect_cost_for_stmt type_of_cost,
    vector build from unrelated scalars asks for.  The access type lives on the
    SLP node, and add_stmt_cost is the only cost interface that is handed one.
    rs6000 (rs6000.cc, "Power processors do not currently have instructions for
-   strided and elementwise loads ... This leads to undercounting of the cost")
+   strided and elementwise loads .. This leads to undercounting of the cost")
    and i386 both do the same surcharge in the same place.
 
    The surcharge is LVX_STRIDED_LANE_COST per lane on the construct or
@@ -9191,7 +9135,7 @@ lvx_get_mask_mode (machine_mode mode)
 /* Implements TARGET_VECTORIZE_EMPTY_MASK_IS_EXPENSIVE.
 
    AN ALL-ZERO MASK IS NOT EXPENSIVE ON LVX, AND SAYING OTHERWISE COSTS THE
-   SOFTWARE PIPELINE.  §7tricies.152.
+   SOFTWARE PIPELINE.
 
    The default hook answers TRUE for IFN_MASK_STORE, on which `optimize_mask_
    stores' wraps every masked store in `if (mask != 0)' -- its own comment
@@ -9202,10 +9146,9 @@ lvx_get_mask_mode (machine_mode mode)
        lane set it writes no bytes, so what the branch saves is one issue slot
        and no memory traffic;
      - what the branch costs is a BCU slot plus the whole reduction of the
-       lane mask to a scalar condition.  Measured on TSVC's s271 -- one masked
-       store in the body -- that is five instructions: two FCOMPV4SFQI, an
-       INSVSI to stitch the halves of the 8-lane mask, an EXTENDQIDI2, and the
-       CBSI itself;
+       lane mask to a scalar condition.  For one masked store over an 8-lane
+       float mask that is five instructions: two FCOMPV4SFQI, an INSVSI to
+       stitch the halves of the mask, an EXTENDQIDI2, and the CBSI itself;
      - and the semi-hammock puts a JOIN inside the loop.  The guarded store's
        block falls through to the latch while the guard branches to it, so the
        latch has two in-loop predecessors.  A superblock is single-entry and
@@ -9215,24 +9158,14 @@ lvx_get_mask_mode (machine_mode mode)
        latch, so duplicating it would give the loop two back edges and stop it
        being a natural loop at all.
 
-   So the pipeliner refuses the loop -- "a jump has no exit out of the loop",
-   the largest late-decline bucket at 23 loops over the four suites, 13 of
-   them TSVC's control-flow family -- over a guard that is pure dynamic
-   optimisation.
+   So the pipeliner refuses the loop -- "a jump has no exit out of the loop"
+   -- over a guard that is pure dynamic optimisation.
 
-   MEASURED, AND OFF BY DEFAULT ANYWAY.  Switching it on recovers 11 of those
-   23 (every TSVC one but s277), emitted 977 -> 988, and is semantically
-   neutral: all 151 TSVC2 checksums are identical with it on and off.  But
-   `deep>=3' does not move at all -- 298 both ways -- so every loop it
-   recovers is a two-stage pipeline, and by the metric of
-   `cms-built-count-not-a-metric' that is no gain.  The one cycle figure
-   available is 0.13% AGAINST it (37,765,915 vs 37,715,882 over the suite),
-   and that figure was taken with the PIPELINE OFF, where removing the guard
-   can only lose -- the arm that would show the benefit cannot run until the
-   two-pipelines-per-function miscompile is fixed.  Text is 208 bytes smaller.
-
-   So the hook is here, correct, and the default stays with the generic answer
-   until the measurement that justifies it can be taken.  */
+   OFF BY DEFAULT.  Answering FALSE is semantically neutral and lets such
+   loops pipeline, but the pipelines it recovers are shallow ones, and with
+   the pipeliner off removing the guard can only lose cycles.  So the hook is
+   here, correct, behind -mvect-empty-mask-cheap, and the default stays with
+   the generic answer until a cycle measurement justifies changing it.  */
 
 static bool
 lvx_empty_mask_is_expensive (unsigned ifn)
@@ -9343,7 +9276,7 @@ lvx_canonicalize_comparison (int *code, rtx *op0, rtx *op1,
 #ifndef __OPTIMIZE__
 static int lvx_cost_factor = 0;
 #endif //__OPTIMIZE__
-//#define COST_FACTOR(n) (lvx_cost_factor ? (n + lvx_cost_factor - 1)/lvx_cost_factor : n)
+//#define COST_FACTOR(n) (lvx_cost_factor ? (n + lvx_cost_factor - 1)/lvx_cost_factor: n)
 #define COST_FACTOR(n) (((n) + 1) >> 1)
 
 /* The latency of each instruction type, in cycles, as scheduling.md's
@@ -10007,7 +9940,7 @@ lvx_sched2_ctor (int max_uid)
   lvx_sched2->bundle_state = xmalloc (state_size ());
   lvx_sched2->cond_insn = make_insn_raw (gen_cond_insn ());
   /* The pipeliner's own blocks are not scheduled, so their bundles come from
-     the modes it left behind rather than from a hook.  §7tricies.193.  */
+     the modes it left behind rather than from a hook.  */
   lvx_lms_seed_bundles ();
   SET_PREV_INSN (lvx_sched2->cond_insn) = 0;
   SET_NEXT_INSN (lvx_sched2->cond_insn) = 0;
@@ -10109,9 +10042,9 @@ lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn)
    Each vector names every enclosing counter, not only the innermost slot: a
    FULL instruction spends a LITE and a TINY too, because TINY's four are
    ALU0 ALU1 AUX0 AUX1 and reaching a function unit spends the slot it sits
-   in.  An LSU instruction reserves no TINY -- the two TINY slots that used to
-   be LSU0 and LSU1 are the auxiliary ALUs since the 2026-12-02 decoupling, so
-   the LSUs are reached without spending one and `lsu' encloses nothing.  So
+   in.  An LSU instruction reserves no TINY -- the LSUs are a separate pair
+   of slots from the four ALU-class ones, so they are reached without
+   spending one and `lsu' encloses nothing.  So
    this independent maximum per counter is already the subset bound, and a
    C6x-style merge_unit_reqs fold over the counters must not be added on top
    of it: the same demand would be counted twice and the bound would come out
@@ -10123,10 +10056,9 @@ lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources)
   unsigned issue_rate = lvx_sched_issue_rate ();
   unsigned result = (resources->ninsns_count + issue_rate - 1) / issue_rate;
 
-  /* The availabilities come from Resource.yml, generated beside the vectors.
-     They were four literals here, and had drifted: EXT read as 1 of 4 and AUXR
-     as 1 of 2, while AUXW and MEMW were accumulated into nothing and bounded
-     nothing -- an under-estimate, which for a ResMII and for the unroll factor
+  /* The availabilities come from Resource.yml, generated beside the vectors,
+     so they cannot drift from them.  A literal that under-states one would
+     under-estimate the bound, which for a ResMII and for the unroll factor
      that divides by it is the dangerous direction.  */
 #define LVX_SCHED_RESOURCE_BOUND(R)					\
   {									\
@@ -10145,10 +10077,8 @@ lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources)
    lvx_sched_resources_full_bundles above, with every demand multiplied by U.
    Kept beside it because the two must round the same way -- the whole point
    of comparing them is the CEILING, and a second spelling of the ceiling is
-   how that goes wrong.  Which is why this OUTLIVED -munroll-resmii, the
-   decision it was written for: the pipeliner's own unroll analysis was
-   computing the same scaled ceiling with its own macro loop, and that was the
-   second spelling.  It now calls this.  §7tricies.255.  */
+   how that goes wrong -- which is why the pipeliner's unroll analysis calls
+   this rather than computing the scaled ceiling itself.  */
 
 unsigned
 lvx_sched_resources_full_bundles_at (const struct lvx_sched_resources *r,
@@ -10398,13 +10328,11 @@ lvx_sched_reorder2 (FILE *, int, rtx_insn **ready, int *nreadyp, int)
 /* Implements TARGET_SCHED_DEPENDENCIES_EVALUATION_HOOK.
    If SCHED_VERBOSE is high enough, dumps dependencies information.
 
-   This used to also pin a modulo-scheduled kernel in place, by threading its
-   instructions with cost-0 ANTI dependences so that schedule_ebbs would bundle
-   the block without reordering it.  That was SMS scaffolding and it is gone:
-   see docs/cms-foundations.md §7quindecies.  LMS has no need of it -- its
-   kernel schedule already satisfies every dependence and resource constraint,
-   so it annotates insn_cycle/insn_flags itself and marks the kernel
-   BB_DISABLE_SCHEDULE to keep this pass away.  */
+   It does not pin a modulo-scheduled kernel in place with cost-0 ANTI
+   dependences: LMS has no need of that -- its kernel schedule already
+   satisfies every dependence and resource constraint, so it annotates
+   insn_cycle/insn_flags itself and marks the kernel BB_DISABLE_SCHEDULE to
+   keep this pass away.  */
 static void
 lvx_sched_dependencies_evaluation_hook (rtx_insn *head, rtx_insn *tail)
 {
@@ -10773,7 +10701,7 @@ lvx_sched_reassociation_width (tree_code opc, enum machine_mode mode)
 {
   int res = 1;
 
-  /* see tree.c:associative_tree_code () for possible values of opc. */
+  /* see tree.c:associative_tree_code  for possible values of opc. */
 
   switch (opc)
     {
@@ -10908,7 +10836,7 @@ lvx_fix_debug_for_bundles (bool selective_scheduling2)
     gcc_assert (!start_insn && !stop_insn);
 }
 
-/* THE AUXR-RAW STALL SCOREBOARD IS GONE.  §7tricies.220.
+/* THE AUXR-RAW STALL SCOREBOARD IS GONE.
    `lvx_sched2_fix_insn_issue' maintained an array of last-write dates and
    charged a cumulative delay for AUXR read-after-write, marking each delayed
    insn LVX_SCHED2_INSN_STALL so the emission could print `(stalled)'.  It
@@ -11087,8 +11015,8 @@ lvx_final_prescan_insn (rtx_insn *insn)
       int cycle = lvx_sched2->insn_cycle[uid];
       unsigned flags = lvx_sched2->insn_flags[uid];
 
-      /* A BUNDLE NEVER LEAVES A BASIC BLOCK.  §7tricies.195 generally,
-	 §7tricies.193 for the pipeliner's own blocks.
+      /* A BUNDLE NEVER LEAVES A BASIC BLOCK -- under -mbundle-per-block
+	 generally, and always for the pipeliner's own blocks.
 
 	 STOP is placed only at scheduling-region boundaries
 	 (lvx_sched_init/lvx_sched_finish) and on a clock advance, never at a
@@ -11098,12 +11026,8 @@ lvx_final_prescan_insn (rtx_insn *insn)
 	 superscalar that is harmless, the machine squashing what follows a
 	 taken branch; in an LVX bundle every instruction issues and the branch
 	 redirects only at bundle end, so the insn executes on a path that
-	 never enters its block.  accum.c: `cb.deqz $r2? .L6' with the next
-	 block's `addd $r0 = $r0, 32' beside it, correct only because that
-	 increment is dead on the exit.
-
-	 Asked of the PREVIOUS insn's block, which is the one whose bundle is
-	 still open, and which survives a deletion inside it.
+	 never enters its block -- correct only when it happens to be dead on
+	 the exit.
 
 	 The seeding puts STOP on the last insn of each owned block, and that
 	 insn can be DELETED afterwards -- a self copy removed after reorg --
@@ -11113,12 +11037,12 @@ lvx_final_prescan_insn (rtx_insn *insn)
 	 an owned block is typically a scheduled region's HEAD.
 
 	 Asked of the PREVIOUS insn's block, which is the one whose bundle is
-	 still open, and which survives any deletion inside it.  Without this,
-	 inftrees.c's `sw -1152[$r1]' kept its bundle open across the label and
-	 absorbed the next block's four ALU insns -- "too many ALU instructions
-	 in bundle".  Scoped to owned blocks: a scheduled region is closed by
+	 still open, and which survives any deletion inside it.  Without this
+	 a store ending an owned block keeps its bundle open across the label
+	 and absorbs the next block's ALU insns, which the assembler refuses.
+	 Scoped to owned blocks: a scheduled region is closed by
 	 TARGET_SCHED_INIT already.  */
-      /* IS A BUNDLE EVER LEFT OPEN ACROSS A BOUNDARY?  §7tricies.216.
+      /* IS A BUNDLE EVER LEFT OPEN ACROSS A BOUNDARY?
 	 Asked before the fixup below, so it sees what the fixup would repair,
 	 and asked UNCONDITIONALLY -- the fixup is scoped to lvx_bundle_per_block
 	 and to blocks LMS owns, on the stated assumption that a scheduled
@@ -11163,7 +11087,7 @@ lvx_final_prescan_insn (rtx_insn *insn)
 	  }
 
       /* A PARALLEL GROUP MUST FIT ONE BUNDLE -- CHECKED, NOT TRUSTED.
-	 §7tricies.191.  By here the boundaries are final: the fixup above is
+	 By here the boundaries are final: the fixup above is
 	 the last thing that can add a STOP, so reading the live flags rather
 	 than PREV_FLAGS sees it.  If the previous insn closed a bundle and
 	 this insn carries the SAME group tag, a group the scheduler assembled
@@ -11236,12 +11160,9 @@ lvx_asm_final_postscan_insn (FILE *file, rtx_insn *insn,
 	     its own: the instruction before it closed the body already, and a
 	     second ";;" would be an empty bundle.
 
-	     THERE IS NO NOP FIXUP.  §7tricies.215.  A nop bundle used to be
-	     appended when the body's last bundle ended on a branch, on the
-	     ground that a taken branch beats the loop-back -- which is a KVX
-	     rule, not an LVX one: LVX permits a jump in a hardware loop's last
-	     bundle.  It cost a bundle per iteration of every such loop and
-	     bought nothing here.  */
+	     THERE IS NO NOP FIXUP: LVX permits a jump in a hardware loop's
+	     last bundle, so no nop bundle is appended when the body ends on
+	     a branch.  */
 	  const char *note = "";
 	  if (doloop_end && cycle != prev_cycle)
 	    note = 0;
@@ -11262,7 +11183,7 @@ lvx_asm_final_postscan_insn (FILE *file, rtx_insn *insn,
   else
     fprintf (file, "\t;;\n");
 
-  /* THE END MARKER, AFTER THE BUNDLE THIS INSN JUST CLOSED.  §7tricies.215.
+  /* THE END MARKER, AFTER THE BUNDLE THIS INSN JUST CLOSED.
      The hardware re-enters the loop when the address of the NEXT bundle
      reaches the marker, so here -- past every ";;" emitted above, including
      the appended nop bundle that stands in when a taken branch would beat the
@@ -11602,7 +11523,7 @@ lvx_print_operand (FILE *file, rtx x, int code)
 
     case MEM:
       /* %X, and %V after the variant, would print an addressing-mode
-	 modifier here; LVX has none (no opcode takes the scaled-index .xs).  */
+	 modifier here; LVX has none (no opcode takes the scaled-index.xs).  */
       if (!addr_mode)
 	{
 	  x = XEXP (x, 0);
@@ -11836,7 +11757,7 @@ TARGET_GNU_ATTRIBUTES (lvx_attribute_table,
 static void
 lvx_option_override (void)
 {
-  /* THE BORROW AREA IS CAPPED AT 32 WORDS.  §7tricies.256.  The area is
+  /* THE BORROW AREA IS CAPPED AT 32 WORDS.  The area is
      reserved in every frame the borrow is enabled for, used or not, so an
      unbounded value would be an unbounded cost paid by functions that never
      borrow a register.  32 is twice the default and already far above the
@@ -11848,10 +11769,10 @@ lvx_option_override (void)
 	     lvx_lms_borrow_slots);
       lvx_lms_borrow_slots = 32;
     }
-  /* THE BORROW FOLLOWS THE PIPELINER.  §7tricies.266.  -mlms-borrow-livethrough
+  /* THE BORROW FOLLOWS THE PIPELINER.  -mlms-borrow-livethrough
      is on whenever -mlms-pipeline is, unless given explicitly either way:
      the area it reserves is the price of keeping a hardware loop whose
-     colouring is one register short (§7tricies.265), and a loop that colours
+     colouring is one register short, and a loop that colours
      without a loan takes none.  Init(-1) is "not given".  */
   if (lvx_lms_borrow_livethrough < 0)
     lvx_lms_borrow_livethrough = lvx_lms_pipeline ? 1 : 0;
@@ -11898,23 +11819,21 @@ lvx_option_override (void)
 	  break;
 	}
 
-  /* THE TWO UNSOUND MEASUREMENT SWITCHES MAY NOT REACH A REAL COMPILE.
-     §7decies, the one retirement item with a correctness deadline.
+  /* THE UNSOUND MEASUREMENT SWITCHES MAY NOT REACH A REAL COMPILE.
 
      `-mlms-assume-ivdep' drops genuine cross-iteration memory dependences on
-     an assumption nothing verifies -- measured in §7sexvicies as changing 103
-     of 162 loops' recurrence bound, so on PolyBench it would miscompile 162 of
-     162 rather than some corner.  `-mlms-inductive-relaxation' drops arcs that
-     are legal only once codegen performs the displacement adjustment of
-     PaCT 1997 §4 (`fixRelaxed'), which does not exist yet.
+     an assumption nothing verifies -- it changes the recurrence bound of
+     most loops that have one, so it would miscompile broadly rather than in
+     some corner.  `-mlms-inductive-relaxation' drops arcs that are legal
+     only once codegen performs the displacement adjustment of PaCT 1997
+     (`fixRelaxed'), which does not exist yet.
 
-     Both are harmless only while the probe emits nothing.  The moment LMS
-     generates code each becomes a flag that silently produces wrong programs,
-     so they are tied to the probe HERE, before any codegen exists to be
-     endangered -- an error a user cannot miss rather than a miscompile they
-     cannot see.  An error, not a silent disable: a sweep that forgot
-     `-mlms-probe' would otherwise quietly measure a different compiler than it
-     reported.
+     Both are harmless only while the probe emits nothing.  With code
+     generation each becomes a flag that silently produces wrong programs,
+     so they are tied to the probe -- an error a user cannot miss rather
+     than a miscompile they cannot see.  An error, not a silent disable: a
+     sweep that forgot `-mlms-probe' would otherwise quietly measure a
+     different compiler than it reported.
 
      `-mlms-force-speculative-loads' is deliberately NOT gated.  It promotes a
      loop-variant-address load to its dismissible variant, which is what the
@@ -11932,107 +11851,31 @@ lvx_option_override (void)
 	   "code generation that does not exist yet, and is for measurement "
 	   "only; it requires %<-mlms-probe%>");
 
-  /* AND IT IS INCOMPATIBLE WITH EMISSION, which `requires -mlms-probe' does
-     not say.  -mlms-codegen and -mlms-pipeline are used ALONGSIDE
-     -mlms-probe, so the test above accepts the combination -- and the arcs
-     the relaxation drops are justified by a displacement adjustment
-     (PaCT 1997 §4's fixRelaxed) that does not exist.  Emitting a pipeline
-     built on that graph produces a base+displacement operand reading the
-     wrong instance, with nothing to say so: the same shape as the hole the
-     retired -mlms-exact-degree had, a measurement lever reachable from the
-     emission path because the gate tested the wrong thing.  */
-  /* THE SAME HOLE, FOR THE SAME REASON.  §7tricies.95.  `-mlms-assume-ivdep'
-     had only the `requires -mlms-probe' test above, which -mlms-codegen and
-     -mlms-pipeline satisfy ALONGSIDE the probe while emission still happens.
-     It drops genuine cross-iteration memory dependences on an assumption
-     nothing verifies -- §7sexvicies measured it changing 103 of 162 loops'
-     recurrence bound -- so a pipeline emitted on that graph reorders real
-     memory dependences and is wrong.  The guard its neighbour got, which it
-     needed just as much.  */
+  /* AND THEY ARE INCOMPATIBLE WITH EMISSION, which `requires -mlms-probe'
+     does not say: -mlms-codegen and -mlms-pipeline are used ALONGSIDE
+     -mlms-probe, so the tests above accept the combination while emission
+     still happens.  A pipeline emitted on a graph missing the relaxation's
+     arcs produces a base+displacement operand reading the wrong instance,
+     and one emitted under -mlms-assume-ivdep reorders real memory
+     dependences, with nothing to say so either way.  A measurement lever
+     must not be reachable from the emission path.  */
   if (lvx_lms_assume_ivdep && (lvx_lms_codegen || lvx_lms_pipeline))
     error ("%<-mlms-assume-ivdep%> drops real cross-iteration memory "
 	   "dependences on an assumption nothing verifies; it is for "
 	   "measurement only and is incompatible with %<-mlms-codegen%>");
 
-  /* THE SAME HOLE AGAIN, AND THIS ONE IS REACHABLE FROM THE SHIPPED FLAGS.
-     §7tricies.198.  -mcms-after-hwloop lets LMS pipeline a loop that
-     reorg_loops has ALREADY mapped, and LMS does not maintain the LOOPDO it
-     then inherits: site->loopdo is recorded and never read, so the kernel is
-     unrolled by KUNROLL and overlapped by NSTAGES while the LOOPDO still
-     holds the ORIGINAL trip count.  1134 loops in the corpus are in that
-     state, and the gate's hardware-loop arm fails ALL EIGHT tests for it
-     while base, codegen and pipeline agree -- the arm that had never been run
-     for this order, the earlier "8/8 PASS" having been taken without HW=1.
-
-     A census could not see it, which is why it was believed handled: a census
-     stops at `-S' and a wrong trip count is a run-time fact.
-
-     So the combination is refused rather than merely documented.  The order
-     remains measurable where it is CORRECT -- with -fno-hwloop there is no
-     LOOPDO to go stale, and the zlib round trip passes there -- and the
-     refusal goes away by itself once LMS maintains the count, which is the
-     same `hw = M - 1' range shift the before-mapping order already computes.
-     Note it cannot be fixed by declining mapped loops: that was measured at
-     emitted 743 -> 230.  */
-  /* THE REFUSAL IS BACK, FOR A DIFFERENT REASON THAN BEFORE.  §7tricies.202.
-
-     §7tricies.201 fixed the WRONG CODE: the second reorg_loops maps the
-     kernels LMS builds, and the gate's hardware-loop arm went from 0/8 wrong
-     answers to 8/8 PASS.  That part stands.
-
-     What it did not fix is LABEL LIFETIME, and the corpus says so where the
-     gate cannot: 39 files that compiled now fail with "invalid rtl sharing
-     found in the insn", TOTAL 265/925 against the default order's 304/886.
-     Neither the 8 gate tests nor the 72 validation programs covered it.
-
-     The chain is: lvx_loopdo holds a BARE CODE_LABEL in its unspec_volatile,
-     `rtl_merge_blocks' deletes the label heading a merged successor block
-     unconditionally, LABEL_PRESERVE_P therefore turns it into a
-     NOTE_INSN_DELETED_LABEL rather than keeping a CODE_LABEL -- and
-     verify_rtx_sharing whitelists CODE_LABEL but NOT NOTE, so the note inside
-     the pattern is rejected.  28 such notes appear in tsvc2's common.c in this
-     order and none in the other two.
-
-     The fix is for the label to be the loop's OWN, emitted at the end of its
-     body and never a block head that merging can claim -- not
-     `block_label (loop->successor)', which several loops can share and which
-     belongs to a block whose lifetime the hardware back-edge has no say in.
-     Until then the combination is refused rather than left reachable: a
-     compile failure is better than a miscompile, and both are worse than an
-     error.  */
-  /* §7tricies.217: THE AFTER ORDER IS THE DEFAULT, and the refusal that stood
-     here is gone with it.
-
-     It refused -mcms-after-hwloop with hardware loops on, first because the
-     order miscompiled (§7tricies.214: the second reorg_loops displaced the
-     LOOPDO end label past the loop's exit branch) and then, once that was
-     fixed, because the order had not been shown to be no slower.  Both are
-     now measured, in the shipped configuration:
-
-       correctness   validation identical to the before order on both cores;
-		     both zlib round trips correct with 30 pipelines each;
-		     census 886 failures either way; 0 label drift over 48
-		     hardware loops in 31 files
-       cycles        all 10 polybench MINI rows within 0.5%, after
-		     §7tricies.216 restored the preheaders reorg_loops had
-		     taken away -- that was the last gap, worth 6.8% on syrk
-		     double by simply not pipelining two loops
-
-     -mno-cms-after-hwloop still selects the old order, and the census and the
-     gate accept it, so the comparison stays runnable.  */
-
-  /* §7tricies.107: the propagation's arcs are not the ones construction
-     measured the heights from, so the two go together.  */
+  /* Copy propagation's arcs are not the ones construction measured the
+     heights from, so the two go together.  */
   if (lvx_lms_copy_prop)
     SET_OPTION_IF_UNSET (&global_options, &global_options_set,
 			 lvx_lms_recompute_heights_p, 1);
-  /* NOT measurement-only: §7tricies.110's propagation implies it and that
-     runs with code generation.  Construction UNDER-states the height
-     (§7tricies.107), so recomputing is the more accurate answer for any
-     caller; it stays off by default only because M feeds the stage count and
-     the span, and changing those everywhere is a separate decision.  */
+  /* NOT measurement-only: propagation implies it and that runs with code
+     generation.  Construction UNDER-states the height, so recomputing is
+     the more accurate answer for any caller; it stays off by default only
+     because M feeds the stage count and the span, and changing those
+     everywhere is a separate decision.  */
 
-  /* STILL MEASUREMENT-ONLY, AFTER FOUR ATTEMPTS.  §7tricies.110.
+  /* COPY PROPAGATION IS MEASUREMENT-ONLY.
 
      What is built and verified: the record pins the operand, the register,
      the PRODUCER and the iteration distance; the graph is rebuilt knowing it,
@@ -12040,28 +11883,18 @@ lvx_option_override (void)
      anti-dependences keeping that definition's value alive to its new reader
      come out of the same walk; and the live ranges are built from the same
      record, so the renaming substitutes from the right range with no special
-     case at emission.
+     case at emission.  PRODUCER is in the record because, post-RA, searching
+     backward for the nearest write of the source can find a different
+     definition in the loop-carried case.
 
-     That took `unroll' from a wrong answer to agreeing -- it was the
-     loop-carried case where searching backward for the nearest write of the
-     source finds a different definition, which is the ordinary post-RA
-     situation and the reason PRODUCER is in the record.
-
-     `pipe' is still wrong.  Its propagation is a self-recurrence -- the
-     producer and the reader are one instruction, insn 2 defining r2 while
-     reading r1 from the copy -- and the analysis is reached twice for that
-     loop, choosing a different candidate each time, so the record the graph
-     was rebuilt from is not the record a later stage would have chosen.
-
-     The refusal stays until that is one record.  The honest accounting: the
-     transformation measures 8 II cycles over some 200 loops, and each of four
-     attempts at emission has found a real defect -- arcs and ranges
-     disagreeing, a missing iteration shift, a producer resolved by search
-     instead of by record, and now an analysis reached twice.  That rate says
-     the difficulty is the post-RA representation rather than the idea: every
-     one of these bugs is about a hard register standing for several values.
-     In MLIR an operand is an SSA edge and none of them exist, which is where
-     §5a2d of the design note says to build it.  */
+     What is not yet right is a propagation that is a self-recurrence -- the
+     producer and the reader are one instruction, defining the destination
+     while reading the copy -- where the analysis is reached twice for the
+     loop and may choose a different candidate each time, so the record the
+     graph was rebuilt from is not the record a later stage would choose.
+     The refusal stays until that is one record.  Every defect found here is
+     about a hard register standing for several values, which is a property
+     of the post-RA representation rather than of the idea.  */
   if (lvx_lms_copy_prop && (lvx_lms_codegen || lvx_lms_pipeline))
     error ("%<-mlms-copy-prop%> is not yet correct with code generation: the "
 	   "analysis is reached twice for a loop and may choose a different "
@@ -12082,23 +11915,21 @@ lvx_option_override (void)
   if (lvx_lms_drop_liveout_arcs && (lvx_lms_codegen || lvx_lms_pipeline))
     error ("%<-mlms-drop-liveout-arcs%> lets a definition of a live-out "
 	   "register move above the exit branch, so the exit returns a value "
-	   "from the wrong iteration; the split of %<§5a2b%> is what makes it "
-	   "sound, and it is incompatible with %<-mlms-codegen%>");
+	   "from the wrong iteration; it is incompatible with "
+	   "%<-mlms-codegen%>");
 
-  /* `-mlms-pipeline' EMITS NOTHING ON ITS OWN, and lvx.opt already said so --
-     "Requires -mlms-codegen" -- without anything enforcing it.  Its emission
-     sits inside the codegen path (`if (built && lvx_lms_pipeline)'), so alone
-     it is the same silent inertness as §7tricies.100.  A claim in help text is
-     not a check.  */
+  /* `-mlms-pipeline' EMITS NOTHING ON ITS OWN: its emission sits inside the
+     codegen path (`if (built && lvx_lms_pipeline)'), so alone it would be
+     silently inert.  A claim in help text is not a check.  */
   if (lvx_lms_pipeline && !lvx_lms_codegen)
     error ("%<-mlms-pipeline%> emits nothing without %<-mlms-codegen%>");
 
   /* A PIPELINE NEEDS DISMISSIBLE LOADS, AND THAT IS NOT A PREFERENCE.
-     §7tricies.102.  The dependence graph lets a load cross a conditional
-     branch, so a schedule built on it is legal only if every such load is
-     dismissible: the prologue hoists loads above the trip-count test, and as
-     ordinary loads they read past the end of the object.  Measured as a fault
-     on the ISS at the first one.  So pipelining implies the dismissible form
+     The dependence graph lets a load cross a conditional branch, so a
+     schedule built on it is legal only if every such load is dismissible:
+     the prologue hoists loads above the trip-count test, and as ordinary
+     loads they read past the end of the object and fault at the first
+     unmapped page.  So pipelining implies the dismissible form
      rather than requiring the two flags to be remembered together --
      SET_OPTION_IF_UNSET, so an explicit choice is still the user's.  */
   if (lvx_lms_pipeline)
@@ -12515,7 +12346,7 @@ lvx_ifcvt_ce3_compute_used_regs (basic_block block, bool with_used_in,
 		break;
 	    }
 
-	  // LIVE := (LIVE - KILL) U GEN
+	  // LIVE:= (LIVE - KILL) U GEN
 	  CLEAR_HARD_REG_SET (kill_regs);
 	  CLEAR_HARD_REG_SET (gen_regs);
 	  note_stores (insn, record_hard_reg_sets, &kill_regs);
@@ -12609,7 +12440,7 @@ lvx_ifcvt_ce3_speculate (ce_if_block *ce_info, basic_block block)
 	if (insn == end_insn)
 	  live_tail_regs = live_regs;
 
-	// LIVE := (LIVE - KILL) U GEN
+	// LIVE:= (LIVE - KILL) U GEN
 	CLEAR_HARD_REG_SET (kill_regs);
 	CLEAR_HARD_REG_SET (gen_regs);
 	note_stores (insn, record_hard_reg_sets, &kill_regs);
@@ -12907,7 +12738,7 @@ lvx_can_fallthru_p (basic_block from, basic_block to)
    The body keeps the interior order bb-reorder gave it and is merely rotated
    so the header leads: that changes exactly one adjacency, and it is what
    measures as a gain.  A greedy re-order of the same blocks measures as a
-   loss -- see docs/ebb-selection.md.  */
+   loss --   */
 static bool
 lvx_superblock_layout_loop (class loop *loop)
 {
@@ -12958,8 +12789,7 @@ lvx_superblock_layout_loop (class loop *loop)
      order that makes sense for a body the unfold phase has just duplicated,
      since the copy's blocks sit wherever the duplicator left them.  Fall back
      to the layout order rotated so the header leads, for a body that is not a
-     single cycle; that fallback is the one the corpus measurement validated,
-     and a greedy re-order measures worse than either.  */
+     single cycle; a greedy re-order measures worse than either.  */
   ord = XNEWVEC (basic_block, nblk);
   {
     basic_block walk = header;
@@ -13422,7 +13252,7 @@ lvx_mems_disjoint_p (const vec<rtx_insn *> &seq, unsigned p, unsigned q)
    share a register with an input.
 
    That is a statement about WHEN THE RANGE BEGINS, not about whether the value
-   may be renamed (§7ter.2a).  A normal definition's range may start one cycle
+   may be renamed.  A normal definition's range may start one cycle
    after the def, because the write lands after the reads and sharing an input's
    register is legal; an earlyclobber one may not.  Feeding this into the
    interference test is all the "must differ from the inputs" rule needs -- no
@@ -13435,17 +13265,16 @@ lvx_insn_dest_earlyclobber_p (rtx_insn *insn)
     return false;
   extract_insn (insn);
   preprocess_constraints (insn);
-  /* WHICH_ALTERNATIVE MUST BE ESTABLISHED, NOT INHERITED.  §7tricies.147.
+  /* WHICH_ALTERNATIVE MUST BE ESTABLISHED, NOT INHERITED.
      preprocess_constraints fills RECOG_OP_ALT but does not choose an
-     alternative, so reading WHICH_ALTERNATIVE here took whatever the last
-     constrain_operands anywhere in the compiler had left -- an index into
-     THIS insn's alternatives chosen for a DIFFERENT insn.  The answer was
-     then arbitrary, and an arbitrary `true' costs a pipeline: it sets the
-     range's EC, which lengthens its interval by a cycle, which pushes
-     P2UNROLL past 1, which splits a constraint group across two names and
-     refuses the loop at `recog'.  lvx_lms_operand_tied_p in this same file
-     already asks constrain_operands first, which is what made the omission
-     visible once the two were compared.  */
+     alternative, so reading WHICH_ALTERNATIVE without constrain_operands
+     would take whatever the last constrain_operands anywhere in the compiler
+     left -- an index into THIS insn's alternatives chosen for a DIFFERENT
+     insn.  An arbitrary `true' here costs a pipeline: it sets the range's
+     EC, which lengthens its interval by a cycle, which pushes P2UNROLL past
+     1, which splits a constraint group across two names and refuses the
+     loop at `recog'.  lvx_lms_operand_tied_p asks constrain_operands first
+     for the same reason.  */
   if (!constrain_operands (1, get_enabled_alternatives (insn)))
     return false;
   if (which_alternative < 0)
@@ -13466,16 +13295,15 @@ lvx_insn_has_tied_operand_p (rtx_insn *insn)
 
   if (recog_memoized (insn) < 0)
     return false;
-  /* EXTRACT_CONSTRAIN_INSN, NOT EXTRACT_INSN.  WHICH_ALTERNATIVE is set by
-     constraint matching, which extract_insn does not do: after it the global
-     holds whatever the previous constrain left, or -1.  Reading it there made
-     this predicate answer FALSE for every instruction, and it is what decides
-     whether a register WAR or WAW arc is KEPT -- so the graph dropped every
-     register anti-dependence, including those modulo expansion cannot remove.
-     Measured as nwar = nwaw = 0 on all 124 PolyBench loops, which is not a
-     plausible property of 124 loops.
+  /* CONSTRAIN, NOT MERELY EXTRACT.  WHICH_ALTERNATIVE is set by constraint
+     matching, which extract_insn does not do: after it alone the global
+     holds whatever the previous constrain left, or -1, and this predicate
+     would answer FALSE for every instruction.  It is what decides whether a
+     register WAR or WAW arc is KEPT, so that would drop every register
+     anti-dependence from the graph, including those modulo expansion cannot
+     remove.
 
-     WHICH_OP_ALT () is the accessor for the constrained alternative's operand
+     WHICH_OP_ALT is the accessor for the constrained alternative's operand
      table, and is what kvx-unfold.cc's unfold_igraph_store_effects uses for
      the same question.  */
   /* CONSTRAIN_OPERANDS RATHER THAN EXTRACT_CONSTRAIN_INSN, which calls
@@ -13571,11 +13399,11 @@ lvx_speculatable_p (rtx_insn *insn)
    supplied the rest, and an arc from the partial write alone omits a true
    dependence -- the unsound direction.
 
-   No such write currently reaches machine_reorg.  Measured on PolyBench
-   vectorized for lvx-2, and on 256-bit quads and __int128 pairs written
-   deliberately: ten `set (subreg ...)' insns exist at pass_sms, which is why
-   SMS refuses those loops outright ("subreg in lhs"), and zero survive register
-   allocation.  So this is a latent hazard rather than a live bug, and the
+   No such write currently reaches machine_reorg: `set (subreg ..)' insns
+   exist before register allocation -- which is why SMS refuses those loops
+   outright ("subreg in lhs") -- and none survive it, 256-bit quads and
+   __int128 pairs included.  So this is a latent hazard rather than a live bug,
+   and the
    caller declines the loop rather than modelling it -- a visible refusal in
    place of a silent omission, costing nothing while the count is zero.  */
 
@@ -13661,19 +13489,14 @@ lvx_superblock_inner_loops (void)
 	&& create_preheader (loop, CP_SIMPLE_PREHEADERS) != NULL)
       changed = true;
 
-  /* Phase B WAS THE UNFOLD, and it is gone.  §7tricies.101.  Measured on
-     MiBench at -O2: duplicating the body bought nothing that renaming did not
-     already have -- unfold 0.9961 against regrename alone 0.9896 -- while
-     costing 9.5% on bitcnts, the one program where its duplication fires.
-     Software pipelining is what pays on the loops unfold was reaching for:
-     LMS 0.9551, and 0.9459 with renaming.  Straightening (Phase A) and the
-     renaming stay; only the duplication goes.  */
+  /* There is no body duplication (unfold) phase: duplicating the body buys
+     nothing that renaming and software pipelining do not already have.  */
 
-  /* Phase B': ROTATE A LOOP WHOSE LATCH CARRIES NO EXIT.  §7tricies.163.
+  /* Phase B': ROTATE A LOOP WHOSE LATCH CARRIES NO EXIT.
 
-     26 join-free loops reach code generation with everything computed and are
-     refused because the drain needs the edge the kernel leaves by and the
-     latch has none.  `adpcm_coder' loop 1 is the shape:
+     A join-free loop can reach code generation with everything computed and
+     be refused because the drain needs the edge the kernel leaves by and the
+     latch has none.  The shape:
 
          bb4 HDR  47 insns, *ccbdi -> {5 in, 6 OUT}   the exit test
          bb5 LATCH  xorsi3_zx; *goto -> {4 in}        no exit edge
@@ -13695,9 +13518,8 @@ lvx_superblock_inner_loops (void)
      it.  That is the point of doing this instead of loosening either test:
      the rotation makes the loop satisfy them rather than weakening them.
 
-     Only where the body is a TRACE, which §7tricies.162 made an explicit
-     requirement: a block with two in-loop predecessors is a side entry, and
-     rotation cannot remove one.  */
+     Only where the body is a TRACE: a block with two in-loop predecessors is
+     a side entry, and rotation cannot remove one.  */
   if (lvx_lms_rotate_bottom_test)
     {
       auto_vec<class loop *> cand;
@@ -13788,22 +13610,21 @@ lvx_superblock_inner_loops (void)
 	  mergeb.safe_push (oldh);
 	}
 
-      /* NOW THE STRUCTURES, THEN THE MERGE, IN THAT ORDER.  §7tricies.164.
+      /* NOW THE STRUCTURES, THEN THE MERGE, IN THAT ORDER.
 
-	 The merge has to come AFTER the loop structures are torn down, and
-	 merging before them HANGS the compiler -- `jcphuff.c' compiles in
-	 0.39s without this phase and does not terminate in 60s with the
-	 merge done in place.  `cfg_layout_can_merge_blocks_p' protects a
-	 loop's latch with `b->loop_father->latch == b', and at that point the
-	 structures still describe the loop as it was: the test asks whether
-	 bb5 is the latch when the recorded latch is still bb11, so the guard
-	 is inert, the merge proceeds, and the loop bookkeeping it then
+	 The merge has to come AFTER the loop structures are torn down;
+	 merging before them can HANG the compiler.
+	 `cfg_layout_can_merge_blocks_p' protects a loop's latch with
+	 `b->loop_father->latch == b', and at that point the structures still
+	 describe the loop as it was: the test asks whether the old latch is
+	 the latch when the recorded latch is still the old header, so the
+	 guard is inert, the merge proceeds, and the loop bookkeeping it then
 	 updates no longer describes the CFG.
 
 	 Tearing the structures down first removes both problems at once --
 	 there is no stale description to corrupt and no latch to protect --
 	 and the merged block is a self-loop with one exit, which is the shape
-	 768 of the 962 pipelined loops already have.
+	 most pipelined loops already have.
 
 	 The merge is not optional: without it the body is two blocks whose
 	 first has a single successor, and `lvx_lms_codegen_feasible_p'
@@ -13956,16 +13777,15 @@ lvx_regrename_one_loop (class loop *loop, HARD_REG_SET fixed_unavail,
     }
 
   lvx_regrename_fill_blocks (loop, blocks);
-  /* NOTHING THE PIPELINER BUILT IS RENAMED.  §7tricies.264.  This renamer was
+  /* NOTHING THE PIPELINER BUILT IS RENAMED.  This renamer was
      designed for code that does not go through the software pipeliner; a
      pipelined loop's body -- the exit-free copy the hardware loop runs, or a
      counted kernel -- is skipped whole, and a pipelined block adjacent to
      some other loop is left out of the analysed set, so that chains live
-     into it are frozen at the boundary exactly as BB_DISABLE_SCHEDULE used
-     to freeze them.  Until the acyclic blocks were handed to SCHED2 the
-     owned mark did this for the prologue, leftover copy and drains, and
-     renaming them produced wrong answers (validation's indexiv and
-     widehalves, 2026-12-22).  */
+     into it are frozen at the boundary.  The bundling mark
+     (BB_DISABLE_SCHEDULE) is not enough for this, since it covers only the
+     owned kernels and not the prologue, leftover copy and drains, and
+     renaming those produces wrong answers.  */
   for (unsigned i = 0; i < loop->num_nodes; i++)
     if (lvx_lms_pipelined_bb_p (body[i]))
       {
@@ -13990,7 +13810,7 @@ lvx_regrename_one_loop (class loop *loop, HARD_REG_SET fixed_unavail,
   /* FALSE, not the default: regrename_analyze's include_all_block_p defaults
      to TRUE and is documented to process all blocks "ignoring
      BB_DISABLE_SCHEDULE", so the pipeliner's blocks would be renamed under it
-     despite the mark.  §7tricies.193.  */
+     despite the mark.  */
   regrename_analyze (blocks, false);
 
   for (unsigned b = 0; b < n; b++)
@@ -14141,11 +13961,7 @@ lvx_regrename_inner_loops (void)
 
   loop_optimizer_init (AVOID_CFG_MODIFICATIONS);
 
-  /* ITS OWN LIMITS NOW.  §7tricies.101.  These were twice the unfold phase's,
-     because an unfolded body was twice the size of the one that phase
-     accepted; with the unfold gone the doubling has nothing to compensate
-     for, so the options were re-homed at the values this pass actually sees
-     and the factor of two folded into their defaults.  */
+  /* The limits are this pass's own, sized for the body it actually sees.  */
   for (auto loop : loops_list (cfun, LI_ONLY_INNERMOST))
     if (lvx_inner_superblock_loop_p (loop, lvx_regrename_max_blocks,
 				     lvx_regrename_max_insns))
@@ -14175,7 +13991,6 @@ lvx_run_selftests (void)
 #endif /* CHECKING_P */
 
 /* EVERY doloop_end MUST BE DISCOVERABLE, ASKED THE WAY discover_loops ASKS.
-   §7tricies.192.
 
    WHAT GOES WRONG IF IT IS NOT.  reorg_loops maps a hardware loop or, failing
    that, replaces the doloop_end with an explicit decrement and branch --
@@ -14203,9 +14018,9 @@ lvx_run_selftests (void)
 
    AND LMS MAKES THE CONSEQUENCE WORSE.  Its hardware-loop kernel is built by
    hand -- split_edge for the block, then slots emitted into it and a
-   doloop_end appended -- so §7tricies.130's "nothing may follow a path's
+   doloop_end appended -- so "nothing may follow a path's
    terminator", which guards the plan's own nodes, does not cover it.  The
-   trip count there has already been divided by KUNROLL (§7tricies.62), so
+   trip count there has already been divided by KUNROLL, so
    losing the back edge loses T * KUNROLL iterations, not a few.
 
    Asked here because this is the instant before the only consumer looks.  */
@@ -14249,11 +14064,11 @@ lvx_machine_dependent_reorg (void)
   compute_bb_for_insn ();
 
   /* PER FUNCTION, because the mark is keyed on INSN_UID -- and ALLOCATED
-     FRESH rather than cleared.  §7tricies.201.  The default bitmap obstack is
-     released between functions, so the static pointer from the previous
-     function names freed memory: `bitmap_clear' on it segfaulted inside
-     bitmap_elt_clear_from, five of the gate's eight tests.  Dropping the old
-     pointer unread is the whole fix; the storage goes with its obstack.  */
+     FRESH rather than cleared.  The default bitmap obstack is released
+     between functions, so the static pointer from the previous function
+     names freed memory and `bitmap_clear' on it would segfault inside
+     bitmap_elt_clear_from.  The old pointer is dropped unread; the storage
+     goes with its obstack.  */
   lvx_hwloop_mapped_ends = BITMAP_ALLOC (NULL);
 
   /* Superblock formation for inner loops.  Speed only: it trades layout and
@@ -14262,75 +14077,31 @@ lvx_machine_dependent_reorg (void)
   if (optimize && lvx_superblock_loops && optimize_function_for_speed_p (cfun))
     lvx_superblock_inner_loops ();
 
-  /* The LMS measurement, on its own walk.  Before reorg_loops, and the reason
-     is NOT the one this comment used to give.  §7tricies.85.
-
-     It claimed that "after it, a hardware loop is indistinguishable from any
-     other", and that is false.  LOOPDO generation does not consume the
-     doloop_end: doloop_end_<mode>'s register alternative emits `# loopdo end'
-     and nothing else, so the insn SURVIVES mapping with its
-     (set (pc) (if_then_else (ne reg 1) ...)) and its (set reg (reg - 1))
+  /* THE PIPELINER RUNS AFTER reorg_loops.  LOOPDO generation does not
+     consume the doloop_end: doloop_end_<mode>'s register alternative emits
+     `# loopdo end' and nothing else, so the insn SURVIVES mapping with its
+     (set (pc) (if_then_else (ne reg 1) ..)) and its (set reg (reg - 1))
      intact, costing no instruction because the hardware takes the back edge.
-     Measured in one dump: 262 lvx_loopdo insns coexisting with the
-     UNSPEC_ENDLOOP doloop_ends they supposedly replaced.  A hardware loop is
-     therefore MORE distinguishable after mapping, not less -- there is a
-     lvx_loopdo naming its counter and end label as well as the surviving
-     branch.  (So an LVX hardware loop is a decoration over an intact software
-     loop, which is why the pipeliner would not need kvx-unfold.cc's step of
-     recreating the loopback branch; only the LOOPDO would need re-pointing.)
+     An LVX hardware loop is thus a decoration over an intact software loop:
+     the pipeliner needs no step recreating the loopback branch, only the
+     LOOPDO needs re-pointing (lvx_hwloop_relink).
 
-     The real reasons to go first are about WHICH BODY reorg_loops judges:
+     Going second means the hardware-loop decision is already made when LMS
+     sees the loop -- a mapped loop carries an lvx_loopdo over an intact
+     software loop, an unmappable one has been converted by lvx_hwloop_fail
+     -- so a doloop_end is charged exactly instead of predicted, at the price
+     of maintaining the LOOPDO that LMS inherits.  Going first would instead
+     have the mapping judge a body that pipelining then replaces: LOOPDO's
+     reach (lvx_hwloop_optimize) and ITER_REG_USED are properties of the
+     FINAL kernel.
 
-     (1) LOOPDO carries the end-of-loop address as a PC-relative immediate with
-	 no extended form, and (lvx_hwloop_optimize) refuses a body past its
-	 reach.  Pipelining changes the body -- KUNROLL copies of the kernel,
-	 prologue and epilogues around it -- so a reach decision taken before
-	 would be a decision about a body that no longer exists.
-     (2) ITER_REG_USED is likewise evaluated on the body in front of it, and
-	 the round-down scheme exists precisely to keep counter tests out of
-	 the kernel; that property has to be true of the FINAL kernel.
-     (3) Going second would also mean deleting the LOOPDO and re-emitting it
-	 with the rounded-down count and the new kernel's end label, which is
-	 work this ordering simply avoids.  */
-  /* CODE GENERATION ENABLES ITS OWN WALK.  §7tricies.100.
-
-     This read `lvx_lms_probe' alone, so `-mlms-codegen -mlms-pipeline' without
-     `-mlms-probe' compiled exactly like no option at all: the walk never ran,
-     nothing was built, nothing was said.  The function below is already
-     written for that caller -- its first test is
-     `if (!dump_file && !lvx_lms_codegen) return;', i.e. the dump is one
-     consumer and codegen the other -- so only this gate disagreed.
-
-     It cost a measurement: a five-arm unfold-versus-CMS comparison whose two
-     LMS arms were byte-identical to the baseline on all fourteen programs,
-     while the static counts beside them reported twenty pipelines built,
-     because that step passed -mlms-probe and the timed arms did not.  The
-     name invites it -- a `probe' reads as reporting, not as the master
-     switch.
-
-     This is the mirror of the guards above.  Those refuse combinations that
-     are UNSOUND; this one was silently INERT, which is worse to debug because
-     a wrong answer looks like a measurement.  */
-  /* THE ORDER OF THESE TWO IS THE QUESTION §7tricies.196 asks.  Before:
-     LMS must PREDICT whether reorg_loops will map the loop, because it has to
-     pre-arrange a kernel the mapping will accept, and it charges a doloop_end
-     resources it may not cost.  After: the decision is already made -- a
-     mapped loop carries an lvx_loopdo over an intact software loop
-     (§7tricies.85), an unmappable one has been converted by lvx_hwloop_fail --
-     so the charge is exact and no prediction is needed, at the price of
-     maintaining the LOOPDO that LMS inherits.  */
+     CODE GENERATION ENABLES THE WALK AS MUCH AS THE PROBE DOES.  The dump is
+     one consumer and codegen the other (`if (!dump_file && !lvx_lms_codegen)
+     return;' in the function itself), so gating on `lvx_lms_probe' alone
+     would make `-mlms-codegen -mlms-pipeline' silently inert -- a `probe'
+     reads as reporting, not as the master switch.  */
   bool cms_ok = (optimize && (lvx_lms_probe || lvx_lms_codegen)
 		 && optimize_function_for_speed_p (cfun));
-
-  /* §7tricies.217: LMS BEFORE reorg_loops IS RETIRED.  The call that stood
-     here is gone, and so is the choice: the pipeliner runs after the mapping,
-     below.  Measured equal or better on everything the project measures --
-     validation 72/72 on lvx-1 and 69/72 on lvx-2 in BOTH orders, both zlib
-     round trips correct, census 886 failures either way with 8 MORE pipelines
-     emitted and 4 more at depth >= 3, 0 label drift over 48 hardware loops,
-     and polybench within 0.5% on every row.  What it buys is that the
-     hardware-loop decision is already made when LMS sees the loop, so a
-     doloop_end is charged exactly instead of predicted.  */
 
   /* Doloop optimization. */
   if (optimize)
@@ -14338,74 +14109,43 @@ lvx_machine_dependent_reorg (void)
       lvx_check_doloop_discoverable ();
       if (lvx_lms_probe_cfg)
 	lvx_lms_dump_cfg ("reorg: before reorg_loops");
-      /* §7tricies.219: charged to TV_SMS with the pipeliner.  The mapping is
-	 not modulo scheduling, but it is what the pipeliner's exact
-	 doloop_end charge depends on, and the pair is what §7tricies.217
-	 traded for: no prediction, two mapping passes.  One line reports the
-	 cost of that decision.  */
+      /* Charged to TV_SMS with the pipeliner.  The mapping is not modulo
+	 scheduling, but it is what the pipeliner's exact doloop_end charge
+	 depends on, so one line reports the cost of the pair.  */
       timevar_push (TV_SMS);
       reorg_loops (true, &lvx_doloop_hooks);
       timevar_pop (TV_SMS);
       if (lvx_lms_probe_cfg)
 	lvx_lms_dump_cfg ("reorg: after reorg_loops");
 
-      /* THE MAPPING USED TO LEAVE AN ILLEGAL CFG HERE, AND NOTHING VERIFIED
-	 IT.  §7tricies.197-198.  FIXED IN lvx_hwloop_optimize, which is where
-	 the edge was created; kept as a note because the shape of the bug is
-	 the argument for the pass order.
-
-	 After reorg_loops, infblock.c's bb113 was the single insn
-	 `if (r11 == 0) goto 913' with THREE successors -- a fall-through to
-	 bb55, the branch to bb22 where label 913 actually lives, and A
-	 SPURIOUS EDGE TO ITSELF; takehiro.c's count_bits had the same shape.
-	 verify_flow_info calls that "too many outgoing branch edges".  Both
-	 were reproducible with NO LMS WORK AT ALL and in the SHIPPED ORDER,
-	 and both came from `make_edge (hwloop_body, hwloop_body, 0)' firing
-	 for a multi-block loop, whose back edge is the TAIL's and not the
-	 body's -- see the surgery for the full account.
-
-	 It went unnoticed because NOTHING BETWEEN THE MAPPING AND THE END OF
-	 COMPILATION LOOKS.  It surfaced only when something did, which is why
-	 it appeared as two files failing under -mcms-after-hwloop: LMS's own
-	 loop_optimizer_init verifies, and LMS was then the first reader of a
-	 bug it did not create.  THE LESSON IS THE MISSING CHECK, not the
-	 edge: a mapping that rewrites the CFG and is never verified again can
-	 carry anything, so -mcms-after-hwloop is worth having as much for
-	 putting a verifier behind the mapping as for the schedules it buys.
-
-	 A SWEEP HERE WAS NOT THE FIX, and both were tried.  cleanup_cfg
-	 leaves the edge alone -- it is neither unreachable nor mergeable.
-	 purge_all_dead_edges does remove it and infblock.c then compiles, but
-	 it also removes edges it should not: takehiro.c moved on to "wrong
-	 amount of branch edges", a conditional jump left with NO branch edge,
-	 and the corpus dropped from 743 emitted to 392.  */
+      /* NOTHING BETWEEN THE MAPPING AND THE END OF COMPILATION VERIFIES THE
+	 CFG unless the pipeliner runs: its loop_optimizer_init is the first
+	 reader of whatever lvx_hwloop_optimize's edge surgery leaves, so an
+	 illegal graph made there surfaces as a pipeliner failure.  A sweep
+	 here is not a repair: cleanup_cfg leaves a spurious self-edge alone
+	 -- it is neither unreachable nor mergeable -- and
+	 purge_all_dead_edges also removes edges it should not, leaving a
+	 conditional jump with no branch edge.  */
     }
 
-  /* THE CONDITIONING STAYS AHEAD OF reorg_loops, MEASURED.  §7tricies.196.
-     Moving superblock formation after the mapping as well is the natural
-     companion change -- reorg_loops calls reorder_loops and cleanup_cfg, which
-     rearrange the blocks it had just conditioned -- and it was tried and makes
-     things WORSE: it adds a failure mode of its own.  With the pass in its
-     original place the new order fails 2 of 276 files; moving it too, the pass
-     fails on its own account with no LMS work at all, leaving bb55 of
-     infblock.c carrying a stale second branch edge off an ordinary `cbdi'
-     whose fall-through block had insns deleted from its head.  So the
-     superblock pass's edge surgery depends on the layout reorg_loops changes,
-     and that is a second bug rather than a fix for the first.  */
+  /* THE CONDITIONING STAYS AHEAD OF reorg_loops.  Moving superblock
+     formation after the mapping looks like the natural companion -- reorg_loops
+     calls reorder_loops and cleanup_cfg, which rearrange the blocks it had
+     just conditioned -- but the superblock pass's edge surgery depends on the
+     layout reorg_loops changes, and run after it the pass leaves a stale
+     second branch edge off an ordinary conditional branch whose fall-through
+     block had insns deleted from its head.  */
 
   if (cms_ok)
     {
-      /* §7tricies.216: reorg_loops has just undone Phase A's straightening,
-	 and LMS refuses a loop with two entries.  Put them back before it
-	 looks.  */
+      /* reorg_loops has just undone Phase A's straightening, and LMS
+	 refuses a loop with two entries.  Put them back before it looks.  */
       lvx_lms_restore_preheaders ();
 
-      /* TV_SMS, GCC'S OWN MODULO-SCHEDULING TIMEVAR, REUSED.  §7tricies.219.
-	 Everything in machine_dependent_reorg was charged to TV_MACH_DEP as
-	 one line, so `-ftime-report' could not say what the pipeliner costs
-	 -- nor what running reorg_loops twice costs, which is the compile-time
-	 half of §7tricies.217's trade and still unmeasured.  Timevars nest, so
-	 this is subtracted out of TV_MACH_DEP.
+      /* TV_SMS, GCC'S OWN MODULO-SCHEDULING TIMEVAR, REUSED.  Charged to
+	 TV_MACH_DEP as one line, `-ftime-report' could not say what the
+	 pipeliner costs.  Timevars nest, so this is subtracted out of
+	 TV_MACH_DEP.
 
 	 Reused rather than newly declared: TV_SMS is `sms modulo scheduling',
 	 and modulo-sched.cc is the only other user -- a pass this port does
@@ -14413,30 +14153,24 @@ lvx_machine_dependent_reorg (void)
 	 merge is an explicit -fmodulo-sched, which would then report the sum;
 	 that is the price of not adding a line to timevar.def.
 
-	 THE LINE COVERS BOTH reorg_loops CALLS AS WELL, so read it as the
-	 cost of the whole modulo-scheduling-plus-mapping machinery rather
-	 than of the pipeliner alone.  Measured before they were added, the
-	 mapping's share was at most 0.02s against the pipeliner's 0.57s on
-	 tsvc.c, so the figure moves very little.  */
+	 THE LINE COVERS THE reorg_loops CALL AS WELL, so read it as the cost
+	 of the whole modulo-scheduling-plus-mapping machinery rather than of
+	 the pipeliner alone; the mapping's share is small.  */
       timevar_push (TV_SMS);
       lvx_lms_pipeline_loops ();
       timevar_pop (TV_SMS);
 
-      /* THE SECOND reorg_loops IS GONE.  §7tricies.232.  It existed to put a
-	 LOOPDO on the kernels the pipeliner built (§7tricies.201), and
-	 measured on tsvc.c it found 47 and declined every one -- the counter
-	 is live into the epilogue -- so each pipelined hardware loop came out
-	 a branch loop at the price of a df_analyze, two discover_loops, a
-	 cleanup_cfg and a reorder_loops, plus the verify_flow_info ICE of
-	 §7tricies.231 when the walk had not run.  The pipeliner now relinks
-	 the inherited LOOPDO onto its kernel itself (lvx_hwloop_relink), or
-	 turns the closing copy into a branch (lvx_hwloop_unmap_end) where it
-	 cannot, so there is nothing left for a second pass to map.  */
+      /* NO SECOND reorg_loops.  The pipeliner relinks the inherited LOOPDO
+	 onto its kernel itself (lvx_hwloop_relink), or turns the closing copy
+	 into a branch (lvx_hwloop_unmap_end) where it cannot, so there is
+	 nothing left for a second pass to map -- and a second pass would
+	 decline every kernel anyway, the counter being live into the
+	 epilogue.  */
     }
 
   /* AFTER reorg_loops, because its cleanup_cfg renumbers and merges blocks:
      the mark is derived from the tagged insns, which survive that, and not
-     from the plan's block array, which does not.  §7tricies.193.  */
+     from the plan's block array, which does not.  */
   lvx_lms_own_blocks ();
 
   lvx_fix_pcreljump_ranges ();
@@ -15331,7 +15065,7 @@ lvx_legitimize_tls_reference (rtx x)
     case SYMBOL_TLSGD:
       /* Sequence is:
        * $r0 = @tlsgd(sym) + $got
-       * addr = __tls_get_addr()
+       * addr = __tls_get_addr
        */
       tmp = gen_rtx_REG (Pmode, LVX_ARGUMENT_POINTER_REGNO);
       dest = gen_reg_rtx (Pmode);

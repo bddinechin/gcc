@@ -28,11 +28,10 @@ along with GCC; see the file COPYING3.  If not see
    by the time the model is written, so lambda*omega and lambda*k are
    coefficients rather than products of variables.
 
-   WHAT IT IS A PORT OF.  LAO's Formulation.c, the author's own
-   implementation (kv4-csw/lao/LAO/PRO/SCD), specifically its `Dinechin'
-   arm -- buildVariables/Objective/Assignments/Dependences/Resources/Bounds.
-   The correspondences are exact and worth naming, because they are what
-   makes this a port rather than a re-derivation:
+   WHAT IT IS A PORT OF.  LAO's Formulation.c (LAO/PRO/SCD), specifically
+   its `Dinechin' arm -- buildVariables/Objective/Assignments/Dependences/
+   Resources/Bounds.  The correspondences are exact and worth naming,
+   because they are what makes this a port rather than a re-derivation:
 
      IssueTable_availability      lvx_issue_availability
      IssueItem_REQUIREMENTS       lvx_lms_resources_add into a zeroed vector
@@ -56,11 +55,10 @@ along with GCC; see the file COPYING3.  If not see
    sum nregs(i) * (killer(i) - date(i)), weighted by the REG_NREGS of the
    destination.  The makespan compresses the schedule and so fights the
    allocator -- a compressed modulo schedule holds more values in flight,
-   and "kernel not colourable" was the commonest reason a solved schedule
-   was thrown away (§7tricies.229); the width weighting prices a pair or a
-   quad as the registers it really takes (§7tricies.230).  A loop that
-   defines no value falls back to the makespan.  See
-   docs/modulo-scheduler-interface.md section 9.1.
+   and "kernel not colourable" is the commonest reason a solved schedule
+   is thrown away; the width weighting prices a pair or a quad as the
+   registers it really takes.  A loop that defines no value falls back to
+   the makespan.
 
    THE DEPENDENCES ARE DISAGGREGATED BY DEFAULT, as in LAO.
    -mlms-rcms-deps.  Aggregated, an arc is one row over the weighted dates,
@@ -198,7 +196,7 @@ struct lvx_rcms_state
   /* Reported back to the driver.  */
   bool ok;
   /* How many intervals BELOW the one finally taken the solver failed to
-     decide.  §7tricies.231.  The ladder walks upward and stops at the first
+     decide.  The ladder walks upward and stops at the first
      interval it can accept, so an UNKNOWN at a lower interval means that
      interval was never ruled out: the answer is an UPPER BOUND wearing a
      minimum's name.  INFEASIBLE does not count -- that one is a proof.  */
@@ -212,8 +210,8 @@ struct lvx_rcms_state
 };
 
 /* One accessor per resource column, so that every place below which must
-   stay in step with Resource.yml is a use of LVX_ISSUE_RESOURCES and not a
-   list to maintain.  */
+   stay in step with lvx-issue-table.inc is a use of LVX_ISSUE_RESOURCES
+   and not a list to maintain.  */
 #define LVX_RCMS_ACCESSOR(R)						\
   static unsigned							\
   lvx_rcms_demand_##R (const struct lvx_sched_resources *s)		\
@@ -221,7 +219,7 @@ struct lvx_rcms_state
 LVX_ISSUE_RESOURCES (LVX_RCMS_ACCESSOR)
 #undef LVX_RCMS_ACCESSOR
 
-/* The latency an operation occupies for the makespan rows: p_i of (2.1).  */
+/* The latency an operation occupies for the makespan rows, p_i.  */
 
 static int
 lvx_rcms_plength (rtx_insn *insn)
@@ -359,43 +357,40 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 
   /* ---- the objective: MCRL by default (one killer per value -- a
      time-indexed node, or one integer with -mlms-rcms-deps=aggregated),
-     the makespan (2.1) or feasibility on request.  ---- */
+     the makespan or feasibility on request.  ---- */
   if (f)
     fprintf (f, "\\ RCMS fn=%s ii=%d n=%u horizon=%d\n",
 	     current_function_name (), ii, n, st->horizon);
-  /* THE OBJECTIVE IS A LEVER, AND IT HAD BETTER BE.  §7tricies.229.
-     Minimising the makespan compresses the schedule, and a compressed
-     modulo schedule holds MORE values in flight at once -- that is what
-     instruction-level parallelism is.  Measured on polybench, the commonest
-     reason a solved RCMS schedule was thrown away is "kernel not
-     colourable": the optimum of (2.1) is a schedule the register allocator
-     cannot realise.  So the objective that looks obviously right is the one
-     fighting the allocator, and section 9.2's order -- feasibility FIRST,
-     makespan second -- is not a formality.
+  /* THE OBJECTIVE IS A LEVER.  Minimising the makespan compresses the
+     schedule, and a compressed modulo schedule holds MORE values in flight
+     at once -- that is what instruction-level parallelism is.  The
+     commonest reason a solved RCMS schedule is thrown away is "kernel not
+     colourable": the makespan optimum is a schedule the register allocator
+     cannot realise.  So the objective that looks obviously right is the
+     one fighting the allocator.
 
-     0 asks for feasibility alone (gamma = . in the habilitation's
-     notation): the zero objective, so any schedule satisfying every row
-     will do.  1 minimises the makespan.  Both are solved over exactly the
-     same rows, which is what makes the difference attributable.  */
+     0 asks for feasibility alone: the zero objective, so any schedule
+     satisfying every row will do.  1 minimises the makespan.  Both are
+     solved over exactly the same rows, which is what makes the difference
+     attributable.  */
   /* Which operations define a value some other operation reads?  A REG_RAW
      arc IS that relation, so the lifetime variables need no new analysis:
      one killer per producer, bounded below by each consumer's date.
 
-     AND EACH ONE IS WEIGHTED BY THE WIDTH OF THE TUPLE IT PRODUCES.
-     §7tricies.230.  A 128-bit value lives in an aligned GPR PAIR and a
-     256-bit one in a QUAD, so a value is not one register and a lifetime is
-     not one register-cycle: what the allocator has to fit is
+     AND EACH ONE IS WEIGHTED BY THE WIDTH OF THE TUPLE IT PRODUCES.  A
+     128-bit value lives in an aligned GPR PAIR and a 256-bit one in a
+     QUAD, so a value is not one register and a lifetime is not one
+     register-cycle: what the allocator has to fit is
      nregs * (killer - definition).  Weighting every value 1 prices a quad
      like a single GPR and so under-prices precisely the values whose
      lifetimes hurt most.
 
-     This is the author's adjustment of 2026-10-27, already in the
-     framework's own MCRL relaxation -- lvx_lms_mcrl_dates makes the flow
-     leaving a producer node NREGS (i) for exactly this reason -- and it is
-     the main difference from the LAO equations.  The criterion for which
-     producers count, and how their width is read, is the same one
-     lvx_lms_mcrl_dates applies, so the ILP and the relaxation price the
-     same quantity.  */
+     The width weighting is the main difference from the LAO equations, and
+     the framework's own MCRL relaxation makes the same adjustment --
+     lvx_lms_mcrl_dates makes the flow leaving a producer node NREGS (i).
+     The criterion for which producers count, and how their width is read,
+     is the one lvx_lms_mcrl_dates applies, so the ILP and the relaxation
+     price the same quantity.  */
   auto_vec<int> nregs;
   bool any_life = false;
   nregs.safe_grow_cleared (n);
@@ -418,7 +413,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
      eqs. (26)-(31): the modulo RCISP, with the register availability R made
      a variable.  -mlms-rcms-objective=3 minimises R; 4 minimises it with
      MCRL as the tie-break; -mlms-rcms-max-pressure=N bounds it under any
-     objective.  See docs/rcms-constraint-programming.md section 5.  */
+     objective.  */
   int rmax = 64;
   bool bound = false;
   if (lvx_lms_rcms_max_pressure != NULL && lvx_lms_rcms_max_pressure[0])
@@ -434,8 +429,8 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 
   /* Under the pressure rows a value counts as soon as it holds a register
      past the loop, even with no reader inside it: one live on the exit edge
-     keeps its register to the end of the drain, GCC LMS's occ_last
-     (§7tricies.135).  MaxLive counts the same set.  */
+     keeps its register to the end of the drain
+     (lvx_lms_lrange_part::occ_last).  MaxLive counts the same set.  */
   if (press)
     for (i = 0; i < n; i++)
       if (nregs[i] == 0 && (*p->exitlive)[i])
@@ -559,13 +554,13 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 	}
       if (mcrl)
 	{
-	  /* MINIMUM CUMULATIVE REGISTER LIFETIME.  Sum over producers of
-	     (killer - definition), which is what the register allocator
-	     actually has to fit.  The makespan objective minimises the
-	     opposite quantity in effect: a shorter schedule at the same
-	     interval is a MORE parallel one, so it holds more values in
-	     flight, and measurement said the commonest reason a solved
-	     schedule was thrown away is that its kernel would not colour.  */
+		  /* MINIMUM CUMULATIVE REGISTER LIFETIME.  Sum over producers of
+		     (killer - definition), which is what the register allocator
+		     actually has to fit.  The makespan objective minimises the
+		     opposite quantity in effect: a shorter schedule at the same
+		     interval is a MORE parallel one, so it holds more values in
+		     flight, and the commonest reason a solved schedule is thrown
+		     away is that its kernel will not colour.  */
 	  for (i = 0; i < n; i++)
 	    if (nregs[i])
 	      {
@@ -693,10 +688,9 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 	}
     }
 
-  /* ---- resources: one row per (column, residue).  (2.17), and exact
-     rather than conservative because the stage offsets are uniform, so
-     charging at issue only relabels the residues -- see
-     docs/modulo-scheduler-interface.md section 3.3a.  ---- */
+  /* ---- resources: one row per (column, residue).  Exact rather than
+     conservative because the stage offsets are uniform, so charging at
+     issue only relabels the residues.  ---- */
 #define LVX_RCMS_RES_ROWS(R)						\
   do {									\
     unsigned avail = lvx_issue_availability.R;				\
@@ -850,10 +844,9 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
   /* ---- the pressure rows, one per residue: press_<tau>.  A value occupies
      [sigma_i, kill_i], CLOSED -- the interval lvx_lms_colour occupies at
      claim level 1, the default, which claims the defining cycle for every
-     range (docs/bundle-linearization.md, "Why GCC's pipeliner allocates on
-     [def, last]").  Claim level 2's exception for tied ranges is NOT
-     modelled: every range claims.  So value i is live at T iff
-     sigma_i <= T and kill_i >= T, which is
+     range.  Claim level 2's exception for tied ranges is NOT modelled:
+     every range claims.  So value i is live at T iff sigma_i <= T and
+     kill_i >= T, which is
        sum_{s <= T} x_i^s - sum_{s <= T-1} k_i^s
      (eq. (29) with e_i = 1), and folding T = tau + k*II over the iterations
      in flight gives
@@ -889,7 +882,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 		  {
 		    for (t = st->win[i].lo; t <= st->win[i].hi; t++)
 		      {
-			/* #{k <= K : t <= tau + k*II} */
+			/* #{k <= K: t <= tau + k*II} */
 			int c = 0;
 			for (int kk = 0; kk <= K; kk++)
 			  c += (t <= tau + kk * ii);
@@ -979,8 +972,8 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 
 /* Run the wrapper.  The compiler never learns any solver's flag spelling:
    the option names a PROGRAM, called as <prog> <model> <solution> <seconds>,
-   and validation/cms carries one script per solver.  A new solver is a new
-   script rather than a new compiler.  */
+   and one wrapper script per solver adapts to its flags.  A new solver is a
+   new script rather than a new compiler.  */
 
 static bool
 lvx_rcms_solve (const char *model, const char *sol, const char **why)
@@ -1110,7 +1103,7 @@ lvx_rcms_read (struct lvx_rcms_state *st, const char *sol,
   return true;
 }
 
-/* THE CONTROL ARM, AND IT NEEDS NO SOLVER.  §7tricies.228.
+/* THE CONTROL ARM, AND IT NEEDS NO SOLVER.
 
    CMS's own search produces a schedule at this lambda; a schedule the
    framework would accept MUST satisfy every row this file emits.  Checking
@@ -1345,13 +1338,12 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
      external solver safe to trust: whatever it returned is verified against
      every arc and the modulo table before it can reach code generation.
 
-     BLAME AND CULPRIT ARE NOT OPTIONAL.  §7tricies.229.  They look like
-     out-parameters a caller may decline, and the colourability path writes
-     through them WITHOUT a null check (lvx-lms.cc, the flow-record loop).
-     Passing NULL segfaulted the compiler on exactly the loops whose kernel
-     would not colour -- so the engine crashed where it should have reported
-     a refusal, and the refusal diagnostics that did appear were the
-     survivors of the ones that did not.  Allocate them, as SMS does.  */
+     BLAME AND CULPRIT ARE NOT OPTIONAL.  They look like out-parameters a
+     caller may decline, but the colourability path writes through them
+     WITHOUT a null check (lvx-lms.cc, the flow-record loop), so passing
+     NULL crashes the compiler on exactly the loops whose kernel will not
+     colour -- a crash where a refusal should be reported.  Allocate them,
+     as SMS does.  */
   blame.safe_grow_cleared (st->n);
   culprit.safe_grow_cleared (st->n);
   *why = lvx_lms_accept_p (*st->p->seq, *st->p->arcs, ii, sigma,
@@ -1371,12 +1363,10 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
 		  ok ? "taken" : *why);
 
 out:
-  /* A REFUSAL THAT DOES NOT SAY WHY CANNOT BE DIAGNOSED.  §7tricies.229.
-     RCMS answered on 382 of the 582 loops CMS answered on, and the solver
-     verdicts said the solver was not the bottleneck -- three timeouts in
-     462 -- so the losses are before or after it.  Which of the two, and in
-     what proportion, is not derivable from the counts that existed: this
-     line is what makes it countable.  */
+  /* A REFUSAL THAT DOES NOT SAY WHY CANNOT BE DIAGNOSED.  The solver is
+     rarely the bottleneck: most refusals are a window, a model check or
+     the acceptance failing before or after it, and this line is what makes
+     the reasons countable.  */
   if (!ok && dump_file && lvx_lms_probe)
     lvx_lms_dump (";; lvx rcms: fn=%s ii=%d rcmsrefused: %s\n",
 		  current_function_name (), ii,

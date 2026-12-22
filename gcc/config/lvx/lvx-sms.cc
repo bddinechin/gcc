@@ -29,15 +29,15 @@ along with GCC; see the file COPYING3.  If not see
    for every node except one per recurrence.  The idea of placing early or
    late is Huff's (PLDI 1993), the neighbour-driven form is HRMS's (1995),
    and SMS's own contribution is the ordering, which considers how critical
-   each node is where HRMS did not.  See docs/swing-modulo-scheduling.md.
+   each node is where HRMS did not.
 
    WHY IT IS HERE.  CMS places every task as early as its monotone clock
    allows, which is exactly the top-down strategy the paper opens by
-   demolishing, and the repairs measured against that -- stage scheduling,
-   range splitting, spilling, Huff's stretchable side as a release policy --
-   each fixed nothing (cms-foundations.md 7vicies to 7quatervicies).  The
-   lever those measurements kept pointing at is bi-directional placement,
-   which is a different scheduler and not a priority function.  This is it.
+   demolishing, and the repairs applied to such a schedule afterwards --
+   stage scheduling, range splitting, spilling, Huff's stretchable side as a
+   release policy -- do not win back the lifetimes it has stretched.  The
+   lever is bi-directional placement, which is a different scheduler and not
+   a priority function.  This is it.
 
    WHAT THIS IS A PORT OF.  LLVM's MachinePipeliner, which is the faithful
    implementation of the paper -- it keeps the distance terms in the node
@@ -59,9 +59,8 @@ along with GCC; see the file COPYING3.  If not see
    over-constrained by a factor of two.  Here each node set's recurrence
    bound is the exact period of its induced subgraph, from the parametric
    solver lvx-plc.cc -- which is the same machinery that computes RecMII for
-   the loop, validated against GCC's own ddg on 336 independent agreements
-   (cms-foundations.md 7nonies).  -mlms-sms-recmii=llvm restores LLVM's
-   number, so a divergence can be isolated.  */
+   the loop.  -mlms-sms-recmii=llvm restores LLVM's number, so a divergence
+   can be isolated.  */
 
 #define IN_TARGET_CODE 1
 
@@ -146,13 +145,13 @@ struct lvx_sms_set
   int recmii;			/* the set's recurrence bound */
   int maxmov;			/* max mobility over the set */
   int maxdepth;			/* max depth over the set */
-  bool rec;			/* built from a circuit, not from a component */
+  bool rec;			/* built from a circuit, not a component */
 };
 
 /* The engine's per-loop state: everything the ordering needs, computed once
    however many initiation intervals are tried.  That is the paper's own cost
    argument -- "the nodes are ordered only once, even if the scheduling step
-   has to do several trials" -- and it is why lvx_lms_engine has two phases.  */
+   has to do several trials" -- and why lvx_lms_engine has two phases.  */
 
 struct lvx_sms_state
 {
@@ -187,14 +186,13 @@ struct lvx_sms_state
    lvx_lms_build_graph adds ctrl-order, ctrl-store, ctrl-liveout and
    ctrl-backedge arcs, and a branch is a hub joined to much of the body.
 
-   Measured, feeding those to the ordering is what breaks it.  The two-level
-   order exists to guarantee that a node has placed neighbours on ONE side
-   only -- every node but one per recurrence -- and a control hub turns
-   ordinary chains into diamonds, so that guarantee fails for a third of the
-   nodes: syrk's four loops reported 3, 1, 2 and 5 violations of
-   checkValidNodeOrder out of 10, 6, 6 and 11 nodes, and the placement then
-   met empty windows and gave the interval up.  The first loop needed II 6
-   where its bound was 2.
+   Feeding those to the ordering is what breaks it.  The two-level order
+   exists to guarantee that a node has placed neighbours on ONE side only --
+   every node but one per recurrence -- and a control hub turns ordinary
+   chains into diamonds, so that guarantee fails for a third or more of the
+   nodes of a body with a branch hub: checkValidNodeOrder reports the
+   violations, the placement then meets empty windows, and the interval is
+   given up far above the recurrence bound.
 
    So the ORDERING reads the paper's graph -- the register and memory
    dependences -- and the PLACEMENT and lvx_lms_verify read all of it.  That
@@ -297,12 +295,12 @@ lvx_sms_topo_order (struct lvx_sms_state *st)
    must be stable across the ladder, or a difference between one interval and
    the next would be a different algorithm rather than a different placement.
 
-   A NOTE ON WHAT WAS NOT DONE.  lvx_lms_dates_in_window would give exact
+   A NOTE ON WHAT IS NOT DONE.  lvx_lms_dates_in_window would give exact
    Estart and Lstart from the parametric solver, over the whole bi-valued
    graph and with no edge dropped -- strictly better bounds than these.  They
    are not used here because the ORDER is defined by these functions, and the
-   first version of an engine should be the thing it claims to be; swapping
-   them is a lever to measure, not a correction to make silently.  */
+   engine is meant to be the algorithm it is named after; swapping them in is
+   a lever to measure, not a correction to make silently.  */
 
 static void
 lvx_sms_node_functions (struct lvx_sms_state *st)

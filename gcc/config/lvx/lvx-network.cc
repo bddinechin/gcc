@@ -109,7 +109,7 @@ lvx_network::initial_potentials (void)
   return false;
 }
 
-/* A RADIX-4 HEAP WITH DECREASE-KEY.  §7tricies.240.
+/* A RADIX-4 HEAP WITH DECREASE-KEY.
 
    The design is Benoit Dupont de Dinechin's PQueue in LAO's CDT/CCL, itself
    after R. E. Tarjan, "Data Structures and Network Algorithms": a d-ary heap
@@ -232,9 +232,9 @@ private:
 } /* anonymous namespace */
 
 /* EVERY ARC AT BOTH ITS ENDS, so a relaxation walks a node's own arcs instead
-   of all of them.  §7tricies.240.  The scan this replaces visited every arc
-   for every settled node, which made one augmentation O (n * m); the index is
-   built once per solve because only flows and potentials change after it.  */
+   of all of them: scanning every arc for every settled node would make one
+   augmentation O (n * m).  The index is built once per solve because only
+   flows and potentials change after it.  */
 
 void
 lvx_network::build_incidence (void)
@@ -258,8 +258,8 @@ lvx_network::build_incidence (void)
       at.safe_push (m_first[v]);
     for (unsigned a = 0; a < m; a++)
       {
-	m_inc[at[m_arcs[a].tail]++] = 2 * a;		/* forward at the tail */
-	m_inc[at[m_arcs[a].head]++] = 2 * a + 1;	/* backward at the head */
+	m_inc[at[m_arcs[a].tail]++] = 2 * a;		/* forward, at tail */
+	m_inc[at[m_arcs[a].head]++] = 2 * a + 1;	/* backward, at head */
       }
   }
 }
@@ -276,9 +276,9 @@ lvx_network::augment (unsigned src, unsigned dst, HOST_WIDE_INT amount)
   while (amount > 0)
     {
       /* Cheapest residual distances, in reduced cost.  Dijkstra over the
-	 incidence index with the radix-4 heap above (§7tricies.240); the
-	 reduced costs are non-negative by the potentials' invariant, which
-	 is what makes a Dijkstra legitimate here at all.  */
+	 incidence index with the radix-4 heap above; the reduced costs are
+	 non-negative by the potentials' invariant, which is what makes a
+	 Dijkstra legitimate here at all.  */
       auto_vec<HOST_WIDE_INT> dist;
       auto_vec<int> from_arc;
       auto_vec<bool> forward, done;
@@ -576,7 +576,7 @@ lvx_network_test_empty (void)
   ASSERT_EQ (net.cost (), 0);
 }
 
-/* THE OPTIMALITY CERTIFICATE, over pseudo-random networks.  §7tricies.240.
+/* THE OPTIMALITY CERTIFICATE, over pseudo-random networks.
 
    The right test for a min-cost flow is not "does it agree with another
    implementation" but the condition that DEFINES an optimum: with potentials

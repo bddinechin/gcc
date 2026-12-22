@@ -20,9 +20,9 @@ along with GCC; see the file COPYING3.  If not see
 /* LMS is the framework -- loop admission, the dependence graph, the bounds,
    the relaxations, the resource model, acceptance, live ranges, register
    allocation and pipeline construction.  An ENGINE is the part that chooses
-   dates at a given initiation interval, and CMS -- convergent modulo
-   scheduling, an unwinding constructor steered by Squeaky Wheel Optimization
-   -- is the first of them; SMS and an integer program are intended to follow.
+   dates at a given initiation interval: CMS -- convergent modulo scheduling,
+   an unwinding constructor steered by Squeaky Wheel Optimization -- SMS, and
+   RCMS, a time-indexed integer program.
 
    This header is what an engine may see of the framework, and what the
    framework sees of an engine.  Everything here is deliberately small: a
@@ -32,7 +32,7 @@ along with GCC; see the file COPYING3.  If not see
 #ifndef GCC_LVX_LMS_H
 #define GCC_LVX_LMS_H
 
-/* ONE PREFIX A CYCLE HOLDS, AND HOW MANY OPS ARE UNDER IT.  §7tricies.194.
+/* ONE PREFIX A CYCLE HOLDS, AND HOW MANY OPS ARE UNDER IT.
    The GUARD, MASKS and MASKM prefixes are BCU syllables that several ops in
    one bundle share when their condition (or mask register and lanetodo) is
    the same, so a cycle's BCU cost from prefixes is the number of DISTINCT
@@ -70,7 +70,7 @@ struct lvx_sched_resources
   unsigned ninsns_count;
   /* One accumulated demand per resource column of lvx_issue_table, named after
      the column.  The columns, their availabilities and this list all come from
-     Resource.yml through MDS/BE/GCC, so there is no list to maintain here.  */
+     the generated lvx-issue-table.inc, so there is no list to maintain here.  */
 #define LVX_SCHED_RESOURCE_FIELD(R) unsigned R##_count;
   LVX_ISSUE_RESOURCES (LVX_SCHED_RESOURCE_FIELD)
 #undef LVX_SCHED_RESOURCE_FIELD
@@ -93,7 +93,7 @@ struct lvx_sched_resources
    of kvx-unfold.cc: a graph over a straightened pair of copies can represent
    neither a circuit (so its RecMII has to be recovered by tracing a spanning
    tree) nor a distance above one (so those dependences vanish rather than being
-   approximated).  See docs/cms-foundations.md §7.7b and §7sexies.  */
+   approximated).    */
 
 /* Where an arc came from.  Carried so that the circuit which sets RecMII can
    be named rather than merely measured: a recurrence through a register RAW
@@ -125,14 +125,12 @@ struct lvx_lms_arc
   /* For a REG_RAW arc: WHICH operand of the consumer reads the value, as an
      index into a deterministic sub-rtx walk of its pattern.  -1 otherwise.
 
-     The rename rewrite used to find the operand by REGISTER NUMBER, and that
-     is not a key: register allocation maps many values onto one hard
-     register, so one instruction can mention the same regno for two
-     different classes -- `fixedd.rz r0 = r0', an instruction reading two
-     classes both originally in r0, or `sd $r3[$r6] = ...' where r3 is both a
-     renamed value's original and an index belonging to something else.  The
-     rewrite then put the wrong register in, and §7tricies.22 declined 72 of
-     119 loops rather than risk it.
+     A register number is not a key: register allocation maps many values
+     onto one hard register, so one instruction can mention the same regno
+     for two different classes -- `fixedd.rz r0 = r0', an instruction reading
+     two classes both in r0, or `sd $r3[$r6] = ..' where r3 is both a renamed
+     value's original and an index belonging to something else.  A rename
+     rewrite keyed on the number would put the wrong register in.
 
      DF knows exactly which reference is which -- DF_REF_LOC points at the
      rtx inside the pattern -- and the arc builder is already walking those
@@ -226,7 +224,7 @@ lvx_lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt);
 
 /* The acyclic makespan: max over i of ASAP (i) + p_i, the LATENCY-INCLUSIVE
    figure ALAP is taken against.  Not a schedule length and not a stage count
-   -- those come from lvx_lms_sigma_span.  §7tricies.237.  */
+   -- those come from lvx_lms_sigma_span.  */
 extern int
 lvx_lms_makespan (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap);
 
@@ -259,7 +257,7 @@ extern const char *lvx_lms_verify (const auto_vec<rtx_insn *> &,
 				   const auto_vec<int> &,
 				   auto_vec<int> * = NULL);
 
-/* THE PROBLEM ONE ENGINE IS ASKED TO SCHEDULE.  §7tricies.224.
+/* THE PROBLEM ONE ENGINE IS ASKED TO SCHEDULE.
 
    Everything an engine needs about the loop, and nothing about how to search:
    the body in chain order, the arcs with their (theta, omega), the
@@ -277,7 +275,7 @@ struct lvx_lms_problem
   int delta;
   int lower;			/* max (RecMII, ResMII), the bound the ladder starts from */
   /* Per operation: its destination is live on the loop's exit edge, so its
-     register is held to the end of the schedule (§7tricies.135).  The same
+     register is held to the end of the schedule.  The same
      test MaxLive uses.  */
   const auto_vec<bool> *exitlive;
   /* The registers the loop's own values may use: 64 minus the fixed ones,
@@ -292,9 +290,9 @@ struct lvx_lms_problem
    Two phases, because the ordering an engine computes is a property of the
    LOOP and not of the period: SMS's cost argument is that the nodes are
    ordered once however many initiation intervals are tried, and CMS has its
-   own per-loop work (the path metrics) that was being redone at every II.
-   PREPARE returns an opaque state, SCHEDULE_AT_II is called once per
-   candidate interval, FINISH releases it.
+   own per-loop work (the path metrics) that would otherwise be redone at
+   every II.  PREPARE returns an opaque state, SCHEDULE_AT_II is called once
+   per candidate interval, FINISH releases it.
 
    SCHEDULE_AT_II returns true with SIGMA filled, having already satisfied
    lvx_lms_accept_p; on failure it leaves WHY naming the last obstacle.  Any
@@ -388,7 +386,7 @@ lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn);
 
 /* Slot K of the frame area the pipeliner may park live-through registers in,
    as a memory reference.  Lives in lvx.cc because only that file sees
-   lvx_frame_info.  §7tricies.256.  */
+   lvx_frame_info.  */
 extern rtx
 lvx_lms_borrow_slot_mem (int k);
 
@@ -416,11 +414,11 @@ extern void
 lvx_lms_group_tag (rtx_insn *after, int node, int date, int key);
 /* The (node, date) tag of an emitted insn, 0 when untagged -- what
    lvx_lms_own_blocks turns into bundles, read back by the counted-exit
-   placement (§7tricies.263).  */
+   placement.  */
 extern int
 lvx_lms_group_of_uid (int uid);
 /* Every insn the pipeliner emitted, and whether a block holds one -- what
-   keeps the inner-loop renamer out of pipelined code (§7tricies.264).  */
+   keeps the inner-loop renamer out of pipelined code.  */
 extern void
 lvx_lms_mark_pipelined (rtx_insn *insn);
 extern bool

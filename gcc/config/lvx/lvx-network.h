@@ -28,7 +28,7 @@ along with GCC; see the file COPYING3.  If not see
    DATE the schedule dates and LIFE the lifetimes, for a period LAMBDA:
 
        date (j) - date (i)  >=  theta - lambda * omega     (dependence)
-       life (i)             >=  date (j) - date (i)        (per consumer J of I)
+       life (i)             >=  date (j) - date (i)        (consumer J of I)
 
    and MCRL minimises the cumulative lifetime.  The paper notes that this and
    Ning & Gao's minimum-buffers problem -- whose inequalities are
@@ -39,22 +39,22 @@ along with GCC; see the file COPYING3.  If not see
 
    WHAT MCRL IS FOR.  It yields, for each not-yet-scheduled instruction, a
    tentative date minimising the cumulative lifetime -- a lifetime-sensitive
-   priority computed BEFORE placement.  That matters because
-   docs/cms-foundations.md §7vicies through §7quatervicies measured four
-   mechanisms that repair a finished schedule (stage scheduling, range
-   splitting, spill/restore, Huff's stretchable-side decision) and none of
-   them repaired a single loop.
+   priority computed BEFORE placement.  That matters because the mechanisms
+   that repair a finished schedule -- stage scheduling, range splitting,
+   spill/restore, Huff's stretchable-side decision -- act once the dates that
+   create the pressure are fixed, and on this target none of them recovers a
+   loop the placement has lost.
 
    REGISTER TUPLES.  LVX's singles, pairs and quads are three overlapping
    granularities of one 64-register file rather than disjoint files, so a
    pair's lifetime occupies two registers and a quad's four.  The adjustment
-   (author, 2026-10-27) is that THE FLOW LEAVING A PRODUCER NODE IS THE NUMBER
-   OF REGISTERS IN THE PRODUCED TUPLE: the objective
+   is that THE FLOW LEAVING A PRODUCER NODE IS THE NUMBER OF REGISTERS IN THE
+   PRODUCED TUPLE: the objective
 
        min  sum over i of  nregs (i) * life (i)
 
    then falls out of flow conservation instead of being imposed on it, so no
-   arc cost is scaled and no objective rewritten.  See §7quinvicies.
+   arc cost is scaled and no objective rewritten.
 
    WHAT THIS IS NOT.  LAO's CDT/CAL/Network.c solves these with a primal-dual
    network SIMPLEX, 1683 lines.  This is successive shortest paths with
@@ -64,11 +64,10 @@ along with GCC; see the file COPYING3.  If not see
 
    AND THE OPEN QUESTION, recorded so it is not mistaken for solved: a
    cumulative lifetime is an L1 objective, while what actually binds a modulo
-   kernel is MaxLive, the MAXIMUM over cycles of concurrently live registers
-   (§7octodecies.5), and colourability can fail even above MaxLive through
-   tuple-alignment fragmentation (§7ter.10).  Weighting the sum by nregs makes
-   it count registers rather than values, which is right, but a weighted sum is
-   still not a maximum.  */
+   kernel is MaxLive, the MAXIMUM over cycles of concurrently live registers,
+   and colourability can fail even above MaxLive through tuple-alignment
+   fragmentation.  Weighting the sum by nregs makes it count registers rather
+   than values, which is right, but a weighted sum is still not a maximum.  */
 
 #ifndef GCC_LVX_NETWORK_H
 #define GCC_LVX_NETWORK_H
@@ -80,7 +79,7 @@ enum lvx_network_result
   LVX_NETWORK_SOLVED,
   /* The requirements cannot be met by the arc capacities.  */
   LVX_NETWORK_INFEASIBLE,
-  /* A negative-cost circuit of infinite capacity: the optimum is unbounded.  */
+  /* A negative-cost circuit of unbounded capacity: no finite optimum.  */
   LVX_NETWORK_UNBOUNDED,
   /* The iteration bound was hit; report rather than loop.  */
   LVX_NETWORK_ITERATION_LIMIT
@@ -118,7 +117,7 @@ public:
 
   HOST_WIDE_INT flow (unsigned arc) const { return m_arcs[arc].flow; }
 
-  /* Read-back for the selftests' optimality certificate (§7tricies.240).  */
+  /* Read-back for the selftests' optimality certificate.  */
   unsigned arc_tail (unsigned a) const { return m_arcs[a].tail; }
   unsigned arc_head (unsigned a) const { return m_arcs[a].head; }
   HOST_WIDE_INT arc_cost (unsigned a) const { return m_arcs[a].cost; }
@@ -149,11 +148,11 @@ private:
   HOST_WIDE_INT m_total_supply;
   HOST_WIDE_INT m_cost;
 
-  /* THE INCIDENCE INDEX, in compressed-row form.  §7tricies.240.  M_INC
-     holds every arc twice -- once at its tail and once at its head, since a
-     residual graph needs both directions -- as `2 * arc + backward', and
-     M_FIRST[v] .. M_FIRST[v + 1] is node V's slice of it.  Built once per
-     solve, because the topology never changes while flows and potentials do.  */
+  /* THE INCIDENCE INDEX, in compressed-row form.  M_INC holds every arc
+     twice -- once at its tail and once at its head, since a residual graph
+     needs both directions -- as `2 * arc + backward', and M_FIRST[v] ..
+     M_FIRST[v + 1] is node V's slice of it.  Built once per solve, because
+     the topology never changes while flows and potentials do.  */
   auto_vec<unsigned> m_first;
   auto_vec<unsigned> m_inc;
 
