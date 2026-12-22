@@ -17013,6 +17013,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      fp2dfcmenc64 loop 4 is refused at 12 and schedules at 13, so the outer
      form left it at 13 with 29 idle live-through registers unused.  */
   bool found_borrowing = false;
+  int top_ii = first_ii + 8;
   for (int try_ii = first_ii; try_ii <= first_ii + 8 && !found; try_ii++)
     for (int borrow = 0; borrow <= 1 && !found; borrow++)
       {
@@ -17022,6 +17023,53 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	if (eng->schedule_at_ii (est, try_ii, sigma, &last_bad, &passes))
 	  found = try_ii, found_borrowing = (borrow != 0);
       }
+  /* THE CONTINUATION BELOW THE MAKESPAN, FOR A REGISTER REFUSAL.
+     §7tricies.267.  Eight rungs is the ladder's reach, and 41 of 1939 census
+     loops ended at its top with the engine's own kernel colouring refusing
+     every rung.  The author's observation: at II = M the kernel holds one
+     iteration, so its register need is the original loop's and it is
+     allocatable as that loop was -- a search that keeps going must succeed
+     below the makespan.  Below, because at nstages = 1 pipelining buys
+     nothing: the interval to find is the smallest colourable one with
+     nstages >= 2, which M > II gives.  So when, and only when, the eighth
+     rung was refused for colouring, the ladder continues towards M -- in
+     geometric steps, since every rung is a full modulo schedule of the graph
+     and the gap can be dozens of cycles, with M - 1 always the last rung
+     tried, and a loan tried at each rung as above.  Pressure is not
+     monotone in II in general, so this recovers loops rather than proving
+     anything; the 41 are its measurement.  */
+  if (!found && last_bad && strcmp (last_bad, "kernel not colourable") == 0)
+    {
+      int from = first_ii + 9;
+
+      for (int try_ii = from; try_ii < m && !found;)
+	{
+	  int next = try_ii + MAX (1, try_ii / 4);
+
+	  top_ii = try_ii;
+	  for (int borrow = 0; borrow <= 1 && !found; borrow++)
+	    {
+	      if (borrow && !lvx_lms_borrow_livethrough)
+		break;
+	      lvx_lms_borrow_allowed = (borrow != 0);
+	      if (eng->schedule_at_ii (est, try_ii, sigma, &last_bad, &passes))
+		found = try_ii, found_borrowing = (borrow != 0);
+	    }
+	  if (next >= m && try_ii < m - 1)
+	    next = m - 1;
+	  try_ii = next;
+	}
+      if (found)
+	lvx_lms_dump (";; lvx cms: fn=%s loop %d CONTINUED past II=%d:"
+		      " colourable at II=%d (lower=%d M=%d)%s\n",
+		      current_function_name (), loop->num, first_ii + 8, found,
+		      lower, m, found_borrowing ? " with a loan" : "");
+      else
+	lvx_lms_dump (";; lvx cms: fn=%s loop %d CONTINUED past II=%d to %d"
+		      " (M=%d): nothing colourable below the makespan\n",
+		      current_function_name (), loop->num, first_ii + 8, top_ii,
+		      m);
+    }
   /* THE PERMISSION HAS TO SURVIVE INTO CODEGEN, and only for a schedule that
      needed it.  The codegen colouring runs below, long after this ladder, and
      it is the authoritative one -- so if the accepted schedule only colours
@@ -17056,7 +17104,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     {
       lvx_lms_dump (";; lvx cms: fn=%s loop %d NO schedule through II=%d"
 		    " (lower=%d delta=%d M=%d passes=%d, %u nodes %u arcs)%s%s%s\n",
-		    current_function_name (), loop->num, lower + 8, lower, delta, m,
+		    current_function_name (), loop->num, top_ii, lower, delta, m,
 		    passes,
 		    seq.length (), arcs.length (), hw ? " hwloop" : "",
 		    last_bad ? " -- converged but unverified: " : "",
