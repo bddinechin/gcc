@@ -10273,6 +10273,15 @@ lvx_sched_adjust_priority (rtx_insn *insn, int priority)
 #undef TARGET_SCHED_ADJUST_PRIORITY
 #define TARGET_SCHED_ADJUST_PRIORITY lvx_sched_adjust_priority
 
+/* PRE-RA SCHEDULING IS INERT ON THIS TARGET, and this is where.  The
+   value returned is how many more insns the scheduler may issue in the
+   current cycle; returning 0 before reload closes the cycle after every
+   insn, so -fschedule-insns issues one insn per cycle in original order and
+   changes nothing (measured: the assembly is byte-identical with and
+   without it on every gate program).  Deliberate for now -- the hooks
+   below all stand down before reload, bundling is SCHED2's, and the
+   pipeliner reads the body in the order reload left it.  Enabling it is on
+   the TODO list at the top of lvx-csw.  */
 static int
 lvx_sched_reorder2 (FILE *, int, rtx_insn **ready, int *nreadyp, int)
 {
