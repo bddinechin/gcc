@@ -20595,6 +20595,7 @@ lvx_lms_restore_preheaders (void)
    with the function.  */
 static int *lvx_lms_group;
 static int *lvx_lms_key;
+static int *lvx_lms_tag_region;	/* the emitting walk, see FLOW_REGION */
 static int lvx_lms_group_max;
 
 /* Where each tagged slot ended up: its group, the bundle it landed in, and
@@ -20607,6 +20608,9 @@ struct lvx_lms_group_rec
   int group;
   int bundle;
   int key;		/* program order of the slot: iteration, then index. */
+  int region;		/* which pipelined loop: node numbers restart per
+			   loop, so (node, date) alone collides between two
+			   loops of one function.  */
   rtx_insn *insn;
 };
 static struct lvx_lms_group_rec *lvx_lms_group_recs;
@@ -20739,14 +20743,19 @@ lvx_lms_group_tag (rtx_insn *after, int node, int date, int key)
 					lvx_lms_group_max * sizeof (int));
       lvx_lms_key = (int *) xrealloc (lvx_lms_key,
 				      lvx_lms_group_max * sizeof (int));
+      lvx_lms_tag_region = (int *) xrealloc (lvx_lms_tag_region,
+					     lvx_lms_group_max * sizeof (int));
       memset (lvx_lms_group + old, 0,
 	      (lvx_lms_group_max - old) * sizeof (int));
       memset (lvx_lms_key + old, 0, (lvx_lms_group_max - old) * sizeof (int));
+      memset (lvx_lms_tag_region + old, 0,
+	      (lvx_lms_group_max - old) * sizeof (int));
     }
   /* Non-zero marks "tagged", so node 0 date 0 is distinguishable from
      untagged.  */
   lvx_lms_group[uid] = 1 + (node << 16) + (date & 0xffff);
   lvx_lms_key[uid] = key;
+  lvx_lms_tag_region[uid] = lvx_lms_flow_region;
 }
 
 /* The insns a bundle is made of: not a note, not a debug insn, and not a
@@ -20913,6 +20922,8 @@ lvx_lms_group_record (rtx_insn *insn, int g, int bundle)
   lvx_lms_group_recs[lvx_lms_group_nrecs].group = g;
   lvx_lms_group_recs[lvx_lms_group_nrecs].bundle = bundle;
   lvx_lms_group_recs[lvx_lms_group_nrecs].key = lvx_lms_key_of_uid (INSN_UID (insn));
+  lvx_lms_group_recs[lvx_lms_group_nrecs].region
+    = lvx_lms_tag_region[INSN_UID (insn)];
   lvx_lms_group_recs[lvx_lms_group_nrecs].insn = insn;
   lvx_lms_group_nrecs++;
 }
@@ -20961,6 +20972,7 @@ lvx_lms_group_check (FILE *file)
 	    nbundles++;
 	  for (k = a + 1; k < lvx_lms_group_nrecs; k++)
 	    if (lvx_lms_group_recs[k].group == lvx_lms_group_recs[a].group
+		&& lvx_lms_group_recs[k].region == lvx_lms_group_recs[a].region
 		&& lvx_lms_group_recs[k].bundle != lvx_lms_group_recs[a].bundle)
 	      npair++;
 	}
@@ -20974,9 +20986,10 @@ lvx_lms_group_check (FILE *file)
 	 the read, either they are not both recorded or the group key does not
 	 separate what it should, and only the records can say which.  */
       for (int a = 0; a < lvx_lms_group_nrecs; a++)
-	fprintf (file, ";; lvx cms: GROUPREC uid=%d node=%d cycle=%d"
+	fprintf (file, ";; lvx cms: GROUPREC uid=%d rgn=%d node=%d cycle=%d"
 		 " bundle=%d key=%d\n",
 		 INSN_UID (lvx_lms_group_recs[a].insn),
+		 lvx_lms_group_recs[a].region,
 		 (lvx_lms_group_recs[a].group - 1) >> 16,
 		 (lvx_lms_group_recs[a].group - 1) & 0xffff,
 		 lvx_lms_group_recs[a].bundle, lvx_lms_group_recs[a].key);
@@ -20986,7 +20999,11 @@ lvx_lms_group_check (FILE *file)
       {
 	rtx set;
 
+	/* ONE LOOP'S GROUPS ONLY: the node numbers and the dates both
+	   restart with each pipelined loop, so two loops of one function
+	   can share a (node, date) and must not be compared.  */
 	if (lvx_lms_group_recs[a].group != lvx_lms_group_recs[b].group
+	    || lvx_lms_group_recs[a].region != lvx_lms_group_recs[b].region
 	    || lvx_lms_group_recs[a].bundle == lvx_lms_group_recs[b].bundle)
 	  continue;
 	/* A IS THE WRITER AND B THE READER IN EMISSION ORDER.  That is only a
@@ -21362,6 +21379,8 @@ lvx_lms_bundles_free (void)
   lvx_lms_group = NULL;
   free (lvx_lms_key);
   lvx_lms_key = NULL;
+  free (lvx_lms_tag_region);
+  lvx_lms_tag_region = NULL;
   lvx_lms_group_max = 0;
   free (lvx_lms_pipelined);
   lvx_lms_pipelined = NULL;
