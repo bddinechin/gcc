@@ -8282,8 +8282,16 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	    && !stuck_lr->contains (idx[stuck[q]]))
 	  stuck_lr->safe_push (idx[stuck[q]]);
     }
-  return nn > 0 && stuck.is_empty () && pinfail == 0 && wide == 0
-	 && unres == 0;
+  /* NOTHING TO COLOUR IS NOT A FAILURE.  §7tricies.267.  This returned
+     `nn > 0 && ...', so a kernel in which every live range keeps its
+     register -- nothing needs a name, NN = 0 -- was refused as "kernel not
+     colourable".  At II >= M, one iteration in flight, that is every kernel;
+     27 of the 41 census loops abandoned at the top of the interval ladder
+     were this, 53 registers free and nothing to put in them, and the honest
+     refusal they deserve -- nstages < 2, nothing to overlap -- sits one step
+     later in the plan.  A loop below M whose ranges all fit without renaming
+     was refused the same way for no reason at all.  */
+  return stuck.is_empty () && pinfail == 0 && wide == 0 && unres == 0;
 }
 
 
