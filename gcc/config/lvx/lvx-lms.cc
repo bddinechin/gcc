@@ -19907,6 +19907,26 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 						  cgavail, &nn, &nst, &mx,
 						  &kun, &pin, &pinf, &wide,
 						  plclaimed, NULL, cgentry);
+		    /* §7tricies.265: the redo is a stricter colouring, and
+		       it too may fail only because of the withheld counter
+		       -- 16 pipelines did in the first census of the
+		       reservation, all of them colourable on the full pool
+		       before it.  The same answer: give the register back
+		       and colour again.  */
+		    if (!cok && cghwres >= 0)
+		      {
+			lvx_lms_dump (";; lvx cms: fn=%s loop %d claimed"
+				      " colouring failed with r%d reserved for"
+				      " the hardware loop, retried on the full"
+				      " pool\n", current_function_name (),
+				      loop->num, cghwres);
+			cghwres = -1;
+			cgavail = cgavail_full;
+			cok = lvx_lms_colour_lranges (seq, cglr, found, lo,
+						      cgavail, &nn, &nst, &mx,
+						      &kun, &pin, &pinf, &wide,
+						      plclaimed, NULL, cgentry);
+		      }
 		  }
 		{
 		  auto_vec<int> probe_order;
