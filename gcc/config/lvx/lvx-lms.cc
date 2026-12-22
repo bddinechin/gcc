@@ -20582,8 +20582,8 @@ lvx_lms_restore_preheaders (void)
    A violation is silent, and the symptom is never a bundle: a bundle reads
    every operand before it writes any, so two slots of one group may
    legitimately read and write the same register; split across two bundles
-   that pair becomes a sequential clobber.  Hence an ICE under
-   -mlms-assert-groups: a split group has no correct code to emit.
+   that pair becomes a sequential clobber.  Hence an ICE (-mlms-assert-groups,
+   on by default): a split group has no correct code to emit.
 
    ONE INSN PER SLOT IS TAGGED, the first emitted for it.  A slot can
    expand into a DEPENDENT sequence -- a doloop early exit becomes a
@@ -21046,8 +21046,7 @@ lvx_lms_group_check (FILE *file)
 	  continue;
 	if (!lvx_lms_assert_groups)
 	  {
-	    /* Reported rather than fatal at the default, so the sites can be
-	       counted and fixed before the assert becomes the gate.  */
+	    /* A report instead of the ICE, under -mno-lms-assert-groups.  */
 	    if (file)
 	      fprintf (file, ";; lvx cms: GROUPSPLIT insn %d writes %s,"
 		       " insn %d reads it, node %d cycle %d\n",
@@ -21335,7 +21334,7 @@ lvx_lms_flow_check (FILE *file)
    owned block afterwards, so the bundles read here are the bundles final
    prints.  A bundle starts at a TImode member insn or at the first member
    of a block, and the records number them in layout order.  Reports go to
-   the dump; the split check ICEs under -mlms-assert-groups.  */
+   the dump; a split group is an ICE unless -mno-lms-assert-groups.  */
 void
 lvx_lms_verify_bundles (void)
 {

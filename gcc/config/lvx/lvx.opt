@@ -344,8 +344,8 @@ Target Var(lvx_vect_empty_mask_cheap) Init(0) Optimization
 Tell the vectorizer an all-zero mask is cheap, so it does not branch around a masked store.  The branch splits a loop body with a join, which the software pipeliner cannot schedule; without it the body is a single block.  Off by default: with the pipeliner off, removing the branch can only lose.
 
 mlms-assert-groups
-Target Var(lvx_lms_assert_groups) Init(0) Optimization
-ICE when bundling splits a parallel instruction group across a write: one slot writes a register a slot earlier in program order reads, and a bundle boundary lands between them, so the reader sees the new value where one bundle would have given it the old one.  Off by default because the invariant does not yet hold everywhere: a good fraction of compiled files report it while computing correct answers, the clobbered value happening to be dead.  A detector until those are fixed, a hard assert afterwards.
+Target Var(lvx_lms_assert_groups) Init(1) Optimization
+ICE when bundling splits a parallel instruction group across a write: one slot writes a register a slot earlier in program order reads, and a bundle boundary lands between them, so the reader sees the new value where one bundle would have given it the old one.  On by default: the invariant holds by construction, the pipeliner placing its own bundles, and no split is found on the five benchmark suites, the gate and the validation suite.  -mno-lms-assert-groups turns the ICE into a report in the RTL dump.
 
 mlms-sched2-acyclic
 Target Var(lvx_lms_sched2_acyclic) Init(1) Optimization
