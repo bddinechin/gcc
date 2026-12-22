@@ -392,7 +392,14 @@ lvx_lms_group_tag (rtx_insn *after, int node, int date, int key)
 }
 
 /* THE BLOCKS THE PIPELINER OWNS, AND THE BUNDLES IT WANTS IN THEM.
-   §7tricies.193.
+   §7tricies.193 -- AND, SINCE §7tricies.264, ONLY THE KERNELS THAT LOOP IN
+   SOFTWARE.  The prologue, the leftover copy and the drains are emitted
+   without group tags and so are never marked: SCHED2 schedules them, as it
+   always has the exit-free copy the hardware loop runs.  Register renaming
+   is kept out of every pipelined block by lvx_lms_mark_pipelined, not by
+   the mark derived here.  The paragraphs below describe the mechanism and
+   predate that narrowing; "the pipelined blocks" in them now means the
+   owned kernels.
 
    WHY LMS HAS TO OWN THEM.  Its cycles are otherwise advisory: SCHED2 is
    LVX's own late schedule_ebbs call (TARGET_DELAY_SCHED2 disables the generic
