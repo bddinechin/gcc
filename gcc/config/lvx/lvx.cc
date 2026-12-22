@@ -11841,6 +11841,13 @@ lvx_option_override (void)
 	     lvx_lms_borrow_slots);
       lvx_lms_borrow_slots = 32;
     }
+  /* THE BORROW FOLLOWS THE PIPELINER.  §7tricies.266.  -mlms-borrow-livethrough
+     is on whenever -mlms-pipeline is, unless given explicitly either way:
+     the area it reserves is the price of keeping a hardware loop whose
+     colouring is one register short (§7tricies.265), and a loop that colours
+     without a loan takes none.  Init(-1) is "not given".  */
+  if (lvx_lms_borrow_livethrough < 0)
+    lvx_lms_borrow_livethrough = lvx_lms_pipeline ? 1 : 0;
 
   int i;
   cl_deferred_option *opt;
