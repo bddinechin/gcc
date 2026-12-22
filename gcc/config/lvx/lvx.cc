@@ -82,7 +82,6 @@
 #include "reload.h"
 #include "rtl-iter.h"
 #include "sched-int.h"
-#include "sel-sched.h"
 #include "stor-layout.h"
 #include "stringpool.h"
 #include "tm-constrs.h"
@@ -10734,16 +10733,13 @@ lvx_bundle_singleton_p (rtx_insn *insn)
 }
 
 /* Does INSN start a bundle, PREV being the previous member insn of its
-   block or null?  Selective scheduling leaves the boundaries as TImode on
-   the first insn of each cycle, haifa's convention; the list scheduler's
-   and the pipeliner's bundles are read from SCHED2's table instead.  */
+   block or null?  Read from SCHED2's table, which the list scheduler's
+   hooks and the pipeliner's seeding both write.  */
 static bool
-lvx_bundle_start_p (rtx_insn *insn, rtx_insn *prev, bool selective)
+lvx_bundle_start_p (rtx_insn *insn, rtx_insn *prev)
 {
   if (prev == NULL)
     return true;
-  if (selective)
-    return GET_MODE (insn) == TImode;
   if (lvx_bundle_singleton_p (insn) || lvx_bundle_singleton_p (prev))
     return true;
   return (lvx_sched2->insn_flags[INSN_UID (insn)] & LVX_SCHED2_INSN_START) != 0;
@@ -10762,7 +10758,7 @@ lvx_bundle_start_p (rtx_insn *insn, rtx_insn *prev, bool selective)
    (cfi_row_equal_p in maybe_record_trace_start).  So a bundle still open
    at the end of a block closes on the block's last member insn.  */
 static void
-lvx_cfi_notes_for_bundles (bool selective_scheduling2)
+lvx_cfi_notes_for_bundles (void)
 {
   unsigned cur_cfa_reg = REGNO (stack_pointer_rtx);
   basic_block bb;
@@ -10775,8 +10771,7 @@ lvx_cfi_notes_for_bundles (bool selective_scheduling2)
 	{
 	  if (!lvx_bundle_member_p (insn))
 	    continue;
-	  if (start != NULL
-	      && lvx_bundle_start_p (insn, prev, selective_scheduling2))
+	  if (start != NULL && lvx_bundle_start_p (insn, prev))
 	    {
 	      lvx_cfi_notes_to_bundle_end (start, prev);
 	      cur_cfa_reg = lvx_cfi_notes_rebase (start, prev, cur_cfa_reg);
@@ -11715,6 +11710,16 @@ TARGET_GNU_ATTRIBUTES (lvx_attribute_table,
 static void
 lvx_option_override (void)
 {
+  /* ONLY THE LIST SCHEDULER BUNDLES.  The bundle table is written by the
+     scheduler hooks on the assumption that each insn is issued once, in
+     order, with a known predecessor; selective scheduling issues from
+     several fences and moves or duplicates an expression after the hook
+     has recorded it, so its bundles overflow the units and the pipelined
+     kernels are rescheduled, a region being skipped only when every block
+     in it is disabled.  */
+  if (flag_selective_scheduling2)
+    error ("%<-fselective-scheduling2%> is not supported on this target");
+
   /* THE BORROW AREA IS CAPPED AT 32 WORDS.  The area is
      reserved in every frame the borrow is enabled for, used or not, so an
      unbounded value would be an unbounded cost paid by functions that never
@@ -14145,24 +14150,15 @@ lvx_machine_dependent_reorg (void)
       df_analyze ();
     }
 
-  bool selective_scheduling2 = false;
   if (optimize && flag_schedule_insns_after_reload)
     {
       timevar_push (TV_SCHED2);
-
-      if (flag_selective_scheduling2 && !maybe_skip_selective_scheduling ())
-	{
-	  selective_scheduling2 = true;
-	  run_selective_scheduling ();
-	}
-      else
-	schedule_ebbs ();
-
+      schedule_ebbs ();
       timevar_pop (TV_SCHED2);
     }
 
   if (lvx_sched2->max_uid)
-    lvx_cfi_notes_for_bundles (selective_scheduling2);
+    lvx_cfi_notes_for_bundles ();
 
   /* This is needed. Else final pass will crash on debug_insn-s */
   if (flag_var_tracking)
