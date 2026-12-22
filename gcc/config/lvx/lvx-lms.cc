@@ -4883,6 +4883,13 @@ struct lvx_lms_lrange_part
   int p2unroll;
   bool ec;			/* the early clobber the COLOURING used, stored so the
 			   verifier cannot recompute a different one.  §7tricies.90 */
+  /* §7tricies.268: the range's last date is exactly one period after its
+     definition and every effect there is a delayed read by a non-jump --
+     the shape whose claim cycle may be shared with the range's own next
+     instance (SELF_BOUNDARY_OK, set with the dates), and whether the
+     colouring DID share it (SELF_BOUNDARY, stored for the verifier).  */
+  bool self_boundary_ok;
+  bool self_boundary;
   bool capped;			/* p2unroll was forced to 1 by LVX_LMS_MAX_KUNROLL,
 			   not derived from LIFE.  §7tricies.92 */
   /* WHY `noname' was set, because the bit alone is not actionable.
@@ -6671,6 +6678,45 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
       int need = ii > 0 ? (life + ii - 1) / ii : 1;
       int p2 = 1;
 
+      /* THE SELF-BOUNDARY SHAPE.  §7tricies.268.  A value defined at phase p
+	 and read by the NEXT iteration at the same phase p has a last date
+	 exactly II after its definition: in the kernel that cycle holds the
+	 read of instance i and the definition of instance i + 1, of one
+	 range.  The inclusive claim (§7tricies.190) counts the cycle twice
+	 and asks for a second name; one register serves when the read comes
+	 before the write in the bundle, which slot_order guarantees for
+	 every reader that is not the block's jump.  Decided here, where the
+	 dates are, over every part of the union.  */
+      {
+	bool ok = (ii > 0
+		   && lr[root]->last_date - lr[root]->first_date == ii);
+	bool any = false;
+
+	for (unsigned q = 0; q < lr.length () && ok; q++)
+	  {
+	    if (lr[q]->effects.is_empty ()
+		|| lvx_lms_lrange_root (lr, (int) q) != root)
+	      continue;
+	    for (unsigned e = 0; e < lr[q]->effects.length () && ok; e++)
+	      {
+		unsigned i = lr[q]->effects[e].insn;
+		int d;
+
+		if (i >= sigma.length ())
+		  continue;
+		d = sigma[i] + (lr[q]->effects[e].delayed ? ii : 0);
+		if (d != lr[root]->last_date)
+		  continue;
+		any = true;
+		if (lr[q]->effects[e].is_def || !lr[q]->effects[e].delayed
+		    || JUMP_P (seq[i]))
+		  ok = false;
+	      }
+	  }
+	lr[k]->self_boundary_ok = ok && any;
+	lr[k]->self_boundary = false;
+      }
+
       if (!lr[root]->renamed)
 	need = 1;
       while (p2 < need && p2 < LVX_LMS_MAX_KUNROLL)
@@ -6840,7 +6886,9 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
 
       ec = g->ec ? 1 : 0;	/* what the COLOURING used.  §7tricies.90 */
       d = g->first_date - lo + (ec ? 0 : 1);
-      life = MAX (g->last_date - g->first_date + (ec ? 1 : 0), 1);
+      /* §7tricies.268: and the self-boundary relaxation it used.  */
+      life = MAX (g->last_date - g->first_date
+		  + (ec && !g->self_boundary ? 1 : 0), 1);
 
       if (!g->renamed)
 	{
@@ -8028,7 +8076,19 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
       /* STORED, so the verifier checks the ec the colouring actually used.
 	 Recomputing it there is what let claim_def_cycle diverge.  */
       g->ec = ec != 0;
-      life = g->last_date - g->first_date + (ec ? 1 : 0);
+      /* §7tricies.268: the claim's cycle is not counted against the range's
+	 own next instance when the option says so and the shape allows it;
+	 a pattern early clobber (ECP) keeps it, since the destination is
+	 then written before the sources are read.  */
+      g->self_boundary = (lvx_lms_relax_self_claim && ec && !ec_ecp_dbg
+			  && g->self_boundary_ok);
+      life = g->last_date - g->first_date
+	     + (ec && !g->self_boundary ? 1 : 0);
+      if (g->self_boundary && dump_file && lvx_lms_probe)
+	lvx_lms_dump (";; lvx cms:   SELFRELAX lr%u r%u [%d,%d] ii=%d: one"
+		      " name, the claim cycle shared with its own next"
+		      " instance\n", k, g->regno, g->first_date, g->last_date,
+		      ii);
       idx.safe_push ((int) k);
       def_.safe_push (g->first_date);
       /* The OCCUPANCY, which is what the interference edges are built from --
