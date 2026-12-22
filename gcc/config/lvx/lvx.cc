@@ -94,8 +94,8 @@
 #include "target-def.h"
 #include "targhooks.h"
 
-static void lvx_sched2_dtor (void);
-static void lvx_sched2_ctor (int max_uid);
+static void lvx_bundle_dtor (void);
+static void lvx_bundle_ctor (int max_uid);
 static void lvx_ifcvt_dtor (void);
 static void lvx_ifcvt_ctor (void);
 
@@ -143,32 +143,32 @@ lvx_load_class_p (enum attr_type type)
 /* Defined with the scheduler hooks, used by lvx_insn_cost above them.  */
 /* Declared in lvx-lms.h.  */
 
-/* SCHED2 data structure.  */
-static struct lvx_sched2
+/* THE BUNDLER'S STATE, kept across the second scheduling pass and read by
+   final.  The bundle BOUNDARIES are not here: they are TImode on the first
+   insn of each bundle, haifa's own convention, which the pipeliner sets on
+   the blocks it owns and the list scheduler on every other.  What is here
+   is what the DFA hook needs to fit a bundle -- the two BCU prefix slots,
+   the byte budget, a scratch automaton state -- and INSN_CYCLE, the cycle
+   each insn issued in, kept for the `# (end cycle N)' annotation only:
+   nothing in the emission depends on it.  */
+static struct lvx_bundle
 {
-  int max_uid;
-  int prev_uid;
-  short *insn_cycle;
-  unsigned char *insn_flags;
+  int max_uid;			/* insns numbered below this were seen by the
+				   scheduling; a later one is a bundle alone. */
+  short *insn_cycle;		/* annotation only, -1 when unknown.  */
   rtx bcu_use[2];                  /* Key rtx occupying each BCU slot, 0 free. */
   enum lvx_bcu_kind bcu_kind[2];   /* Which prefix kind that slot holds. */
   int bcu_lanetodo[2];             /* lanetodo polarity for a mask-prefix slot. */
   rtx_insn *cond_insn;
   /* A scratch DFA state, state_size  bytes -- one byte per automaton, so it
-     grows whenever scheduling.md is split into more of them.  It used to be a
-     fixed size_t[1] copied with sizeof, which state_transition then read and
-     wrote past, into bundle_size below.  state_size  rather than
-     dfa_state_size: the constructor below runs before schedule_ebbs, so
-     dfa_start  has not set dfa_state_size yet on the first function.  */
+     grows whenever scheduling.md is split into more of them.  state_size
+     rather than dfa_state_size: the constructor below runs before
+     schedule_ebbs, so dfa_start  has not set dfa_state_size yet on the
+     first function.  */
   void *bundle_state;
   int bundle_size;
-} lvx_sched2[1];
+} lvx_bundle[1];
 
-#define LVX_SCHED2_INSN_HEAD 1	// Head of scheduling region.
-#define LVX_SCHED2_INSN_START 2	// Start instruction bundle.
-#define LVX_SCHED2_INSN_STOP 4	// Stop instruction bundle.
-/* Bit 8 was LVX_SCHED2_INSN_STALL, the AUXR-RAW scoreboard's marker.  Retired
-   with the scoreboard:.  */
 #define LVX_SYLLABLE_SIZE 4
 /* THE LARGEST BUNDLE THE ARCHITECTURE ALLOWS, IN BYTES.  A bundle is bounded
    by its resource counters and by nothing else: 10 issue slots (BCU0 BCU1 ALU0
@@ -193,928 +193,6 @@ static struct lvx_sched2
 #define LVX_MAXBUNDLEWORDS 18
 #define LVX_SCHED2_BUNDLE_SIZE (LVX_MAXBUNDLEWORDS * LVX_SYLLABLE_SIZE)
 
-/* The block of the last insn the emission scanned, so that a bundle can be
-   closed when it would otherwise leave a block the pipeliner owns.  */
-static basic_block lvx_final_prev_bb;
-
-/* THE PARALLEL GROUP AN EMITTED SLOT BELONGS TO, so that bundling can be
-   CHECKED against the schedule rather than trusted.
-
-   THE INVARIANT: an instruction schedule group always fits in a bundle, and
-   bundling must never break a parallel group the scheduler assembled.  It is
-   architectural rather than a hope -- bundling is bounded by the ten issue
-   slots and the resource counters, while scheduling adds the
-   micro-architectural resources on top, so a valid schedule is always
-   bundleable and a violation is an authoring error upstream, never a thing to
-   repair late.
-
-   A VIOLATION IS SILENT, and the symptom is never a bundle: it is a wrong
-   answer a long way away.  A bundle reads every operand before it writes any,
-   so two slots of one group may legitimately read and write the same
-   register; split across two bundles that pair becomes a sequential clobber,
-   and a slot that was meant to read the old value reads the new one.  Hence
-   an ICE: a split group has no correct code to emit.
-
-   ONE INSN PER SLOT IS TAGGED, the first emitted for it.  A slot can expand
-   into a DEPENDENT sequence -- a doloop early exit becomes a decrement and
-   then a branch reading what it wrote -- which cannot share a bundle by
-   construction.  Tagging only the first insn keeps this check about GROUPS and
-   not about expansions.  That such a slot needs two bundles is a separate
-   modelling gap (it reserves the doloop_end's resources, correctly nothing),
-   and conflating the two would fire this assert on code that works.
-
-   Keyed by INSN_UID, which restarts per function, so the table is freed with
-   the rest of the per-function scheduling state and LVX_LMS_GROUP_PREV with
-   it -- otherwise a uid reused by the next function could match a stale
-   group.  */
-static int *lvx_lms_group;
-static int *lvx_lms_key;
-static int lvx_lms_group_max;
-static int lvx_lms_group_prev;
-static rtx_insn *lvx_lms_group_prev_insn;
-
-/* Where each tagged slot ended up: its group, the bundle it landed in, and
-   the insn.  Collected during final and checked once per function, because
-   the two slots of a split group need not be ADJACENT across the boundary --
-   a third slot may close the bundle and the hardware-loop setup may sit
-   between them -- so an adjacency test sees nothing.  */
-struct lvx_lms_group_rec
-{
-  int group;
-  int bundle;
-  int key;		/* program order of the slot: iteration, then index. */
-  rtx_insn *insn;
-};
-static struct lvx_lms_group_rec *lvx_lms_group_recs;
-static int lvx_lms_group_nrecs;
-static int lvx_lms_group_recs_max;
-
-/* WHAT THE PLAN MEANT EACH OPERAND TO READ.
-
-   Every other check LMS has validates the MODEL against itself, and all of
-   them can pass while the emitted code is wrong: the colouring is
-   consistent, the intervals are right, no parallel group spans two bundles.
-   What none of them asks is the one question that matters -- does an
-   emitted use RECEIVE the value the plan assigned to it?
-
-   Renaming is where the answer is known: for each operand slot it resolves
-   the live range and the register that range's name holds.  Recording the
-   pair makes the emitted stream checkable against the plan afterwards, which
-   is what the group table alone could not do.  */
-struct lvx_lms_flow_rec
-{
-  rtx_insn *insn;
-  int root;		/* live-range root this operand belongs to.  */
-  int reg;		/* the register its name was given.  */
-  int nregs;
-  int region;		/* which pipelined loop: roots are only comparable
-			   within one, so OWNER is scoped by this.  */
-  bool is_def;
-  int p2;		/* the range's expansion factor.  With p2 > 1 a delayed
-			   read names a DIFFERENT register from the def and the
-			   linear walk judges it soundly; with p2 == 1 it names
-			   the same one and only the order decides.  */
-  bool dly;		/* a READ that takes the range's PREVIOUS-iteration
-			   instance -- `lvx_lms_lrange_of''s delay flag, which
-			   `lvx_lms_lrange_reg' resolves to another register
-			   when the range is expanded and to the same one when
-			   it is not.  A linear walk cannot judge it: see
-			   `lvx_lms_flow_check'.  */
-};
-int lvx_lms_flow_region;
-static struct lvx_lms_flow_rec *lvx_lms_flow_recs;
-static int lvx_lms_flow_nrecs;
-static int lvx_lms_flow_recs_max;
-static int lvx_lms_bundle_index;
-
-/* EVERY INSN THE PIPELINER EMITTED, by uid, whichever node it belongs to and
-   whether or not its block is owned for bundling.  The group tags above say
-   which blocks the pipeliner BUNDLES; this says which blocks it BUILT, and
-   the two differ because the acyclic blocks are handed to SCHED2: the
-   inner-loop renamer is designed for code that never went through the
-   pipeliner, so it must leave every pipelined block alone -- prologue,
-   kernel copies, exit-free copy, SETUP, leftover copy, drains -- whether
-   SCHED2 reschedules them or not.  Derived from insns rather than kept as
-   block pointers, for the reason the group marks are: blocks are renumbered
-   and merged behind the emission's back.  */
-static char *lvx_lms_pipelined;
-static int lvx_lms_pipelined_max;
-
-void
-lvx_lms_mark_pipelined (rtx_insn *insn)
-{
-  int uid;
-
-  if (insn == NULL || !NONDEBUG_INSN_P (insn))
-    return;
-  uid = INSN_UID (insn);
-  if (uid < 0)
-    return;
-  if (uid >= lvx_lms_pipelined_max)
-    {
-      int old = lvx_lms_pipelined_max;
-
-      lvx_lms_pipelined_max = uid + 256;
-      lvx_lms_pipelined = (char *) xrealloc (lvx_lms_pipelined,
-					     lvx_lms_pipelined_max);
-      memset (lvx_lms_pipelined + old, 0, lvx_lms_pipelined_max - old);
-    }
-  lvx_lms_pipelined[uid] = 1;
-}
-
-/* Does BB hold an insn the pipeliner emitted?  */
-bool
-lvx_lms_pipelined_bb_p (basic_block bb)
-{
-  rtx_insn *insn;
-
-  if (lvx_lms_pipelined == NULL)
-    return false;
-  FOR_BB_INSNS (bb, insn)
-    if (NONDEBUG_INSN_P (insn) && INSN_UID (insn) < lvx_lms_pipelined_max
-	&& lvx_lms_pipelined[INSN_UID (insn)])
-      return true;
-  return false;
-}
-
-int
-lvx_lms_group_of_uid (int uid)
-{
-  if (lvx_lms_group == NULL || uid < 0 || uid >= lvx_lms_group_max)
-    return 0;
-  return lvx_lms_group[uid];
-}
-
-static int
-lvx_lms_key_of_uid (int uid)
-{
-  if (lvx_lms_key == NULL || uid < 0 || uid >= lvx_lms_group_max)
-    return 0;
-  return lvx_lms_key[uid];
-}
-
-/* Tag the first insn emitted after AFTER as belonging to (NODE, DATE), with
-   KEY its place in the program's own order -- iteration first, then index in
-   SEQ.  The key is what separates a WAR pair from a RAW one, and only the WAR
-   pair is at risk from a split.  */
-void
-lvx_lms_group_tag (rtx_insn *after, int node, int date, int key)
-{
-  rtx_insn *first = after ? NEXT_INSN (after) : NULL;
-  int uid;
-
-  if (first == NULL || node < 0 || date < 0)
-    return;
-  uid = INSN_UID (first);
-  if (uid < 0)
-    return;
-  if (uid >= lvx_lms_group_max)
-    {
-      int old = lvx_lms_group_max;
-
-      lvx_lms_group_max = uid + 256;
-      lvx_lms_group = (int *) xrealloc (lvx_lms_group,
-					lvx_lms_group_max * sizeof (int));
-      lvx_lms_key = (int *) xrealloc (lvx_lms_key,
-				      lvx_lms_group_max * sizeof (int));
-      memset (lvx_lms_group + old, 0,
-	      (lvx_lms_group_max - old) * sizeof (int));
-      memset (lvx_lms_key + old, 0, (lvx_lms_group_max - old) * sizeof (int));
-    }
-  /* Non-zero marks "tagged", so node 0 date 0 is distinguishable from
-     untagged.  */
-  lvx_lms_group[uid] = 1 + (node << 16) + (date & 0xffff);
-  lvx_lms_key[uid] = key;
-}
-
-/* THE BLOCKS THE PIPELINER OWNS, AND THE BUNDLES IT WANTS IN THEM -- ONLY
-   THE KERNELS THAT LOOP IN SOFTWARE.  The prologue, the leftover copy and
-   the drains are emitted without group tags and so are never marked: SCHED2
-   schedules them, as it does the exit-free copy the hardware loop runs.
-   Register renaming is kept out of every pipelined block by
-   lvx_lms_mark_pipelined, not by the mark derived here.  "The pipelined
-   blocks" below means the owned kernels.
-
-   WHY LMS HAS TO OWN THEM.  Its cycles are otherwise advisory: SCHED2 is
-   LVX's own late schedule_ebbs call (TARGET_DELAY_SCHED2 disables the generic
-   pass), it rebuilds the dependence graph from the RTL and reschedules, and
-   only its hooks write insn_cycle/insn_flags.  So "these two slots share a
-   cycle, therefore a bundle, therefore the reader sees the old value" is not
-   guaranteed by the plan alone.  Marking the blocks BB_DISABLE_SCHEDULE
-   keeps SCHED2 out (sched-ebb.cc) and regrename out (regrename.cc, given
-   include_all_block_p false at the call), after which a LMS cycle IS a
-   bundle.
-
-   THE MARK IS DERIVED FROM THE INSNS, NOT FROM THE PLAN'S BLOCK ARRAY,
-   because reorg_loops runs cleanup_cfg in between: it renumbers and merges,
-   and a pipeline prologue can end up merged into the function's entry
-   block.  A block list captured during emission goes stale; BLOCK_FOR_INSN of
-   a tagged insn cannot.
-
-   TIMODE IS THE CARRIER.  haifa's own convention (haifa-sched.cc: "TImode
-   indicates that the instruction is expected not to be able to issue on the
-   same cycle as the previous insn") lives on the insn, so it survives the
-   passes between here and final with no side table to keep in step.  Three
-   things start a bundle:
-
-     the first insn of an owned block -- a bundle cannot be entered in the
-       middle, and after this nothing else will annotate these blocks;
-     a new (node, date) group -- the group IS the parallel set, and slots of
-       one cycle lying in DIFFERENT nodes are already a sequential stream,
-       which is why the key is the pair and not the date;
-     an untagged insn -- only a slot's first insn carries a tag, and the rest
-       are dependent sequences that must not share a bundle: a doloop early
-       exit is a decrement and then a branch reading what it wrote, and the
-       hardware-loop setup is four insns chained through two registers.  */
-
-static bool lvx_lms_owns_blocks;
-
-static void
-lvx_lms_own_blocks (void)
-{
-  basic_block bb;
-
-  if (!lvx_lms_own_bundles || lvx_lms_group == NULL)
-    return;
-
-  /* Mark first, from the insns, so a merge cannot lose a block.  */
-  FOR_EACH_BB_FN (bb, cfun)
-    {
-      rtx_insn *insn;
-
-      FOR_BB_INSNS (bb, insn)
-	if (NONDEBUG_INSN_P (insn)
-	    && lvx_lms_group_of_uid (INSN_UID (insn)) != 0)
-	  {
-	    bb->flags |= BB_DISABLE_SCHEDULE;
-	    lvx_lms_owns_blocks = true;
-	    break;
-	  }
-    }
-  if (!lvx_lms_owns_blocks)
-    return;
-
-  if (dump_file && lvx_lms_probe)
-    {
-      fprintf (dump_file, ";; lvx cms: OWNED blocks:");
-      FOR_EACH_BB_FN (bb, cfun)
-	if (bb->flags & BB_DISABLE_SCHEDULE)
-	  fprintf (dump_file, " bb%d", bb->index);
-      fprintf (dump_file, "\n");
-    }
-
-  FOR_EACH_BB_FN (bb, cfun)
-    {
-      rtx_insn *insn;
-      int prev_group = -1;
-      bool first = true;
-
-      if (!(bb->flags & BB_DISABLE_SCHEDULE))
-	continue;
-      FOR_BB_INSNS (bb, insn)
-	{
-	  int g;
-
-	  /* The modes haifa never annotates, and nor do we.  */
-	  if (!NONDEBUG_INSN_P (insn)
-	      || GET_CODE (PATTERN (insn)) == USE
-	      || GET_CODE (PATTERN (insn)) == CLOBBER)
-	    continue;
-	  g = lvx_lms_group_of_uid (INSN_UID (insn));
-	  if (first || g == 0 || g != prev_group)
-	    PUT_MODE (insn, TImode);
-	  else
-	    PUT_MODE (insn, VOIDmode);
-	  prev_group = g;
-	  first = false;
-	}
-      /* The invariant the emission relies on: an owned block starts a
-	 bundle.  True by construction above, asserted because everything
-	 downstream reads it as given.  */
-      FOR_BB_INSNS (bb, insn)
-	if (NONDEBUG_INSN_P (insn)
-	    && GET_CODE (PATTERN (insn)) != USE
-	    && GET_CODE (PATTERN (insn)) != CLOBBER)
-	  {
-	    gcc_assert (GET_MODE (insn) == TImode);
-	    break;
-	  }
-    }
-}
-
-/* Does BB start one of the pipeliner's scheduling regions?
-
-   The regions are the prologue, the unrolled kernel, and each epilogue, and
-   each is a maximal EBB of the emitted code.  So this asks schedule_ebbs' own
-   question (sched-ebb.cc): an EBB runs on from one block to the next while the
-   next carries no label and a fall-through edge joins them.  A block therefore
-   begins a region when it is the first owned one, or carries a label, or is
-   not its predecessor's fall-through successor.  */
-static bool
-lvx_lms_region_start_p (basic_block bb)
-{
-  basic_block prev = bb->prev_bb;
-  edge e;
-
-  if (!(bb->flags & BB_DISABLE_SCHEDULE))
-    return false;
-  if (prev == NULL || prev == ENTRY_BLOCK_PTR_FOR_FN (cfun))
-    return true;
-  if (!(prev->flags & BB_DISABLE_SCHEDULE))
-    return true;
-  if (LABEL_P (BB_HEAD (bb)))
-    return true;
-  e = find_fallthru_edge (prev->succs);
-  return e == NULL || e->dest != bb;
-}
-
-/* Seed insn_cycle and the HEAD/START/STOP flags for the owned blocks from the
-   modes, so that NOTHING downstream needs a special case: the emission's STOP
-   path keeps its (stalled) note and its prev_cycle tracking, and
-   lvx_cfi_notes_for_bundles reads them like any other bundle.
-   A parallel mode-reading path in the emission would have to duplicate all
-   of that and could disagree with it.
-
-   THE CYCLE IS RELATIVE TO ITS REGION, counting from zero at the region's
-   first insn, which is what the rest of the back end means by a cycle: it is
-   what SCHED2 produces, and lvx_final_prescan_insn repairs a STOP lost to an
-   insn deleted after this -- a self copy removed after reorg -- by noticing
-   `prev_cycle < cycle' with no STOP between, a test it SKIPS at a HEAD
-   precisely because the count restarts there.  So HEAD has to be set on each
-   region's first insn or that repair would compare across regions.
-
-   AND IT IS THE PLAN'S OWN DATE, not a bundle index, so that the
-   `# (end cycle N)' the emission prints names the cycle LMS scheduled and the
-   plan can be read off the assembly.  The group carries it, `(g - 1) &
-   0xffff', rebased on the region's first tagged group since a date is
-   absolute across the plan.  Two cases cannot take their date, and take one
-   past the previous instead: an UNTAGGED bundle has none of its own (a slot
-   tail, or the hardware-loop setup), and a tagged group whose date untagged
-   bundles ahead of it have already passed.  Monotonic and distinct either
-   way, which is all the three readers compare.  */
-static void
-lvx_lms_seed_bundles (void)
-{
-  basic_block bb;
-  int cycle = -1, base = -1;
-
-  if (!lvx_lms_owns_blocks)
-    return;
-
-  FOR_EACH_BB_FN (bb, cfun)
-    {
-      rtx_insn *insn;
-      int prev_uid = -1;
-      bool head = lvx_lms_region_start_p (bb);
-
-      if (!(bb->flags & BB_DISABLE_SCHEDULE))
-	continue;
-      if (head)
-	{
-	  cycle = -1;
-	  base = -1;
-	  /* CLOSE THE BUNDLE IN FRONT OF US.  schedule_ebbs skips an owned
-	     block outright, so TARGET_SCHED_INIT is never called for it --
-	     and that call is what would have stamped STOP on the last insn of
-	     the region BEFORE it.  Marking a block therefore loses the
-	     bundle-close ahead of it, and the preceding region's tail runs
-	     into ours -- a store before the label merged with the ALU insns
-	     after it makes a bundle the assembler refuses.  Nothing else will
-	     place it, so we do.  */
-	  rtx_insn *first = NULL, *before;
-
-	  FOR_BB_INSNS (bb, first)
-	    if (NONDEBUG_INSN_P (first)
-		&& GET_CODE (PATTERN (first)) != USE
-		&& GET_CODE (PATTERN (first)) != CLOBBER)
-	      break;
-	  before = first ? prev_nonnote_nondebug_insn (first) : NULL;
-	  if (before != NULL && INSN_P (before)
-	      && (unsigned) INSN_UID (before) < (unsigned) lvx_sched2->max_uid)
-	    lvx_sched2->insn_flags[INSN_UID (before)] |= LVX_SCHED2_INSN_STOP;
-	}
-      FOR_BB_INSNS (bb, insn)
-	{
-	  int uid, g;
-
-	  if (!NONDEBUG_INSN_P (insn)
-	      || GET_CODE (PATTERN (insn)) == USE
-	      || GET_CODE (PATTERN (insn)) == CLOBBER)
-	    continue;
-	  uid = INSN_UID (insn);
-	  if ((unsigned) uid >= (unsigned) lvx_sched2->max_uid)
-	    continue;
-	  g = lvx_lms_group_of_uid (uid);
-	  if (GET_MODE (insn) == TImode)
-	    {
-	      int want = cycle + 1;
-
-	      if (cycle >= SHRT_MAX - 1)
-		return;
-	      if (g != 0)
-		{
-		  int date = (g - 1) & 0xffff;
-
-		  if (base < 0)
-		    base = date;
-		  want = MAX (want, date - base);
-		}
-	      if (prev_uid >= 0)
-		lvx_sched2->insn_flags[prev_uid] |= LVX_SCHED2_INSN_STOP;
-	      lvx_sched2->insn_flags[uid] |= LVX_SCHED2_INSN_START;
-	      cycle = want;
-	    }
-	  if (head)
-	    {
-	      lvx_sched2->insn_flags[uid] |= LVX_SCHED2_INSN_HEAD;
-	      head = false;
-	    }
-	  lvx_sched2->insn_cycle[uid] = cycle;
-	  prev_uid = uid;
-	}
-      if (dump_file && lvx_lms_probe)
-	fprintf (dump_file, ";; lvx cms: SEED bb%d head=%d lastuid=%d"
-		 " cycle=%d\n", bb->index,
-		 lvx_lms_region_start_p (bb) ? 1 : 0, prev_uid, cycle);
-      /* A bundle never spans a block here: a group carries its node, so the
-	 first slot of the next block is always a new group and therefore
-	 TImode.  Closing explicitly anyway, because an owned block can end in
-	 insns that carry no group at all -- a drain's live-out reconciliation
-	 copies are emitted after the slot loop.  */
-      if (prev_uid >= 0)
-	lvx_sched2->insn_flags[prev_uid] |= LVX_SCHED2_INSN_STOP;
-    }
-}
-
-static void
-lvx_lms_group_free (void)
-{
-  lvx_lms_owns_blocks = false;
-  free (lvx_lms_group);
-  lvx_lms_group = NULL;
-  free (lvx_lms_pipelined);
-  lvx_lms_pipelined = NULL;
-  lvx_lms_pipelined_max = 0;
-  free (lvx_lms_key);
-  lvx_lms_key = NULL;
-  lvx_lms_group_max = 0;
-  lvx_lms_group_prev = 0;
-  lvx_lms_group_prev_insn = NULL;
-  free (lvx_lms_group_recs);
-  lvx_lms_group_recs = NULL;
-  lvx_lms_group_nrecs = 0;
-  lvx_lms_group_recs_max = 0;
-  lvx_lms_bundle_index = 0;
-  free (lvx_lms_flow_recs);
-  lvx_lms_flow_recs = NULL;
-  lvx_lms_flow_nrecs = 0;
-  lvx_lms_flow_recs_max = 0;
-  lvx_lms_flow_region = 0;
-}
-
-/* EVERY SPLIT GROUP THAT CHANGES THE ANSWER, checked once the function's
-   bundles are all decided.
-
-   A split group is not by itself a wrong answer: SCHED2 re-schedules and
-   re-bundles every block LMS emitted, so LMS's cycles are ADVISORY and its
-   groups are separated routinely in code that is correct.  What a bundle gives
-   and a split takes away is READ-BEFORE-WRITE -- inside one bundle every
-   operand is read before any is written, so a slot may read the register
-   another slot of its group writes and see the OLD value.  Split, it sees the
-   new one.
-
-   So the error is exactly: one slot WRITES a register that a LATER slot of the
-   same group READS, with a bundle boundary between them.  The other direction
-   is harmless, the reader having already read before the writer runs, which is
-   what the bundle would have done anyway.
-
-   An ICE rather than a diagnostic because there is no correct code to emit
-   -- the requirement belongs in the dependence graph, and reaching here
-   means it was not expressed there.  */
-static void
-lvx_lms_group_check (FILE *file)
-{
-  /* IS THE TABLE EVEN POPULATED?  "Zero splits" is only evidence when there
-     were pairs to test: with -mlms-own-bundles the default, LMS places its own
-     boundaries and a group should never span two, so a vacuous check and a
-     clean one look identical from the outside.  */
-  if (lvx_lms_probe_groups && file)
-    {
-      int ngroups = 0, nbundles = 0, npair = 0;
-      for (int a = 0; a < lvx_lms_group_nrecs; a++)
-	{
-	  int k;
-	  for (k = 0; k < a; k++)
-	    if (lvx_lms_group_recs[k].group == lvx_lms_group_recs[a].group)
-	      break;
-	  if (k == a)
-	    ngroups++;
-	  for (k = 0; k < a; k++)
-	    if (lvx_lms_group_recs[k].bundle == lvx_lms_group_recs[a].bundle)
-	      break;
-	  if (k == a)
-	    nbundles++;
-	  for (k = a + 1; k < lvx_lms_group_nrecs; k++)
-	    if (lvx_lms_group_recs[k].group == lvx_lms_group_recs[a].group
-		&& lvx_lms_group_recs[k].bundle != lvx_lms_group_recs[a].bundle)
-	      npair++;
-	}
-      fprintf (file, "\t# lvx cms: GROUPTAB recs=%d groups=%d bundles=%d"
-	       " cross-bundle-pairs=%d\n", lvx_lms_group_nrecs, ngroups,
-	       nbundles, npair);
-      /* EVERY RECORD, so "no cross-bundle pair" can be checked against the
-	 emitted code rather than believed.  When two plan-simultaneous
-	 instances share a register on a read-before-write that only one
-	 bundle provides, yet the emitted code places the write bundles before
-	 the read, either they are not both recorded or the group key does not
-	 separate what it should, and only the records can say which.  */
-      for (int a = 0; a < lvx_lms_group_nrecs; a++)
-	fprintf (file, "\t# lvx cms: GROUPREC uid=%d node=%d cycle=%d"
-		 " bundle=%d key=%d\n",
-		 INSN_UID (lvx_lms_group_recs[a].insn),
-		 (lvx_lms_group_recs[a].group - 1) >> 16,
-		 (lvx_lms_group_recs[a].group - 1) & 0xffff,
-		 lvx_lms_group_recs[a].bundle, lvx_lms_group_recs[a].key);
-    }
-  for (int a = 0; a < lvx_lms_group_nrecs; a++)
-    for (int b = a + 1; b < lvx_lms_group_nrecs; b++)
-      {
-	rtx set;
-
-	if (lvx_lms_group_recs[a].group != lvx_lms_group_recs[b].group
-	    || lvx_lms_group_recs[a].bundle == lvx_lms_group_recs[b].bundle)
-	  continue;
-	/* A IS THE WRITER AND B THE READER IN EMISSION ORDER.  That is only a
-	   LOST value if B came FIRST in the program's own order, so that B
-	   must see what was there before A -- which one bundle would have
-	   given it and two bundles do not.  The other way round is a RAW pair
-	   and emission order is its semantics: B is SUPPOSED to see A's new
-	   value, and a boundary between them changes nothing.  Without this
-	   test the check fires on correct code.  */
-	if (lvx_lms_group_recs[b].key >= lvx_lms_group_recs[a].key)
-	  {
-	    /* REPORTED, NOT SILENT, UNDER -mlms-probe-groups.  The filter's
-	       premise is that a reader later in program order WANTS this
-	       writer's value, so a boundary between them changes nothing.
-	       That is false when a THIRD insn writes the same register
-	       between them after renaming: the reader's operand then comes
-	       from that third insn, renamed to the same register, and
-	       program order says nothing about the pair this test drops.  */
-	    rtx s2 = single_set (lvx_lms_group_recs[a].insn);
-	    if (lvx_lms_probe_groups && file && s2 != NULL_RTX
-		&& REG_P (SET_DEST (s2))
-		&& reg_referenced_p (SET_DEST (s2),
-				     PATTERN (lvx_lms_group_recs[b].insn)))
-	      fprintf (file, "\t# lvx cms: GROUPRAW insn %d writes %s,"
-		       " insn %d reads it LATER in program order,"
-		       " node %d cycle %d, keys %d then %d\n",
-		       INSN_UID (lvx_lms_group_recs[a].insn),
-		       reg_names[REGNO (SET_DEST (s2))],
-		       INSN_UID (lvx_lms_group_recs[b].insn),
-		       (lvx_lms_group_recs[a].group - 1) >> 16,
-		       (lvx_lms_group_recs[a].group - 1) & 0xffff,
-		       lvx_lms_group_recs[a].key, lvx_lms_group_recs[b].key);
-	    continue;
-	  }
-	set = single_set (lvx_lms_group_recs[a].insn);
-	if (set == NULL_RTX || !REG_P (SET_DEST (set)))
-	  continue;
-	if (!reg_referenced_p (SET_DEST (set),
-			       PATTERN (lvx_lms_group_recs[b].insn)))
-	  continue;
-	if (!lvx_lms_assert_groups)
-	  {
-	    /* Reported rather than fatal at the default, so the sites can be
-	       counted and fixed before the assert becomes the gate.  INTO THE
-	       ASSEMBLY, not the dump: this runs from the function epilogue
-	       during output, by which time the RTL pass's DUMP_FILE is
-	       closed.  */
-	    if (file)
-	      /* `#', NOT `;;': the latter IS the bundle separator, so a report
-		 written with it would close a bundle and leave its own text
-		 to be parsed as instructions.  */
-	      fprintf (file, "\t# lvx cms: GROUPSPLIT insn %d writes %s,"
-		       " insn %d reads it, node %d cycle %d\n",
-		       INSN_UID (lvx_lms_group_recs[a].insn),
-		       reg_names[REGNO (SET_DEST (set))],
-		       INSN_UID (lvx_lms_group_recs[b].insn),
-		       (lvx_lms_group_recs[a].group - 1) >> 16,
-		       (lvx_lms_group_recs[a].group - 1) & 0xffff);
-	    continue;
-	  }
-	internal_error ("LVX: bundling split a parallel instruction group "
-			"across a write: insn %d writes %s and insn %d reads "
-			"it, both slots of node %d at cycle %d, and they "
-			"landed in different bundles",
-			INSN_UID (lvx_lms_group_recs[a].insn),
-			reg_names[REGNO (SET_DEST (set))],
-			INSN_UID (lvx_lms_group_recs[b].insn),
-			(lvx_lms_group_recs[a].group - 1) >> 16,
-			(lvx_lms_group_recs[a].group - 1) & 0xffff);
-      }
-}
-
-void
-lvx_lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
-		     bool dly, int p2)
-{
-  if (insn == NULL || root < 0 || reg < 0)
-    return;
-  if (lvx_lms_flow_nrecs >= lvx_lms_flow_recs_max)
-    {
-      lvx_lms_flow_recs_max = lvx_lms_flow_recs_max * 2 + 128;
-      lvx_lms_flow_recs
-	= (struct lvx_lms_flow_rec *) xrealloc (lvx_lms_flow_recs,
-						lvx_lms_flow_recs_max
-						* sizeof (*lvx_lms_flow_recs));
-    }
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].insn = insn;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].root = root;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].reg = reg;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].nregs = MAX (nregs, 1);
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].region = lvx_lms_flow_region;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].is_def = is_def;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].dly = dly;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].p2 = p2;
-  lvx_lms_flow_nrecs++;
-}
-
-/* DOES EVERY EMITTED USE RECEIVE THE VALUE THE PLAN ASSIGNED IT?  The one
-   question none of LMS's other checks can ask.
-
-   The flow records say, per emitted operand, which live range the plan meant
-   it to be -- `lvx_lms_flow_record', filled at renaming.  The group records
-   say which BUNDLE each emitted insn landed in, which is the unit in which a
-   read precedes every write.  Joining them gives the emitted dataflow, and
-   the check is then simply: walk the bundles in emission order, and before
-   applying a bundle's writes, confirm that each of its reads finds the live
-   range it expects in the register it reads.
-
-   Why the bundle and not the insn is the step: inside one bundle every source
-   is read before any result is written, so a reader and a writer of one
-   register coexist legally and the reader sees the OLD value.  That is the
-   property GCC's sequential insn stream cannot express, so a same-cycle WAR
-   is linearised as a RAW.  Stepping per bundle models the hardware;
-   stepping per insn would re-import the confusion.
-
-   OWNER starts unknown, and an unknown register is not reported: the first
-   bundle's reads legitimately come from the preheader.  Only a register this
-   walk has SEEN written can be judged, which makes the check sound on an
-   entry it cannot see rather than noisy.
-
-   AND A LOOP-CARRIED READ IS NOT A LINEAR READ.  The kernel
-   is ONE copy of the body that executes once per iteration, so a read whose
-   range is taken at a DELAY -- `lvx_lms_lrange_of''s `dly', the previous
-   iteration's instance -- expects a value this pass has not written.  Where
-   the range is expanded that is another register and the walk judges it
-   correctly; where it is not, it is the SAME register, and the def of the
-   current iteration may sit textually BEFORE the read.  A linear pass then
-   finds the new value and calls correct code wrong.
-
-   SEPARATED AS FLOWCARRIED, AND NOT THEREBY DECLARED BENIGN.  The split is
-   so that FLOWBAD holds only what one pass can decide, which is what makes a
-   FLOWBAD count comparable between two configurations.  It is NOT a
-   statement that the carried reads are correct, and the two sub-cases are
-   not equally innocent:
-
-     p2 >= 2: expansion gives the delayed read a different register from the
-       def, so which copy is current depends on the iteration parity the walk
-       does not carry.  Genuinely undecidable here.
-
-     p2 == 1: the def and the delayed read share the one register, so a
-       register holding a DIFFERENT range at the read means the previous
-       iteration's value is gone, and no iteration subtlety restores it.
-       Suspicious: such a report may point at a real miscompile rather than
-       being spurious.
-
-   `carried-ambiguous' counts the other side of the same coin: a p2 == 1
-   delayed read whose register DOES hold the expected root, which cannot be
-   told from this iteration's def having already run.  */
-static void
-lvx_lms_flow_check (FILE *file)
-{
-  int owner[FIRST_PSEUDO_REGISTER];
-  int writer[FIRST_PSEUDO_REGISTER];
-  int wregion[FIRST_PSEUDO_REGISTER];
-  int cur_region = -1;
-  int carried_bad = 0;
-  int carried_ambig = 0;
-  int a;
-
-  if (lvx_lms_flow_nrecs == 0 || lvx_lms_group_nrecs == 0)
-    return;
-  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
-    owner[r] = -1, writer[r] = -1, wregion[r] = -1;
-
-  /* The group records are appended in output order, so consecutive ones with
-     the same BUNDLE are one bundle.  */
-  a = 0;
-  while (a < lvx_lms_group_nrecs)
-    {
-      int b = a;
-
-      /* THE REGION, FROM THE RECORDS THEMSELVES.
-
-	 OWNER must not be carried from one pipelined loop into the next: the
-	 ordinary code between them writes registers and has no flow records,
-	 so the map goes stale and every later read looks wrong, pairing
-	 ranges from DIFFERENT LOOPS.
-
-	 A GAP IN THE BUNDLE NUMBERING IS THE WRONG SIGNAL: a loop's prologue,
-	 kernel and epilogue bundles are not contiguous in the function's
-	 numbering, so invalidating on a gap wipes the map inside the region
-	 and a real violation goes unreported.  The region id each record
-	 carries is the signal; nothing else distinguishes two loops, since
-	 node numbers restart per loop.  */
-
-      while (b < lvx_lms_group_nrecs
-	     && lvx_lms_group_recs[b].bundle == lvx_lms_group_recs[a].bundle)
-	b++;
-
-      /* This bundle's region, taken from the first flow record that matches
-	 any of its insns; -1 when none does, which leaves OWNER alone.  */
-      {
-	int reg_here = -1;
-
-	for (int i = a; i < b && reg_here < 0; i++)
-	  for (int f = 0; f < lvx_lms_flow_nrecs && reg_here < 0; f++)
-	    if (lvx_lms_flow_recs[f].insn == lvx_lms_group_recs[i].insn)
-	      reg_here = lvx_lms_flow_recs[f].region;
-	if (reg_here >= 0 && reg_here != cur_region)
-	  {
-	    for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
-	      owner[r] = -1, writer[r] = -1;
-	    cur_region = reg_here;
-	  }
-      }
-
-      /* Reads first, against the owners as they stand before this bundle.  */
-      for (int i = a; i < b; i++)
-	for (int f = 0; f < lvx_lms_flow_nrecs; f++)
-	  {
-	    struct lvx_lms_flow_rec *fr = &lvx_lms_flow_recs[f];
-
-	    if (fr->insn != lvx_lms_group_recs[i].insn || fr->is_def)
-	      continue;
-	    for (int t = 0; t < fr->nregs; t++)
-	      {
-		int r = fr->reg + t;
-
-		if (r < 0 || r >= FIRST_PSEUDO_REGISTER || owner[r] < 0)
-		  continue;
-		if (owner[r] == fr->root)
-		  {
-		    /* For an UNEXPANDED range the def and the
-		       delayed read share the register, so `holds the expected
-		       root' is equally consistent with the previous
-		       iteration's value still standing (right) and with this
-		       iteration's def having already run (wrong).  One pass
-		       cannot separate them; the count says how much of the
-		       check rests on that.  */
-		    if (fr->dly && fr->p2 <= 1)
-		      carried_ambig++;
-		    continue;
-		  }
-		if (fr->dly)
-		  {
-		    /* A read of the previous iteration's instance, which
-		       this walk does not hold.  Separated from FLOWBAD so the
-		       judged count stays comparable across configurations --
-		       not dismissed; p2 == 1 here is suspicious.  */
-		    carried_bad++;
-		    if (file)
-		      fprintf (file, "\t# lvx cms: FLOWCARRIED insn %d reads"
-			       " %s expecting lr%d(rgn%d) of the PREVIOUS"
-			       " iteration; it holds lr%d(rgn%d) written by"
-			       " insn %d -- not judged by this walk, p2=%d\n",
-			       INSN_UID (fr->insn),
-			       reg_names[r], fr->root, fr->region, owner[r],
-			       wregion[r], writer[r], fr->p2);
-		    continue;
-		  }
-		if (file)
-		  /* BOTH SIDES' REGIONS: roots are per-loop indices, so
-		     `expecting lr1 but holds lr2' says nothing until it also
-		     says whether the two lr numbers belong to the SAME loop.
-		     Without this a genuine report cannot be told from a
-		     scoping leak.  */
-		  fprintf (file, "\t# lvx cms: FLOWBAD insn %d reads %s"
-			   " expecting lr%d(rgn%d), but it holds lr%d(rgn%d)"
-			   " written by insn %d\n", INSN_UID (fr->insn),
-			   reg_names[r], fr->root, fr->region, owner[r],
-			   wregion[r], writer[r]);
-	      }
-	  }
-
-      /* AND THE WRITES THE MODEL DOES NOT TRACK.
-
-	 LMS emits insns inside a region that never go through the renamer --
-	 the entry copies, the hardware-loop setup, the drain's reconciliation
-	 -- built with `gen_rtx_SET' directly.  They are group-tagged, they
-	 write registers, and they leave NO flow record, so without this OWNER
-	 would keep naming a range whose register has since been overwritten
-	 by one of them.
-
-	 Such an insn makes its destinations UNKNOWN rather than wrong -- the
-	 model has nothing to say about them -- so they are cleared, and a
-	 cleared register is never judged.  */
-      for (int i = a; i < b; i++)
-	{
-	  bool tracked = false;
-
-	  for (int f = 0; f < lvx_lms_flow_nrecs && !tracked; f++)
-	    if (lvx_lms_flow_recs[f].insn == lvx_lms_group_recs[i].insn)
-	      tracked = true;
-	  if (!tracked && INSN_P (lvx_lms_group_recs[i].insn))
-	    {
-	      HARD_REG_SET stores;
-
-	      CLEAR_HARD_REG_SET (stores);
-	      note_stores (lvx_lms_group_recs[i].insn, record_hard_reg_sets,
-			   &stores);
-	      for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
-		if (TEST_HARD_REG_BIT (stores, r))
-		  owner[r] = -1, writer[r] = -1;
-	    }
-	}
-
-      /* Then the writes, which land at the end of the bundle.  */
-      for (int i = a; i < b; i++)
-	for (int f = 0; f < lvx_lms_flow_nrecs; f++)
-	  {
-	    struct lvx_lms_flow_rec *fr = &lvx_lms_flow_recs[f];
-
-	    if (fr->insn != lvx_lms_group_recs[i].insn || !fr->is_def)
-	      continue;
-	    for (int t = 0; t < fr->nregs; t++)
-	      {
-		int r = fr->reg + t;
-
-		if (r >= 0 && r < FIRST_PSEUDO_REGISTER)
-		  owner[r] = fr->root, writer[r] = INSN_UID (fr->insn),
-		  wregion[r] = fr->region;
-	      }
-	  }
-      a = b;
-    }
-
-  /* COVERAGE, STATED RATHER THAN ASSUMED.  Only insns the group table records
-     are walked, and it holds fewer records than the plan has slots.  A flow
-     record whose insn is in no bundle is never judged, so the count of those
-     is part of the result: a clean report over half the operands is not a
-     clean report.  */
-  if (file)
-    {
-      int seen = 0, unseen = 0;
-
-      for (int f = 0; f < lvx_lms_flow_nrecs; f++)
-	{
-	  bool found = false;
-
-	  for (int i = 0; i < lvx_lms_group_nrecs && !found; i++)
-	    if (lvx_lms_group_recs[i].insn == lvx_lms_flow_recs[f].insn)
-	      found = true;
-	  if (found)
-	    seen++;
-	  else
-	    unseen++;
-	}
-      int nb = 0;
-
-      for (int i = 0; i < lvx_lms_group_nrecs; i++)
-	if (i == 0 || lvx_lms_group_recs[i].bundle
-		      != lvx_lms_group_recs[i - 1].bundle)
-	  nb++;
-      int carried_ops = 0;
-
-      for (int f = 0; f < lvx_lms_flow_nrecs; f++)
-	if (!lvx_lms_flow_recs[f].is_def && lvx_lms_flow_recs[f].dly)
-	  carried_ops++;
-      fprintf (file, "\t# lvx cms: FLOWTAB operands=%d checked=%d"
-	       " not-in-any-bundle=%d bundles=%d loop-carried=%d"
-	       " carried-unjudged=%d carried-ambiguous=%d\n",
-	       lvx_lms_flow_nrecs,
-	       seen, unseen, nb, carried_ops, carried_bad, carried_ambig);
-    }
-}
-
-static void
-lvx_lms_group_record (rtx_insn *insn, int g)
-{
-  if (lvx_lms_group_nrecs >= lvx_lms_group_recs_max)
-    {
-      lvx_lms_group_recs_max = lvx_lms_group_recs_max * 2 + 64;
-      lvx_lms_group_recs
-	= (struct lvx_lms_group_rec *) xrealloc (lvx_lms_group_recs,
-						 lvx_lms_group_recs_max
-						 * sizeof (*lvx_lms_group_recs));
-    }
-  lvx_lms_group_recs[lvx_lms_group_nrecs].group = g;
-  lvx_lms_group_recs[lvx_lms_group_nrecs].bundle = lvx_lms_bundle_index;
-  lvx_lms_group_recs[lvx_lms_group_nrecs].key = lvx_lms_key_of_uid (INSN_UID (insn));
-  lvx_lms_group_recs[lvx_lms_group_nrecs].insn = insn;
-  lvx_lms_group_nrecs++;
-}
 
 static tree lvx_handle_fndecl_attribute (tree *node, tree name,
 					 tree args ATTRIBUTE_UNUSED,
@@ -1134,11 +212,6 @@ bool lvx_legitimate_pic_symbolic_ref_p (rtx op);
 
 static bool lvx_legitimate_constant_p (enum machine_mode, rtx x);
 static bool lvx_shaker_enabled = false;
-static char lvx_final_end_bundle[128];
-/* The -mlms-probe-bundles report, flushed with the above by
-   ASM_OUTPUT_OPCODE so it lands at the start of a line like any comment.
-   Kept separate because that buffer carries a ";;" the assembler must see.  */
-static char lvx_final_probe_note[512];
 
 rtx lvx_link_reg_rtx;
 
@@ -7522,12 +6595,9 @@ lvx_function_prologue (FILE *)
 
 /* Implements TARGET_ASM_FUNCTION_EPILOGUE.  */
 static void
-lvx_function_epilogue (FILE *file)
+lvx_function_epilogue (FILE *)
 {
-  lvx_lms_group_check (file);
-  if (lvx_lms_probe_flow)
-    lvx_lms_flow_check (file);
-  lvx_sched2_dtor ();
+  lvx_bundle_dtor ();
   if (lvx_ifcvt->ce_level > LVX_IFCVT_)
     lvx_ifcvt_dtor ();
 }
@@ -9906,36 +8976,27 @@ lvx_insn_cost (rtx_insn *insn, bool speed)
 /* Utils {{{ */
 
 static void
-lvx_sched2_ctor (int max_uid)
+lvx_bundle_ctor (int max_uid)
 {
-  memset ((void *)lvx_sched2, 0, sizeof (*lvx_sched2));
-  lvx_sched2->max_uid = max_uid;
-  lvx_sched2->prev_uid = -1;
-  lvx_sched2->insn_cycle = XNEWVEC (short, lvx_sched2->max_uid);
-  memset (lvx_sched2->insn_cycle, -1, sizeof (short) * lvx_sched2->max_uid);
-  lvx_sched2->insn_flags = XCNEWVEC (unsigned char, lvx_sched2->max_uid);
-  lvx_sched2->bundle_state = xmalloc (state_size ());
-  lvx_sched2->cond_insn = make_insn_raw (gen_cond_insn ());
-  /* The pipeliner's own blocks are not scheduled, so their bundles come from
-     the modes it left behind rather than from a hook.  */
-  lvx_lms_seed_bundles ();
-  SET_PREV_INSN (lvx_sched2->cond_insn) = 0;
-  SET_NEXT_INSN (lvx_sched2->cond_insn) = 0;
-  recog_memoized (lvx_sched2->cond_insn);
+  memset ((void *)lvx_bundle, 0, sizeof (*lvx_bundle));
+  lvx_bundle->max_uid = max_uid;
+  lvx_bundle->insn_cycle = XNEWVEC (short, lvx_bundle->max_uid);
+  memset (lvx_bundle->insn_cycle, -1, sizeof (short) * lvx_bundle->max_uid);
+  lvx_bundle->bundle_state = xmalloc (state_size ());
+  lvx_bundle->cond_insn = make_insn_raw (gen_cond_insn ());
+  SET_PREV_INSN (lvx_bundle->cond_insn) = 0;
+  SET_NEXT_INSN (lvx_bundle->cond_insn) = 0;
+  recog_memoized (lvx_bundle->cond_insn);
 }
 
 static void
-lvx_sched2_dtor (void)
+lvx_bundle_dtor (void)
 {
-  lvx_sched2->max_uid = 0;
-  lvx_sched2->prev_uid = -1;
-  XDELETEVEC (lvx_sched2->insn_cycle);
-  lvx_sched2->insn_cycle = 0;
-  XDELETEVEC (lvx_sched2->insn_flags);
-  lvx_sched2->insn_flags = 0;
-  free (lvx_sched2->bundle_state);
-  lvx_sched2->bundle_state = 0;
-  lvx_lms_group_free ();
+  lvx_bundle->max_uid = 0;
+  XDELETEVEC (lvx_bundle->insn_cycle);
+  lvx_bundle->insn_cycle = 0;
+  free (lvx_bundle->bundle_state);
+  lvx_bundle->bundle_state = 0;
 }
 
 static void
@@ -10316,9 +9377,9 @@ lvx_sched_reorder2 (FILE *, int, rtx_insn **ready, int *nreadyp, int)
 
    It does not pin a modulo-scheduled kernel in place with cost-0 ANTI
    dependences: LMS has no need of that -- its kernel schedule already
-   satisfies every dependence and resource constraint, so it annotates
-   insn_cycle/insn_flags itself and marks the kernel BB_DISABLE_SCHEDULE to
-   keep this pass away.  */
+   satisfies every dependence and resource constraint, so it marks its own
+   bundles with TImode and the kernel BB_DISABLE_SCHEDULE to keep this pass
+   away.  */
 static void
 lvx_sched_dependencies_evaluation_hook (rtx_insn *head, rtx_insn *tail)
 {
@@ -10337,33 +9398,6 @@ lvx_sched_dependencies_evaluation_hook (rtx_insn *head, rtx_insn *tail)
 #define TARGET_SCHED_DEPENDENCIES_EVALUATION_HOOK                              \
   lvx_sched_dependencies_evaluation_hook
 
-static void
-lvx_sched_init (FILE *, int, int)
-{
-  if (!reload_completed)
-    return;
-
-  if ((unsigned) lvx_sched2->prev_uid < (unsigned) lvx_sched2->max_uid)
-    lvx_sched2->insn_flags[lvx_sched2->prev_uid] |= LVX_SCHED2_INSN_STOP;
-
-  lvx_sched2->prev_uid = -1;
-}
-
-#undef TARGET_SCHED_INIT
-#define TARGET_SCHED_INIT lvx_sched_init
-
-static void
-lvx_sched_finish (FILE *file ATTRIBUTE_UNUSED, int verbose ATTRIBUTE_UNUSED)
-{
-  if (!reload_completed)
-    return;
-
-  if ((unsigned) lvx_sched2->prev_uid < (unsigned) lvx_sched2->max_uid)
-    lvx_sched2->insn_flags[lvx_sched2->prev_uid] |= LVX_SCHED2_INSN_STOP;
-}
-
-#undef TARGET_SCHED_FINISH
-#define TARGET_SCHED_FINISH lvx_sched_finish
 
 /* If INSN carries a MASKS/MASKM lane-masking prefix -- a
    `(use (unspec [mask lanetodo] UNSPEC_MASKS|UNSPEC_MASKM))' inside its
@@ -10421,11 +9455,11 @@ lvx_bcu_prefix_shared_p (enum lvx_bcu_kind kind, int lanetodo, rtx key)
 {
   for (int s = 0; s < 2; s++)
     {
-      if (!lvx_sched2->bcu_use[s])
+      if (!lvx_bundle->bcu_use[s])
 	return false;
-      if (lvx_sched2->bcu_kind[s] == kind
-	  && lvx_sched2->bcu_lanetodo[s] == lanetodo
-	  && rtx_equal_p (lvx_sched2->bcu_use[s], key))
+      if (lvx_bundle->bcu_kind[s] == kind
+	  && lvx_bundle->bcu_lanetodo[s] == lanetodo
+	  && rtx_equal_p (lvx_bundle->bcu_use[s], key))
 	return true;
     }
   return false;
@@ -10437,23 +9471,23 @@ lvx_bcu_prefix_slot (state_t curr_state, void *bundle_state,
 {
   for (int s = 0; s < 2; s++)
     {
-      if (!lvx_sched2->bcu_use[s])
+      if (!lvx_bundle->bcu_use[s])
 	{
 	  /* Claim slot s: this prefix needs its own BCU syllable.  A syllable
 	     that does not fit fails the whole issue -- no other slot helps.  */
-	  if (state_transition (bundle_state, lvx_sched2->cond_insn) < 0)
+	  if (state_transition (bundle_state, lvx_bundle->cond_insn) < 0)
 	    {
-	      state_transition (curr_state, lvx_sched2->cond_insn);
-	      lvx_sched2->bcu_use[s] = key;
-	      lvx_sched2->bcu_kind[s] = kind;
-	      lvx_sched2->bcu_lanetodo[s] = lanetodo;
+	      state_transition (curr_state, lvx_bundle->cond_insn);
+	      lvx_bundle->bcu_use[s] = key;
+	      lvx_bundle->bcu_kind[s] = kind;
+	      lvx_bundle->bcu_lanetodo[s] = lanetodo;
 	      return 0;
 	    }
 	  return 1;
 	}
-      if (lvx_sched2->bcu_kind[s] == kind
-	  && lvx_sched2->bcu_lanetodo[s] == lanetodo
-	  && rtx_equal_p (lvx_sched2->bcu_use[s], key))
+      if (lvx_bundle->bcu_kind[s] == kind
+	  && lvx_bundle->bcu_lanetodo[s] == lanetodo
+	  && rtx_equal_p (lvx_bundle->bcu_use[s], key))
 	return 0;  /* An identical prefix already in the bundle: the op is free. */
     }
   return 1;  /* Both slots hold distinct prefixes. */
@@ -10468,8 +9502,8 @@ lvx_sched_dfa_new_cycle (FILE *, int, rtx_insn *insn, int last_clock,
 
   if (last_clock != clock)
     {
-      lvx_sched2->bcu_use[0] = lvx_sched2->bcu_use[1] = 0;
-      lvx_sched2->bundle_size = 0;
+      lvx_bundle->bcu_use[0] = lvx_bundle->bcu_use[1] = 0;
+      lvx_bundle->bundle_size = 0;
     }
 
   if (INSN_CODE (insn) >= 0)
@@ -10524,8 +9558,8 @@ lvx_sched_dfa_new_cycle (FILE *, int, rtx_insn *insn, int last_clock,
 	 32-byte length against what was then a 32-byte budget.  The length
 	 attribute is the one to fix in that case; this keeps the mistake a
 	 bundle too long rather than a compiler that never returns.  */
-      if (lvx_sched2->bundle_size > 0
-	  && (lvx_sched2->bundle_size + get_attr_length (insn) + prefix_bytes
+      if (lvx_bundle->bundle_size > 0
+	  && (lvx_bundle->bundle_size + get_attr_length (insn) + prefix_bytes
 	      > LVX_SCHED2_BUNDLE_SIZE))
 	return 1;
 
@@ -10535,10 +9569,10 @@ lvx_sched_dfa_new_cycle (FILE *, int, rtx_insn *insn, int last_clock,
 	    /* GUARD, MASKS and MASKM all spend one BCU_BRRP prefix syllable, and
 	       two ops sharing an identical prefix spend only one between them. */
 	    {
-	      memcpy (lvx_sched2->bundle_state, curr_state, state_size ());
-	      if (state_transition (lvx_sched2->bundle_state, insn) >= 0)
+	      memcpy (lvx_bundle->bundle_state, curr_state, state_size ());
+	      if (state_transition (lvx_bundle->bundle_state, insn) >= 0)
 		gcc_unreachable ();
-	      if (lvx_bcu_prefix_slot (curr_state, lvx_sched2->bundle_state,
+	      if (lvx_bcu_prefix_slot (curr_state, lvx_bundle->bundle_state,
 				       kind, lanetodo, key))
 		return 1;
 	    }
@@ -10546,51 +9580,36 @@ lvx_sched_dfa_new_cycle (FILE *, int, rtx_insn *insn, int last_clock,
 	    /* A plain BCU insn (branch/jump/sysget): it is the BCU op itself, not
 	       a prefix, so it claims a whole slot and never shares one. */
 	    {
-	      if (!lvx_sched2->bcu_use[0])
+	      if (!lvx_bundle->bcu_use[0])
 		{
-		  lvx_sched2->bcu_use[0] = const0_rtx;
-		  lvx_sched2->bcu_kind[0] = BCU_PLAIN;
+		  lvx_bundle->bcu_use[0] = const0_rtx;
+		  lvx_bundle->bcu_kind[0] = BCU_PLAIN;
 		}
-	      else if (!lvx_sched2->bcu_use[1])
+	      else if (!lvx_bundle->bcu_use[1])
 		{
-		  lvx_sched2->bcu_use[1] = const1_rtx;
-		  lvx_sched2->bcu_kind[1] = BCU_PLAIN;
+		  lvx_bundle->bcu_use[1] = const1_rtx;
+		  lvx_bundle->bcu_kind[1] = BCU_PLAIN;
 		}
 	      else
 		return 1;
 	    }
 	}
 
-      lvx_sched2->bundle_size += get_attr_length (insn) + prefix_bytes;
+      lvx_bundle->bundle_size += get_attr_length (insn) + prefix_bytes;
     }
 
-  // Use this hook to record the cycle and flags of INSN in SCHED2.
+  /* The cycle, for the annotation final prints.  The bundle boundary itself
+     is the TImode haifa puts on the first insn of each cycle.  */
   int uid = INSN_UID (insn);
-  if ((unsigned) uid < (unsigned) lvx_sched2->max_uid
+  if ((unsigned) uid < (unsigned) lvx_bundle->max_uid
       && GET_CODE (PATTERN (insn)) != USE
       && GET_CODE (PATTERN (insn)) != CLOBBER)
     {
-      int prev_uid = lvx_sched2->prev_uid;
-      if (prev_uid < 0)
-	{
-	  // Head of the scheduling region, start a new bundle.
-	  lvx_sched2->insn_flags[uid]
-	    = LVX_SCHED2_INSN_HEAD | LVX_SCHED2_INSN_START;
-	}
-      else if (clock > last_clock)
-	{
-	  // Advanced clock, stop previous bundle and start a new one.
-	  lvx_sched2->insn_flags[prev_uid] |= LVX_SCHED2_INSN_STOP;
-	  lvx_sched2->insn_flags[uid] = LVX_SCHED2_INSN_START;
-	}
-
-      lvx_sched2->insn_cycle[uid] = clock;
-      lvx_sched2->prev_uid = uid;
-
+      lvx_bundle->insn_cycle[uid] = clock;
       if (sched_dump && sched_verbose >= 8)
 	fprintf (sched_dump,
 		 "lvx_sched_dfa_new_cycle(insn %d) clock=%d last=%d bundle_size=%d\n",
-		 INSN_UID (insn), clock, last_clock, lvx_sched2->bundle_size);
+		 INSN_UID (insn), clock, last_clock, lvx_bundle->bundle_size);
     }
   return 0;
 }
@@ -10718,6 +9737,14 @@ lvx_sched_reassociation_width (tree_code opc, enum machine_mode mode)
 #define TARGET_SCHED_REASSOCIATION_WIDTH lvx_sched_reassociation_width
 
 
+/* THE BUNDLE WALK.  A bundle is a maximal run of member insns in one basic
+   block whose first member carries TImode -- haifa's convention, which the
+   pipeliner follows on the blocks it owns -- and nothing else says where a
+   bundle starts or ends.  Two refinements, both about insns the scheduling
+   never saw: an insn numbered at or above the table's bound was created
+   after the scheduling and is a bundle alone; and when no scheduling ran at
+   all (the bound is zero) every insn is.  */
+
 /* The insns a bundle is made of: not a note, not a debug insn, and not a
    USE or CLOBBER, which the schedulers never annotate and final never
    prints.  */
@@ -10729,29 +9756,53 @@ lvx_bundle_member_p (rtx_insn *insn)
 	  && GET_CODE (PATTERN (insn)) != CLOBBER);
 }
 
-/* An insn SCHED2's table has not seen -- created after the table was sized,
-   or never scheduled -- is a bundle of its own, which is how final emits
-   it.  */
+/* An insn the scheduling has not seen is a bundle of its own.  */
 static bool
-lvx_bundle_singleton_p (rtx_insn *insn)
+lvx_bundle_alone_p (rtx_insn *insn)
 {
-  int uid = INSN_UID (insn);
-
-  return ((unsigned) uid >= (unsigned) lvx_sched2->max_uid
-	  || lvx_sched2->insn_cycle[uid] < 0);
+  return (lvx_bundle->max_uid == 0
+	  || (unsigned) INSN_UID (insn) >= (unsigned) lvx_bundle->max_uid);
 }
 
-/* Does INSN start a bundle, PREV being the previous member insn of its
-   block or null?  Read from SCHED2's table, which the list scheduler's
-   hooks and the pipeliner's seeding both write.  */
+/* Does member INSN start a bundle, PREV being the member before it in the
+   insn chain or null?  A block boundary closes a bundle under
+   -mbundle-per-block, and always after a block the pipeliner owns.  */
 static bool
 lvx_bundle_start_p (rtx_insn *insn, rtx_insn *prev)
 {
   if (prev == NULL)
     return true;
-  if (lvx_bundle_singleton_p (insn) || lvx_bundle_singleton_p (prev))
+  if (lvx_bundle_alone_p (insn) || lvx_bundle_alone_p (prev))
     return true;
-  return (lvx_sched2->insn_flags[INSN_UID (insn)] & LVX_SCHED2_INSN_START) != 0;
+  if (GET_MODE (insn) == TImode)
+    return true;
+  basic_block bb = BLOCK_FOR_INSN (insn), pb = BLOCK_FOR_INSN (prev);
+  if (bb != pb
+      && (lvx_bundle_per_block
+	  || pb == NULL || (pb->flags & BB_DISABLE_SCHEDULE) != 0))
+    return true;
+  return false;
+}
+
+/* The member insn after INSN in the chain, or null at the end of the
+   function.  */
+static rtx_insn *
+lvx_bundle_next_member (rtx_insn *insn)
+{
+  for (insn = NEXT_INSN (insn); insn != NULL; insn = NEXT_INSN (insn))
+    if (lvx_bundle_member_p (insn))
+      return insn;
+  return NULL;
+}
+
+/* The member insn before INSN in the chain, or null at the start.  */
+static rtx_insn *
+lvx_bundle_prev_member (rtx_insn *insn)
+{
+  for (insn = PREV_INSN (insn); insn != NULL; insn = PREV_INSN (insn))
+    if (lvx_bundle_member_p (insn))
+      return insn;
+  return NULL;
 }
 
 /* Put the call-frame notes right for the bundles the schedulers built: see
@@ -10764,8 +9815,10 @@ lvx_bundle_start_p (rtx_insn *insn, rtx_insn *prev)
    A BUNDLE NEVER CROSSES A BLOCK HERE, whatever region the scheduler
    formed: a note moved into a successor block would make that successor's
    predecessors disagree on the unwind row, which dwarf2cfi rejects
-   (cfi_row_equal_p in maybe_record_trace_start).  So a bundle still open
-   at the end of a block closes on the block's last member insn.  */
+   (cfi_row_equal_p in maybe_record_trace_start).  Final agrees under
+   -mbundle-per-block; without it a bundle may run on across a fall-through
+   into an unowned block, and the notes are then one bundle early, which is
+   the old packing's own hazard and not a new one.  */
 static void
 lvx_cfi_notes_for_bundles (void)
 {
@@ -10780,7 +9833,9 @@ lvx_cfi_notes_for_bundles (void)
 	{
 	  if (!lvx_bundle_member_p (insn))
 	    continue;
-	  if (start != NULL && lvx_bundle_start_p (insn, prev))
+	  if (start != NULL
+	      && (GET_MODE (insn) == TImode || lvx_bundle_alone_p (insn)
+		  || lvx_bundle_alone_p (prev)))
 	    {
 	      lvx_cfi_notes_to_bundle_end (start, prev);
 	      cur_cfa_reg = lvx_cfi_notes_rebase (start, prev, cur_cfa_reg);
@@ -10797,16 +9852,6 @@ lvx_cfi_notes_for_bundles (void)
 	}
     }
 }
-
-/* THE AUXR-RAW STALL SCOREBOARD IS GONE.
-   `lvx_sched2_fix_insn_issue' maintained an array of last-write dates and
-   charged a cumulative delay for AUXR read-after-write, marking each delayed
-   insn LVX_SCHED2_INSN_STALL so the emission could print `(stalled)'.  It
-   modelled a scoreboard bug in early versions of the KVX core, which LVX does
-   not have -- and it had NO CALLERS, so the flag was never set and the note
-   never printed.  lvx_accumulate_class_p and lvx_multiply_class_p went with
-   it, having had no other user; lvx_load_class_p stays, which does.  */
-
 
 /* 18.17 Adjusting the Instruction Scheduler }}} */
 
@@ -10938,147 +9983,36 @@ lvx_output_guard_prefix (FILE *stream, rtx_insn *insn)
 const char *
 lvx_asm_output_opcode (FILE *stream, const char *code)
 {
-  if (lvx_final_probe_note[0])
-    {
-      fputs (lvx_final_probe_note, stream);
-      lvx_final_probe_note[0] = '\0';
-    }
-
-  if (!lvx_shaker_enabled && lvx_final_end_bundle[0])
-    fputs(lvx_final_end_bundle, stream);
-
   if (lvx_final_guarded_insn)
     lvx_output_guard_prefix (stream, lvx_final_guarded_insn);
 
   return code;
 }
 
-/* Implements FINAL_PRESCAN_INSN.  */
+/* Implements FINAL_PRESCAN_INSN: remembers a guarded insn so that
+   ASM_OUTPUT_OPCODE can prefix each of its syllables.  */
 void
 lvx_final_prescan_insn (rtx_insn *insn)
 {
-  lvx_final_end_bundle[0] = '\0';
-  lvx_final_probe_note[0] = '\0';
-
   lvx_final_guarded_insn = 0;
   if (GET_CODE (PATTERN (insn)) == COND_EXEC && INSN_CODE (insn) >= 0
       && get_attr_guarded (insn) == GUARDED_YES)
     lvx_final_guarded_insn = insn;
-
-  // Fix missing bundle delimiter (because of deleted insn after SCHED2).
-  int uid = INSN_UID (insn);
-  if ((unsigned) uid < (unsigned) lvx_sched2->max_uid
-      && lvx_sched2->insn_cycle && lvx_sched2->insn_cycle[uid] >= 0)
-    {
-      static int prev_uid;
-      static int prev_cycle;
-      static unsigned prev_flags;
-
-      int cycle = lvx_sched2->insn_cycle[uid];
-      unsigned flags = lvx_sched2->insn_flags[uid];
-
-      /* A BUNDLE NEVER LEAVES A BASIC BLOCK -- under -mbundle-per-block
-	 generally, and always for the pipeliner's own blocks.
-
-	 STOP is placed only at scheduling-region boundaries
-	 (lvx_sched_init/lvx_sched_finish) and on a clock advance, never at a
-	 block boundary INSIDE a region -- and schedule_ebbs pulls a block and
-	 its fall-through successor into one region.  So the successor's first
-	 insn can carry VOIDmode and share the branch's bundle.  On a
-	 superscalar that is harmless, the machine squashing what follows a
-	 taken branch; in an LVX bundle every instruction issues and the branch
-	 redirects only at bundle end, so the insn executes on a path that
-	 never enters its block -- correct only when it happens to be dead on
-	 the exit.
-
-	 The seeding puts STOP on the last insn of each owned block, and that
-	 insn can be DELETED afterwards -- a self copy removed after reorg --
-	 which takes the STOP with it.  The repair below cannot help: it is
-	 conditioned on `!HEAD' because cycle numbers restart at a region
-	 head, so `prev_cycle < cycle' says nothing there, and the insn after
-	 an owned block is typically a scheduled region's HEAD.
-
-	 Asked of the PREVIOUS insn's block, which is the one whose bundle is
-	 still open, and which survives any deletion inside it.  Without this
-	 a store ending an owned block keeps its bundle open across the label
-	 and absorbs the next block's ALU insns, which the assembler refuses.
-	 Scoped to owned blocks: a scheduled region is closed by
-	 TARGET_SCHED_INIT already.  */
-      /* IS A BUNDLE EVER LEFT OPEN ACROSS A BOUNDARY?
-	 Asked before the fixup below, so it sees what the fixup would repair,
-	 and asked UNCONDITIONALLY -- the fixup is scoped to lvx_bundle_per_block
-	 and to blocks LMS owns, on the stated assumption that a scheduled
-	 region is already closed by TARGET_SCHED_INIT.  The report says which
-	 side of that scope each case falls on, so the assumption is tested
-	 rather than trusted.  */
-      if (lvx_lms_probe_bundles
-	  && lvx_final_prev_bb != NULL
-	  && lvx_final_prev_bb != BLOCK_FOR_INSN (insn)
-	  && (unsigned) prev_uid < (unsigned) lvx_sched2->max_uid
-	  && !(lvx_sched2->insn_flags[prev_uid] & LVX_SCHED2_INSN_STOP))
-	{
-	  bool covered = (lvx_bundle_per_block
-			  || (lvx_final_prev_bb->flags & BB_DISABLE_SCHEDULE) != 0);
-
-	  snprintf (lvx_final_probe_note, sizeof lvx_final_probe_note,
-		    "# lvx cms: BUNDLEOPEN insn %d (bb%d) ends its block with"
-		    " no STOP; insn %d begins bb%d -- the (end block) fixup"
-		    " %s\n\t", prev_uid, lvx_final_prev_bb->index,
-		    INSN_UID (insn), BLOCK_FOR_INSN (insn)->index,
-		    covered ? "COVERS this" : "does NOT cover this");
-	}
-
-      if (lvx_final_prev_bb != NULL
-	  && lvx_final_prev_bb != BLOCK_FOR_INSN (insn)
-	  && (lvx_bundle_per_block
-	      || (lvx_final_prev_bb->flags & BB_DISABLE_SCHEDULE) != 0)
-	  && (unsigned) prev_uid < (unsigned) lvx_sched2->max_uid
-	  && !(lvx_sched2->insn_flags[prev_uid] & LVX_SCHED2_INSN_STOP))
-	{
-	  lvx_sched2->insn_flags[prev_uid] |= LVX_SCHED2_INSN_STOP;
-	  sprintf (lvx_final_end_bundle, ";;\t# (end block)\t(fixup)\n\t");
-	}
-
-      if (!(flags & LVX_SCHED2_INSN_HEAD) && prev_cycle < cycle)
-	if (!(prev_flags & LVX_SCHED2_INSN_STOP))
-	  {
-	    gcc_assert ((unsigned) prev_uid < (unsigned) lvx_sched2->max_uid);
-	    lvx_sched2->insn_flags[prev_uid] |= LVX_SCHED2_INSN_STOP;
-	    sprintf (lvx_final_end_bundle,
-		     ";;\t# (end cycle %d)\t(fixup)\n\t", prev_cycle);
-	  }
-
-      /* A PARALLEL GROUP MUST FIT ONE BUNDLE -- CHECKED, NOT TRUSTED.
-	 By here the boundaries are final: the fixup above is
-	 the last thing that can add a STOP, so reading the live flags rather
-	 than PREV_FLAGS sees it.  If the previous insn closed a bundle and
-	 this insn carries the SAME group tag, a group the scheduler assembled
-	 in one cycle has been split, which is the irrecoverable error -- a
-	 bundle reads before it writes, so the split silently turns a legal
-	 same-cycle read-and-write pair into a sequential clobber.  There is no
-	 correct code to emit, so this is an ICE and not a diagnostic.  */
-      {
-	int g = lvx_lms_group_of_uid (uid);
-
-	/* A new bundle begins wherever the previous insn carries STOP -- read
-	   live, because the fixup above is the last thing that can add one. */
-	if ((unsigned) prev_uid < (unsigned) lvx_sched2->max_uid
-	    && (lvx_sched2->insn_flags[prev_uid] & LVX_SCHED2_INSN_STOP))
-	  lvx_lms_bundle_index++;
-	if (g != 0)
-	  lvx_lms_group_record (insn, g);
-	lvx_lms_group_prev = g;
-	lvx_lms_group_prev_insn = insn;
-      }
-
-      prev_flags = flags;
-      prev_cycle = cycle;
-      prev_uid = uid;
-      lvx_final_prev_bb = BLOCK_FOR_INSN (insn);
-    }
 }
 
-/* Implements TARGET_ASM_FINAL_POSTSCAN_INSN.  */
+/* Implements TARGET_ASM_FINAL_POSTSCAN_INSN: closes the bundle INSN ends.
+
+   The bundle ends here when the next member insn starts one
+   (lvx_bundle_start_p) or there is none.  The doloop_end insn prints no
+   syllable of its own -- it is the "# loopdo end" comment -- yet it ends
+   the bundle it shares with the last instructions of the loop body, and
+   that bundle has to be closed here: the hardware takes the back edge when
+   the address of the NEXT bundle reaches the end label, so a bundle left
+   open would put the exit block's first instructions inside the loop.
+   When the marker is a bundle by itself nothing is printed, the previous
+   insn having closed the body already and a second ";;" being an empty
+   bundle.  LVX permits a jump in a hardware loop's last bundle, so no nop
+   bundle is ever appended.  */
 static void
 lvx_asm_final_postscan_insn (FILE *file, rtx_insn *insn,
 			     rtx *opvec ATTRIBUTE_UNUSED,
@@ -11086,81 +10020,45 @@ lvx_asm_final_postscan_insn (FILE *file, rtx_insn *insn,
 {
   lvx_final_guarded_insn = 0;
 
-  int doloop_end = recog_memoized (insn) == CODE_FOR_doloop_end_si
-		   || recog_memoized (insn) == CODE_FOR_doloop_end_di;
+  bool doloop_end = (recog_memoized (insn) == CODE_FOR_doloop_end_si
+		     || recog_memoized (insn) == CODE_FOR_doloop_end_di);
+  rtx_insn *next = lvx_bundle_next_member (insn);
 
-  if (lvx_sched2->insn_cycle)
+  if (next == NULL || lvx_bundle_start_p (next, insn))
     {
-      static int prev_cycle;
+      bool alone = lvx_bundle_start_p (insn, lvx_bundle_prev_member (insn));
 
-      int uid = INSN_UID (insn);
-      if ((unsigned) uid >= (unsigned) lvx_sched2->max_uid
-	  || lvx_sched2->insn_cycle[uid] < 0)
+      if (!(doloop_end && alone))
 	{
-	  if (TARGET_SCHED2_DATES)
-	    fprintf (file, "\t;;\t# (unscheduled)\n");
+	  int uid = INSN_UID (insn);
+	  int cycle = ((unsigned) uid < (unsigned) lvx_bundle->max_uid
+		       && lvx_bundle->insn_cycle
+		       ? lvx_bundle->insn_cycle[uid] : -1);
+
+	  if (TARGET_SCHED2_DATES && cycle >= 0)
+	    fprintf (file, "\t;;\t# (end cycle %d)%s\n", cycle,
+		     doloop_end ? "\t(loop end)" : "");
+	  else if (TARGET_SCHED2_DATES)
+	    fprintf (file, "\t;;\t# (end bundle)%s\n",
+		     doloop_end ? "\t(loop end)" : "");
 	  else
 	    fprintf (file, "\t;;\n");
-	  return;
 	}
-
-
-      int cycle = lvx_sched2->insn_cycle[uid];
-      unsigned flags = lvx_sched2->insn_flags[uid];
-
-      if (flags & LVX_SCHED2_INSN_STOP)
-	{
-	  /* The doloop_end insn prints no syllable of its own -- it is the
-	     "# loopdo end" comment -- but it does carry the STOP flag of the
-	     bundle it shares with the last instructions of the loop body, and
-	     that bundle has to be closed here.  The hardware takes the back
-	     edge when the address of the *next* bundle reaches the end label,
-	     so a bundle left open puts the exit block's first instructions
-	     inside the loop and never lands on the end label at all; the
-	     assembler meanwhile keeps filling that bundle past what one can
-	     hold.  Nothing is printed when the marker is alone in a bundle of
-	     its own: the instruction before it closed the body already, and a
-	     second ";;" would be an empty bundle.
-
-	     THERE IS NO NOP FIXUP: LVX permits a jump in a hardware loop's
-	     last bundle, so no nop bundle is appended when the body ends on
-	     a branch.  */
-	  const char *note = "";
-	  if (doloop_end && cycle != prev_cycle)
-	    note = 0;
-	  else if (doloop_end)
-	    note = "\t(loop end)";
-
-	  if (note)
-	    {
-	      if (TARGET_SCHED2_DATES)
-		fprintf (file, "\t;;\t# (end cycle %d)%s\n", cycle, note);
-	      else
-		fprintf (file, "\t;;\n");
-	    }
-	}
-
-      prev_cycle = cycle;
     }
-  else
-    fprintf (file, "\t;;\n");
 
   /* THE END MARKER, AFTER THE BUNDLE THIS INSN JUST CLOSED.
      The hardware re-enters the loop when the address of the NEXT bundle
-     reaches the marker, so here -- past every ";;" emitted above, including
-     the appended nop bundle that stands in when a taken branch would beat the
-     loop-back -- is the one correct place, and this is the only code that
-     knows where it is.  Printed from the instruction rather than left to a
-     CODE_LABEL because an instruction's output has the instruction's
-     position, while a label has one GCC maintains and may merge away.  */
+     reaches the marker, so here -- past the ";;" emitted above -- is the
+     one correct place, and this is the only code that knows where it is.
+     Printed from the instruction rather than left to a CODE_LABEL because
+     an instruction's output has the instruction's position, while a label
+     has one GCC maintains and may merge away.  */
   {
     int endnum = lvx_loopend_marker (insn);
 
     if (endnum != 0)
       fprintf (file, ".L%d:\n", endnum);
   }
-
-  return;
 }
 
 #undef TARGET_ASM_FINAL_POSTSCAN_INSN
@@ -14132,20 +13030,25 @@ lvx_machine_dependent_reorg (void)
 	 epilogue.  */
     }
 
-  /* AFTER reorg_loops, because its cleanup_cfg renumbers and merges blocks:
-     the mark is derived from the tagged insns, which survive that, and not
-     from the plan's block array, which does not.  */
-  lvx_lms_own_blocks ();
+  /* THE PIPELINER'S BUNDLES BECOME TImode AND ITS BLOCKS BECOME OWNED, here
+     rather than at emission, because the pipeliner's own cleanup_cfg
+     renumbers and merges blocks afterwards: the marks are derived from the
+     emitted insns, which survive that.  Then its plan is checked against
+     the bundles it got, while nothing has touched them.  */
+  bool owned = lvx_lms_own_blocks ();
+  lvx_lms_verify_bundles ();
 
   lvx_fix_pcreljump_ranges ();
 
-  /* BEFORE regrename and SCHED2, both of which must leave the owned blocks
-     alone, and early enough that the flags lvx_cfi_notes_for_bundles reads
-     are seeded for them.  Still conditional, so a build with neither SCHED2
-     nor an owned block keeps the state it had: an absent insn_cycle, which
-     the emission reads as "one bundle per insn".  */
-  if ((optimize && flag_schedule_insns_after_reload) || lvx_lms_owns_blocks)
-    lvx_sched2_ctor (get_max_uid () + 1);
+  /* BEFORE SCHED2, which fills insn_cycle through the DFA hook.  Still
+     conditional, so a build with neither SCHED2 nor an owned block keeps
+     the state it had -- a zero bound, which final reads as one bundle per
+     insn.  */
+  if ((optimize && flag_schedule_insns_after_reload) || owned)
+    {
+      lvx_bundle_ctor (get_max_uid () + 1);
+      lvx_lms_seed_dates (lvx_bundle->insn_cycle, lvx_bundle->max_uid);
+    }
 
   df_analyze ();
 
@@ -14165,8 +13068,27 @@ lvx_machine_dependent_reorg (void)
       schedule_ebbs ();
       timevar_pop (TV_SCHED2);
     }
+  else if (owned)
+    {
+      /* No scheduler to mark the other blocks' bundles: every insn in them
+	 is one, as final would print it without a bound.  */
+      basic_block bb;
 
-  if (lvx_sched2->max_uid)
+      FOR_EACH_BB_FN (bb, cfun)
+	{
+	  rtx_insn *insn;
+
+	  if (bb->flags & BB_DISABLE_SCHEDULE)
+	    continue;
+	  FOR_BB_INSNS (bb, insn)
+	    if (lvx_bundle_member_p (insn))
+	      PUT_MODE (insn, TImode);
+	}
+    }
+
+  lvx_lms_bundles_free ();
+
+  if (lvx_bundle->max_uid)
     lvx_cfi_notes_for_bundles ();
 
   /* This is needed. Else final pass will crash on debug_insn-s */

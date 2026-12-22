@@ -97,17 +97,13 @@ mlms-probe
 Target Var(lvx_lms_probe) Init(0) Optimization
 Dump the software pipeliner's probe report for each inner loop it considers.
 
-mlms-probe-bundles
-Target Var(lvx_lms_probe_bundles) Init(0) Optimization
-Check that no bundle crosses a basic-block boundary in the blocks the pipeliner owns: report every insn that leaves its bundle open across a boundary, and whether the end-of-block fixup covers it.  A bundle left open absorbs the next block's instructions, which gas reports as too many ALU instructions in the bundle when it is lucky and assembles silently when it is not.
-
 mlms-probe-flow
 Target Var(lvx_lms_probe_flow) Init(0) Optimization
 Check the emitted dataflow against the plan: for each emitted use, whether the register it reads holds the live range the plan assigned it.  Walks bundles rather than insns, because inside a bundle every source is read before any result is written -- the property a same-cycle WAR relies on and GCC's sequential insn stream cannot express.
 
 mlms-probe-groups
 Target Var(lvx_lms_probe_groups) Init(0) Optimization
-Report every same-group write/read pair that landed in different bundles, including the ones lvx_lms_group_check's key filter skips as read-after-write; that filter assumes a reader later in program order wants the writer's value, which is false when a third insn writes the same register after renaming.  Prints with `#' so the report reaches the assembly.
+Report every same-group write/read pair that landed in different bundles, including the ones lvx_lms_group_check's key filter skips as read-after-write; that filter assumes a reader later in program order wants the writer's value, which is false when a third insn writes the same register after renaming.  The reports go to the RTL dump.
 
 mlms-probe-cfg
 Target Var(lvx_lms_probe_cfg) Init(0) Optimization
@@ -357,11 +353,11 @@ Leave the pipeline's acyclic blocks -- the prologue, the leftover copy and every
 
 mlms-own-bundles
 Target Var(lvx_lms_own_bundles) Init(1) Optimization
-Let the pipeliner own the bundles of the kernel blocks it emits that loop in software -- a counted kernel, or the K = 1 kernel whose doloop_end is relinked: mark them BB_DISABLE_SCHEDULE so sched2 leaves them alone, carry the parallel groups across the passes as TImode on each group's first insn, and seed LVX_SCHED2_INSN_START/STOP from those modes so the emission and lvx_fix_debug_for_bundles need no special case.  A modulo-schedule cycle is then a bundle, which is what makes the group invariant hold by construction rather than be asserted.  The prologue, the leftover copy and every drain are not owned: they go to sched2 (see -mlms-sched2-acyclic), as does the exit-free copy the hardware loop runs, and register renaming is kept out of every pipelined block by a mark of its own (lvx_lms_mark_pipelined), not by this one.  Owning a bundle is sound only if every scheduled cycle fits one: lvx_sched_dfa_new_cycle lets ops under an identical GUARD/MASKS/MASKM prefix share one BCU slot, and lvx_lms_resources_add_prefix applies the same rule, charging one BCU slot per distinct prefix in the cycle keyed on (single-iteration date, kind, lanetodo, condition or mask register).  Note what -mno-lms-own-bundles gives up besides the bundles: the mark is what keeps the other passes out, so without it sched2 reschedules the pipelined blocks and lvx_regrename_inner_loops renames through them -- that pass skips an owned loop only because lvx_inner_superblock_loop_p tests BB_DISABLE_SCHEDULE, and it passes include_all_block_p as false to regrename_analyze, whose default is to process every block ignoring the mark.  Renaming a modulo schedule's registers breaks the assignment it computed, the same-cycle WAR pairs included.
+Let the pipeliner own the bundles of the kernel blocks it emits that loop in software -- a counted kernel, the K = 1 kernel whose doloop_end is relinked, and the exit-free copy a hardware loop runs: mark them BB_DISABLE_SCHEDULE so sched2 leaves them alone and put TImode on each parallel group's first insn, which is how the list scheduler marks its own bundles and what final reads.  A modulo-schedule cycle is then a bundle, which is what makes the group invariant hold by construction rather than be asserted.  The prologue, the leftover copy and every drain are not owned: they go to sched2 (see -mlms-sched2-acyclic), and register renaming is kept out of every pipelined block by a mark of its own, not by this one.  Owning a bundle is sound only if every scheduled cycle fits one: lvx_sched_dfa_new_cycle lets ops under an identical GUARD/MASKS/MASKM prefix share one BCU slot, and lvx_lms_resources_add_prefix applies the same rule.  Without this the pipelined kernels are rescheduled by sched2 and renamed by lvx_regrename_inner_loops, which breaks the assignment the modulo schedule computed, same-cycle WAR pairs included.
 
 mbundle-per-block
 Target Var(lvx_bundle_per_block) Init(1) Optimization
-Never let a bundle span a basic-block boundary.  STOP is otherwise placed only at scheduling-region boundaries and on a clock advance, so schedule_ebbs -- which pulls a block and its fall-through successor into ONE region -- can leave the successor's first insn sharing the branch's bundle.  Every instruction in an LVX bundle issues and the branch redirects only at bundle end, so that insn executes on the taken path which never enters its block: accum.c emits `cb.deqz $r2?.L6' with the next block's `addd $r0 = $r0, 32' beside it.  Correct only when the insn happens to be dead there.  -mno-bundle-per-block restores the old packing.
+Never let a bundle span a basic-block boundary.  A bundle otherwise ends only where the next insn starts a new cycle, and schedule_ebbs -- which pulls a block and its fall-through successor into ONE region -- can give the successor's first insn the branch's cycle.  Every instruction in an LVX bundle issues and the branch redirects only at bundle end, so that insn would execute on the taken path, which never enters its block: correct only when it happens to be dead there.  A block the pipeliner owns always closes its bundle.  -mno-bundle-per-block restores the old packing elsewhere.
 
 mlms-hwkern
 Target Var(lvx_lms_hwkern) Init(1) Optimization
@@ -391,9 +387,6 @@ Specialise the pipeline of a hardware loop whose trip count is a compile-time co
 
 mcms-probe
 Target Alias(mlms-probe) Undocumented
-
-mcms-probe-bundles
-Target Alias(mlms-probe-bundles) Undocumented
 
 mcms-probe-flow
 Target Alias(mlms-probe-flow) Undocumented

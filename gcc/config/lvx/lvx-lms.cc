@@ -108,6 +108,10 @@ along with GCC; see the file COPYING3.  If not see
 #include "config/lvx/lvx-issue-table.inc"
 #include "config/lvx/lvx-lms.h"
 
+/* The pipelined loop an emitting walk belongs to, for the dataflow check
+   (see THE BUNDLE CARRIER at the end of this file).  */
+static int lvx_lms_flow_region;
+
 static const char *const lvx_lms_arc_kind_name[] = {
   "reg-raw", "reg-war", "reg-waw", "mem-intra", "mem-cross",
   "ctrl-order", "ctrl-store", "ctrl-liveout", "ctrl-backedge"
@@ -17134,7 +17138,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     }
 
   /* Empty modulo cycles.  Bundle formation on LVX is an annotation: asm output
-     closes a bundle only where LVX_SCHED2_INSN_STOP is set, and nothing
+     closes a bundle only before an insn that starts the next one, and nothing
      materialises a cycle that holds no instruction.  So a kernel whose modulo
      cycle C is empty is emitted one bundle short and runs in fewer than II
      cycles, which is not the schedule that was computed -- on an interlocked
@@ -20555,4 +20559,820 @@ lvx_lms_restore_preheaders (void)
   if (dump_file && lvx_lms_probe)
     lvx_lms_dump (";; lvx cms: restored %d single-entry preheader%s after"
 		  " reorg_loops\n", made, made == 1 ? "" : "s");
+}
+
+/* THE BUNDLE CARRIER.
+
+   What the back end needs to know about a pipelined kernel is which of its
+   instructions share a bundle, and the one place that fact lives after this
+   pass is the insn itself: TImode on the first insn of each bundle, haifa's
+   own convention, which final reads back.  During the pass the emitter
+   works in finer terms -- the (node, date) GROUP each emitted slot belongs
+   to, and the slot's place in the program's own order -- and this section
+   holds those, derives the modes and the ownership marks from them once the
+   emission is complete, checks the plan against the bundles it got, and
+   frees everything before the pass ends.  Nothing here outlives the reorg.
+
+   THE INVARIANT: an instruction schedule group always fits in a bundle, and
+   bundling must never break a parallel group the scheduler assembled.  It
+   is architectural -- bundling is bounded by the ten issue slots and the
+   resource counters, while scheduling adds the micro-architectural
+   resources on top, so a valid schedule is always bundleable and a
+   violation is an authoring error upstream, never a thing to repair late.
+   A violation is silent, and the symptom is never a bundle: a bundle reads
+   every operand before it writes any, so two slots of one group may
+   legitimately read and write the same register; split across two bundles
+   that pair becomes a sequential clobber.  Hence an ICE under
+   -mlms-assert-groups: a split group has no correct code to emit.
+
+   ONE INSN PER SLOT IS TAGGED, the first emitted for it.  A slot can
+   expand into a DEPENDENT sequence -- a doloop early exit becomes a
+   decrement and then a branch reading what it wrote -- which cannot share
+   a bundle by construction; the rest of the expansion is untagged and
+   each such insn is a bundle alone.
+
+   Keyed by INSN_UID, which restarts per function, so everything is freed
+   with the function.  */
+static int *lvx_lms_group;
+static int *lvx_lms_key;
+static int lvx_lms_group_max;
+
+/* Where each tagged slot ended up: its group, the bundle it landed in, and
+   the insn.  Collected once the bundles are final and checked in one pass,
+   because the two slots of a split group need not be ADJACENT across the
+   boundary -- a third slot may close the bundle and the hardware-loop setup
+   may sit between them -- so an adjacency test sees nothing.  */
+struct lvx_lms_group_rec
+{
+  int group;
+  int bundle;
+  int key;		/* program order of the slot: iteration, then index. */
+  rtx_insn *insn;
+};
+static struct lvx_lms_group_rec *lvx_lms_group_recs;
+static int lvx_lms_group_nrecs;
+static int lvx_lms_group_recs_max;
+
+/* WHAT THE PLAN MEANT EACH OPERAND TO READ.
+
+   Every other check LMS has validates the MODEL against itself, and all of
+   them can pass while the emitted code is wrong: the colouring is
+   consistent, the intervals are right, no parallel group spans two bundles.
+   What none of them asks is the one question that matters -- does an
+   emitted use RECEIVE the value the plan assigned to it?
+
+   Renaming is where the answer is known: for each operand slot it resolves
+   the live range and the register that range's name holds.  Recording the
+   pair makes the emitted stream checkable against the plan afterwards, which
+   is what the group table alone could not do.  */
+struct lvx_lms_flow_rec
+{
+  rtx_insn *insn;
+  int root;		/* live-range root this operand belongs to.  */
+  int reg;		/* the register its name was given.  */
+  int nregs;
+  int region;		/* which pipelined loop: roots are only comparable
+			   within one, so OWNER is scoped by this.  */
+  bool is_def;
+  int p2;		/* the range's expansion factor.  With p2 > 1 a delayed
+			   read names a DIFFERENT register from the def and the
+			   linear walk judges it soundly; with p2 == 1 it names
+			   the same one and only the order decides.  */
+  bool dly;		/* a READ that takes the range's PREVIOUS-iteration
+			   instance -- `lvx_lms_lrange_of''s delay flag, which
+			   `lvx_lms_lrange_reg' resolves to another register
+			   when the range is expanded and to the same one when
+			   it is not.  A linear walk cannot judge it: see
+			   `lvx_lms_flow_check'.  */
+};
+static struct lvx_lms_flow_rec *lvx_lms_flow_recs;
+static int lvx_lms_flow_nrecs;
+static int lvx_lms_flow_recs_max;
+
+/* EVERY INSN THE PIPELINER EMITTED, by uid, whichever node it belongs to and
+   whether or not its block is owned for bundling.  The group tags say which
+   blocks the pipeliner BUNDLES; this says which blocks it BUILT, and the two
+   differ because the acyclic blocks are handed to SCHED2: the inner-loop
+   renamer is designed for code that never went through the pipeliner, so it
+   must leave every pipelined block alone -- prologue, kernel copies,
+   exit-free copy, SETUP, leftover copy, drains -- whether SCHED2
+   reschedules them or not.  Derived from insns rather than kept as block
+   pointers, for the reason the group marks are: blocks are renumbered and
+   merged behind the emission's back.  */
+static char *lvx_lms_pipelined;
+static int lvx_lms_pipelined_max;
+
+void
+lvx_lms_mark_pipelined (rtx_insn *insn)
+{
+  int uid;
+
+  if (insn == NULL || !NONDEBUG_INSN_P (insn))
+    return;
+  uid = INSN_UID (insn);
+  if (uid < 0)
+    return;
+  if (uid >= lvx_lms_pipelined_max)
+    {
+      int old = lvx_lms_pipelined_max;
+
+      lvx_lms_pipelined_max = uid + 256;
+      lvx_lms_pipelined = (char *) xrealloc (lvx_lms_pipelined,
+					     lvx_lms_pipelined_max);
+      memset (lvx_lms_pipelined + old, 0, lvx_lms_pipelined_max - old);
+    }
+  lvx_lms_pipelined[uid] = 1;
+}
+
+/* Does BB hold an insn the pipeliner emitted?  */
+bool
+lvx_lms_pipelined_bb_p (basic_block bb)
+{
+  rtx_insn *insn;
+
+  if (lvx_lms_pipelined == NULL)
+    return false;
+  FOR_BB_INSNS (bb, insn)
+    if (NONDEBUG_INSN_P (insn) && INSN_UID (insn) < lvx_lms_pipelined_max
+	&& lvx_lms_pipelined[INSN_UID (insn)])
+      return true;
+  return false;
+}
+
+int
+lvx_lms_group_of_uid (int uid)
+{
+  if (lvx_lms_group == NULL || uid < 0 || uid >= lvx_lms_group_max)
+    return 0;
+  return lvx_lms_group[uid];
+}
+
+static int
+lvx_lms_key_of_uid (int uid)
+{
+  if (lvx_lms_key == NULL || uid < 0 || uid >= lvx_lms_group_max)
+    return 0;
+  return lvx_lms_key[uid];
+}
+
+/* Tag the first insn emitted after AFTER as belonging to (NODE, DATE), with
+   KEY its place in the program's own order -- iteration first, then index in
+   SEQ.  The key is what separates a WAR pair from a RAW one, and only the WAR
+   pair is at risk from a split.  */
+void
+lvx_lms_group_tag (rtx_insn *after, int node, int date, int key)
+{
+  rtx_insn *first = after ? NEXT_INSN (after) : NULL;
+  int uid;
+
+  if (first == NULL || node < 0 || date < 0)
+    return;
+  uid = INSN_UID (first);
+  if (uid < 0)
+    return;
+  if (uid >= lvx_lms_group_max)
+    {
+      int old = lvx_lms_group_max;
+
+      lvx_lms_group_max = uid + 256;
+      lvx_lms_group = (int *) xrealloc (lvx_lms_group,
+					lvx_lms_group_max * sizeof (int));
+      lvx_lms_key = (int *) xrealloc (lvx_lms_key,
+				      lvx_lms_group_max * sizeof (int));
+      memset (lvx_lms_group + old, 0,
+	      (lvx_lms_group_max - old) * sizeof (int));
+      memset (lvx_lms_key + old, 0, (lvx_lms_group_max - old) * sizeof (int));
+    }
+  /* Non-zero marks "tagged", so node 0 date 0 is distinguishable from
+     untagged.  */
+  lvx_lms_group[uid] = 1 + (node << 16) + (date & 0xffff);
+  lvx_lms_key[uid] = key;
+}
+
+/* The insns a bundle is made of: not a note, not a debug insn, and not a
+   USE or CLOBBER, which the schedulers never annotate and final never
+   prints.  */
+static bool
+lvx_lms_bundle_member_p (rtx_insn *insn)
+{
+  return (NONDEBUG_INSN_P (insn)
+	  && GET_CODE (PATTERN (insn)) != USE
+	  && GET_CODE (PATTERN (insn)) != CLOBBER);
+}
+
+/* THE BLOCKS THE PIPELINER OWNS, AND THE BUNDLES IT WANTS IN THEM -- ONLY
+   THE KERNELS THAT LOOP IN SOFTWARE, and the exit-free copy the hardware
+   loop runs.  The prologue, the leftover copy and the drains are emitted
+   without group tags and so are never marked: SCHED2 schedules them.
+
+   WHY LMS HAS TO OWN THEM.  Its cycles are otherwise advisory: SCHED2
+   rebuilds the dependence graph from the RTL and reschedules.  So "these
+   two slots share a cycle, therefore a bundle, therefore the reader sees
+   the old value" is not guaranteed by the plan alone.  Marking the blocks
+   BB_DISABLE_SCHEDULE keeps SCHED2 out (sched-ebb.cc), after which a LMS
+   cycle IS a bundle.
+
+   THE MARK IS DERIVED FROM THE INSNS, NOT FROM THE PLAN'S BLOCK ARRAY,
+   because cleanup_cfg runs in between: it renumbers and merges, and a
+   pipeline prologue can end up merged into the function's entry block.  A
+   block list captured during emission goes stale; BLOCK_FOR_INSN of a
+   tagged insn cannot.
+
+   TIMODE IS THE CARRIER, haifa's own convention (haifa-sched.cc: "TImode
+   indicates that the instruction is expected not to be able to issue on the
+   same cycle as the previous insn"), so it survives the passes between here
+   and final with no side table to keep in step.  Three things start a
+   bundle:
+
+     the first insn of an owned block -- a bundle cannot be entered in the
+       middle, and after this nothing else will annotate these blocks;
+     a new (node, date) group -- the group IS the parallel set, and slots of
+       one cycle lying in DIFFERENT nodes are already a sequential stream,
+       which is why the key is the pair and not the date;
+     an untagged insn -- only a slot's first insn carries a tag, and the rest
+       are dependent sequences that must not share a bundle: a doloop early
+       exit is a decrement and then a branch reading what it wrote, and the
+       hardware-loop setup is four insns chained through two registers.
+
+   Returns whether any block is owned.  */
+bool
+lvx_lms_own_blocks (void)
+{
+  basic_block bb;
+  bool any = false;
+
+  if (!lvx_lms_own_bundles || lvx_lms_group == NULL)
+    return false;
+
+  /* Mark first, from the insns, so a merge cannot lose a block.  */
+  FOR_EACH_BB_FN (bb, cfun)
+    {
+      rtx_insn *insn;
+
+      FOR_BB_INSNS (bb, insn)
+	if (NONDEBUG_INSN_P (insn)
+	    && lvx_lms_group_of_uid (INSN_UID (insn)) != 0)
+	  {
+	    bb->flags |= BB_DISABLE_SCHEDULE;
+	    any = true;
+	    break;
+	  }
+    }
+  if (!any)
+    return false;
+
+  if (dump_file && lvx_lms_probe)
+    {
+      fprintf (dump_file, ";; lvx cms: OWNED blocks:");
+      FOR_EACH_BB_FN (bb, cfun)
+	if (bb->flags & BB_DISABLE_SCHEDULE)
+	  fprintf (dump_file, " bb%d", bb->index);
+      fprintf (dump_file, "\n");
+    }
+
+  FOR_EACH_BB_FN (bb, cfun)
+    {
+      rtx_insn *insn;
+      int prev_group = -1;
+      bool first = true;
+
+      if (!(bb->flags & BB_DISABLE_SCHEDULE))
+	continue;
+      FOR_BB_INSNS (bb, insn)
+	{
+	  int g;
+
+	  if (!lvx_lms_bundle_member_p (insn))
+	    continue;
+	  g = lvx_lms_group_of_uid (INSN_UID (insn));
+	  if (first || g == 0 || g != prev_group)
+	    PUT_MODE (insn, TImode);
+	  else
+	    PUT_MODE (insn, VOIDmode);
+	  prev_group = g;
+	  first = false;
+	}
+    }
+  return true;
+}
+
+/* THE DATES, FOR THE ANNOTATION ONLY.  Final prints `# (end cycle N)' after
+   each bundle from CYCLE, a table of MAX_UID entries the list scheduler
+   fills for the blocks it schedules; the owned blocks take the plan's own
+   date, so the plan can be read off the assembly.  Nothing else reads it.  */
+void
+lvx_lms_seed_dates (short *cycle, int max_uid)
+{
+  if (cycle == NULL || lvx_lms_group == NULL)
+    return;
+  for (int uid = 0; uid < max_uid && uid < lvx_lms_group_max; uid++)
+    if (lvx_lms_group[uid] != 0)
+      {
+	int date = (lvx_lms_group[uid] - 1) & 0xffff;
+
+	cycle[uid] = date < SHRT_MAX ? date : SHRT_MAX;
+      }
+}
+
+void
+lvx_lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
+		     bool dly, int p2)
+{
+  if (insn == NULL || root < 0 || reg < 0)
+    return;
+  if (lvx_lms_flow_nrecs >= lvx_lms_flow_recs_max)
+    {
+      lvx_lms_flow_recs_max = lvx_lms_flow_recs_max * 2 + 128;
+      lvx_lms_flow_recs
+	= (struct lvx_lms_flow_rec *) xrealloc (lvx_lms_flow_recs,
+						lvx_lms_flow_recs_max
+						* sizeof (*lvx_lms_flow_recs));
+    }
+  lvx_lms_flow_recs[lvx_lms_flow_nrecs].insn = insn;
+  lvx_lms_flow_recs[lvx_lms_flow_nrecs].root = root;
+  lvx_lms_flow_recs[lvx_lms_flow_nrecs].reg = reg;
+  lvx_lms_flow_recs[lvx_lms_flow_nrecs].nregs = MAX (nregs, 1);
+  lvx_lms_flow_recs[lvx_lms_flow_nrecs].region = lvx_lms_flow_region;
+  lvx_lms_flow_recs[lvx_lms_flow_nrecs].is_def = is_def;
+  lvx_lms_flow_recs[lvx_lms_flow_nrecs].dly = dly;
+  lvx_lms_flow_recs[lvx_lms_flow_nrecs].p2 = p2;
+  lvx_lms_flow_nrecs++;
+}
+
+static void
+lvx_lms_group_record (rtx_insn *insn, int g, int bundle)
+{
+  if (lvx_lms_group_nrecs >= lvx_lms_group_recs_max)
+    {
+      lvx_lms_group_recs_max = lvx_lms_group_recs_max * 2 + 64;
+      lvx_lms_group_recs
+	= (struct lvx_lms_group_rec *) xrealloc (lvx_lms_group_recs,
+						 lvx_lms_group_recs_max
+						 * sizeof (*lvx_lms_group_recs));
+    }
+  lvx_lms_group_recs[lvx_lms_group_nrecs].group = g;
+  lvx_lms_group_recs[lvx_lms_group_nrecs].bundle = bundle;
+  lvx_lms_group_recs[lvx_lms_group_nrecs].key = lvx_lms_key_of_uid (INSN_UID (insn));
+  lvx_lms_group_recs[lvx_lms_group_nrecs].insn = insn;
+  lvx_lms_group_nrecs++;
+}
+
+/* EVERY SPLIT GROUP THAT CHANGES THE ANSWER, checked once the function's
+   bundles are all decided.
+
+   A split group is not by itself a wrong answer: SCHED2 re-schedules and
+   re-bundles the blocks LMS does not own, so a group there is separated
+   routinely in code that is correct.  What a bundle gives
+   and a split takes away is READ-BEFORE-WRITE -- inside one bundle every
+   operand is read before any is written, so a slot may read the register
+   another slot of its group writes and see the OLD value.  Split, it sees the
+   new one.
+
+   So the error is exactly: one slot WRITES a register that a LATER slot of the
+   same group READS, with a bundle boundary between them.  The other direction
+   is harmless, the reader having already read before the writer runs, which is
+   what the bundle would have done anyway.
+
+   An ICE rather than a diagnostic because there is no correct code to emit
+   -- the requirement belongs in the dependence graph, and reaching here
+   means it was not expressed there.  */
+static void
+lvx_lms_group_check (FILE *file)
+{
+  /* IS THE TABLE EVEN POPULATED?  "Zero splits" is only evidence when there
+     were pairs to test: LMS places its own boundaries and a group should
+     never span two, so a vacuous check and a clean one look identical from
+     the outside.  */
+  if (lvx_lms_probe_groups && file)
+    {
+      int ngroups = 0, nbundles = 0, npair = 0;
+      for (int a = 0; a < lvx_lms_group_nrecs; a++)
+	{
+	  int k;
+	  for (k = 0; k < a; k++)
+	    if (lvx_lms_group_recs[k].group == lvx_lms_group_recs[a].group)
+	      break;
+	  if (k == a)
+	    ngroups++;
+	  for (k = 0; k < a; k++)
+	    if (lvx_lms_group_recs[k].bundle == lvx_lms_group_recs[a].bundle)
+	      break;
+	  if (k == a)
+	    nbundles++;
+	  for (k = a + 1; k < lvx_lms_group_nrecs; k++)
+	    if (lvx_lms_group_recs[k].group == lvx_lms_group_recs[a].group
+		&& lvx_lms_group_recs[k].bundle != lvx_lms_group_recs[a].bundle)
+	      npair++;
+	}
+      fprintf (file, ";; lvx cms: GROUPTAB recs=%d groups=%d bundles=%d"
+	       " cross-bundle-pairs=%d\n", lvx_lms_group_nrecs, ngroups,
+	       nbundles, npair);
+      /* EVERY RECORD, so "no cross-bundle pair" can be checked against the
+	 emitted code rather than believed.  When two plan-simultaneous
+	 instances share a register on a read-before-write that only one
+	 bundle provides, yet the emitted code places the write bundles before
+	 the read, either they are not both recorded or the group key does not
+	 separate what it should, and only the records can say which.  */
+      for (int a = 0; a < lvx_lms_group_nrecs; a++)
+	fprintf (file, ";; lvx cms: GROUPREC uid=%d node=%d cycle=%d"
+		 " bundle=%d key=%d\n",
+		 INSN_UID (lvx_lms_group_recs[a].insn),
+		 (lvx_lms_group_recs[a].group - 1) >> 16,
+		 (lvx_lms_group_recs[a].group - 1) & 0xffff,
+		 lvx_lms_group_recs[a].bundle, lvx_lms_group_recs[a].key);
+    }
+  for (int a = 0; a < lvx_lms_group_nrecs; a++)
+    for (int b = a + 1; b < lvx_lms_group_nrecs; b++)
+      {
+	rtx set;
+
+	if (lvx_lms_group_recs[a].group != lvx_lms_group_recs[b].group
+	    || lvx_lms_group_recs[a].bundle == lvx_lms_group_recs[b].bundle)
+	  continue;
+	/* A IS THE WRITER AND B THE READER IN EMISSION ORDER.  That is only a
+	   LOST value if B came FIRST in the program's own order, so that B
+	   must see what was there before A -- which one bundle would have
+	   given it and two bundles do not.  The other way round is a RAW pair
+	   and emission order is its semantics: B is SUPPOSED to see A's new
+	   value, and a boundary between them changes nothing.  Without this
+	   test the check fires on correct code.  */
+	if (lvx_lms_group_recs[b].key >= lvx_lms_group_recs[a].key)
+	  {
+	    /* REPORTED, NOT SILENT, UNDER -mlms-probe-groups.  The filter's
+	       premise is that a reader later in program order WANTS this
+	       writer's value, so a boundary between them changes nothing.
+	       That is false when a THIRD insn writes the same register
+	       between them after renaming: the reader's operand then comes
+	       from that third insn, renamed to the same register, and
+	       program order says nothing about the pair this test drops.  */
+	    rtx s2 = single_set (lvx_lms_group_recs[a].insn);
+	    if (lvx_lms_probe_groups && file && s2 != NULL_RTX
+		&& REG_P (SET_DEST (s2))
+		&& reg_referenced_p (SET_DEST (s2),
+				     PATTERN (lvx_lms_group_recs[b].insn)))
+	      fprintf (file, ";; lvx cms: GROUPRAW insn %d writes %s,"
+		       " insn %d reads it LATER in program order,"
+		       " node %d cycle %d, keys %d then %d\n",
+		       INSN_UID (lvx_lms_group_recs[a].insn),
+		       reg_names[REGNO (SET_DEST (s2))],
+		       INSN_UID (lvx_lms_group_recs[b].insn),
+		       (lvx_lms_group_recs[a].group - 1) >> 16,
+		       (lvx_lms_group_recs[a].group - 1) & 0xffff,
+		       lvx_lms_group_recs[a].key, lvx_lms_group_recs[b].key);
+	    continue;
+	  }
+	set = single_set (lvx_lms_group_recs[a].insn);
+	if (set == NULL_RTX || !REG_P (SET_DEST (set)))
+	  continue;
+	if (!reg_referenced_p (SET_DEST (set),
+			       PATTERN (lvx_lms_group_recs[b].insn)))
+	  continue;
+	if (!lvx_lms_assert_groups)
+	  {
+	    /* Reported rather than fatal at the default, so the sites can be
+	       counted and fixed before the assert becomes the gate.  */
+	    if (file)
+	      fprintf (file, ";; lvx cms: GROUPSPLIT insn %d writes %s,"
+		       " insn %d reads it, node %d cycle %d\n",
+		       INSN_UID (lvx_lms_group_recs[a].insn),
+		       reg_names[REGNO (SET_DEST (set))],
+		       INSN_UID (lvx_lms_group_recs[b].insn),
+		       (lvx_lms_group_recs[a].group - 1) >> 16,
+		       (lvx_lms_group_recs[a].group - 1) & 0xffff);
+	    continue;
+	  }
+	internal_error ("LVX: bundling split a parallel instruction group "
+			"across a write: insn %d writes %s and insn %d reads "
+			"it, both slots of node %d at cycle %d, and they "
+			"landed in different bundles",
+			INSN_UID (lvx_lms_group_recs[a].insn),
+			reg_names[REGNO (SET_DEST (set))],
+			INSN_UID (lvx_lms_group_recs[b].insn),
+			(lvx_lms_group_recs[a].group - 1) >> 16,
+			(lvx_lms_group_recs[a].group - 1) & 0xffff);
+      }
+}
+
+/* DOES EVERY EMITTED USE RECEIVE THE VALUE THE PLAN ASSIGNED IT?  The one
+   question none of LMS's other checks can ask.
+
+   The flow records say, per emitted operand, which live range the plan meant
+   it to be -- `lvx_lms_flow_record', filled at renaming.  The group records
+   say which BUNDLE each emitted insn landed in (lvx_lms_verify_bundles reads
+   them off the TImode marks), which is the unit in which a read precedes
+   every write.  Joining them gives the emitted dataflow, and
+   the check is then simply: walk the bundles in emission order, and before
+   applying a bundle's writes, confirm that each of its reads finds the live
+   range it expects in the register it reads.
+
+   Why the bundle and not the insn is the step: inside one bundle every source
+   is read before any result is written, so a reader and a writer of one
+   register coexist legally and the reader sees the OLD value.  That is the
+   property GCC's sequential insn stream cannot express, so a same-cycle WAR
+   is linearised as a RAW.  Stepping per bundle models the hardware;
+   stepping per insn would re-import the confusion.
+
+   OWNER starts unknown, and an unknown register is not reported: the first
+   bundle's reads legitimately come from the preheader.  Only a register this
+   walk has SEEN written can be judged, which makes the check sound on an
+   entry it cannot see rather than noisy.
+
+   AND A LOOP-CARRIED READ IS NOT A LINEAR READ.  The kernel
+   is ONE copy of the body that executes once per iteration, so a read whose
+   range is taken at a DELAY -- `lvx_lms_lrange_of''s `dly', the previous
+   iteration's instance -- expects a value this pass has not written.  Where
+   the range is expanded that is another register and the walk judges it
+   correctly; where it is not, it is the SAME register, and the def of the
+   current iteration may sit textually BEFORE the read.  A linear pass then
+   finds the new value and calls correct code wrong.
+
+   SEPARATED AS FLOWCARRIED, AND NOT THEREBY DECLARED BENIGN.  The split is
+   so that FLOWBAD holds only what one pass can decide, which is what makes a
+   FLOWBAD count comparable between two configurations.  It is NOT a
+   statement that the carried reads are correct, and the two sub-cases are
+   not equally innocent:
+
+     p2 >= 2: expansion gives the delayed read a different register from the
+       def, so which copy is current depends on the iteration parity the walk
+       does not carry.  Genuinely undecidable here.
+
+     p2 == 1: the def and the delayed read share the one register, so a
+       register holding a DIFFERENT range at the read means the previous
+       iteration's value is gone, and no iteration subtlety restores it.
+       Suspicious: such a report may point at a real miscompile rather than
+       being spurious.
+
+   `carried-ambiguous' counts the other side of the same coin: a p2 == 1
+   delayed read whose register DOES hold the expected root, which cannot be
+   told from this iteration's def having already run.  */
+static void
+lvx_lms_flow_check (FILE *file)
+{
+  int owner[FIRST_PSEUDO_REGISTER];
+  int writer[FIRST_PSEUDO_REGISTER];
+  int wregion[FIRST_PSEUDO_REGISTER];
+  int cur_region = -1;
+  int carried_bad = 0;
+  int carried_ambig = 0;
+  int a;
+
+  if (lvx_lms_flow_nrecs == 0 || lvx_lms_group_nrecs == 0)
+    return;
+  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+    owner[r] = -1, writer[r] = -1, wregion[r] = -1;
+
+  /* The group records are appended in output order, so consecutive ones with
+     the same BUNDLE are one bundle.  */
+  a = 0;
+  while (a < lvx_lms_group_nrecs)
+    {
+      int b = a;
+
+      /* THE REGION, FROM THE RECORDS THEMSELVES.
+
+	 OWNER must not be carried from one pipelined loop into the next: the
+	 ordinary code between them writes registers and has no flow records,
+	 so the map goes stale and every later read looks wrong, pairing
+	 ranges from DIFFERENT LOOPS.
+
+	 A GAP IN THE BUNDLE NUMBERING IS THE WRONG SIGNAL: a loop's prologue,
+	 kernel and epilogue bundles are not contiguous in the function's
+	 numbering, so invalidating on a gap wipes the map inside the region
+	 and a real violation goes unreported.  The region id each record
+	 carries is the signal; nothing else distinguishes two loops, since
+	 node numbers restart per loop.  */
+
+      while (b < lvx_lms_group_nrecs
+	     && lvx_lms_group_recs[b].bundle == lvx_lms_group_recs[a].bundle)
+	b++;
+
+      /* This bundle's region, taken from the first flow record that matches
+	 any of its insns; -1 when none does, which leaves OWNER alone.  */
+      {
+	int reg_here = -1;
+
+	for (int i = a; i < b && reg_here < 0; i++)
+	  for (int f = 0; f < lvx_lms_flow_nrecs && reg_here < 0; f++)
+	    if (lvx_lms_flow_recs[f].insn == lvx_lms_group_recs[i].insn)
+	      reg_here = lvx_lms_flow_recs[f].region;
+	if (reg_here >= 0 && reg_here != cur_region)
+	  {
+	    for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+	      owner[r] = -1, writer[r] = -1;
+	    cur_region = reg_here;
+	  }
+      }
+
+      /* Reads first, against the owners as they stand before this bundle.  */
+      for (int i = a; i < b; i++)
+	for (int f = 0; f < lvx_lms_flow_nrecs; f++)
+	  {
+	    struct lvx_lms_flow_rec *fr = &lvx_lms_flow_recs[f];
+
+	    if (fr->insn != lvx_lms_group_recs[i].insn || fr->is_def)
+	      continue;
+	    for (int t = 0; t < fr->nregs; t++)
+	      {
+		int r = fr->reg + t;
+
+		if (r < 0 || r >= FIRST_PSEUDO_REGISTER || owner[r] < 0)
+		  continue;
+		if (owner[r] == fr->root)
+		  {
+		    /* For an UNEXPANDED range the def and the
+		       delayed read share the register, so `holds the expected
+		       root' is equally consistent with the previous
+		       iteration's value still standing (right) and with this
+		       iteration's def having already run (wrong).  One pass
+		       cannot separate them; the count says how much of the
+		       check rests on that.  */
+		    if (fr->dly && fr->p2 <= 1)
+		      carried_ambig++;
+		    continue;
+		  }
+		if (fr->dly)
+		  {
+		    /* A read of the previous iteration's instance, which
+		       this walk does not hold.  Separated from FLOWBAD so the
+		       judged count stays comparable across configurations --
+		       not dismissed; p2 == 1 here is suspicious.  */
+		    carried_bad++;
+		    if (file)
+		      fprintf (file, ";; lvx cms: FLOWCARRIED insn %d reads"
+			       " %s expecting lr%d(rgn%d) of the PREVIOUS"
+			       " iteration; it holds lr%d(rgn%d) written by"
+			       " insn %d -- not judged by this walk, p2=%d\n",
+			       INSN_UID (fr->insn),
+			       reg_names[r], fr->root, fr->region, owner[r],
+			       wregion[r], writer[r], fr->p2);
+		    continue;
+		  }
+		if (file)
+		  /* BOTH SIDES' REGIONS: roots are per-loop indices, so
+		     `expecting lr1 but holds lr2' says nothing until it also
+		     says whether the two lr numbers belong to the SAME loop.
+		     Without this a genuine report cannot be told from a
+		     scoping leak.  */
+		  fprintf (file, ";; lvx cms: FLOWBAD insn %d reads %s"
+			   " expecting lr%d(rgn%d), but it holds lr%d(rgn%d)"
+			   " written by insn %d\n", INSN_UID (fr->insn),
+			   reg_names[r], fr->root, fr->region, owner[r],
+			   wregion[r], writer[r]);
+	      }
+	  }
+
+      /* AND THE WRITES THE MODEL DOES NOT TRACK.
+
+	 LMS emits insns inside a region that never go through the renamer --
+	 the entry copies, the hardware-loop setup, the drain's reconciliation
+	 -- built with `gen_rtx_SET' directly.  They are group-tagged, they
+	 write registers, and they leave NO flow record, so without this OWNER
+	 would keep naming a range whose register has since been overwritten
+	 by one of them.
+
+	 Such an insn makes its destinations UNKNOWN rather than wrong -- the
+	 model has nothing to say about them -- so they are cleared, and a
+	 cleared register is never judged.  */
+      for (int i = a; i < b; i++)
+	{
+	  bool tracked = false;
+
+	  for (int f = 0; f < lvx_lms_flow_nrecs && !tracked; f++)
+	    if (lvx_lms_flow_recs[f].insn == lvx_lms_group_recs[i].insn)
+	      tracked = true;
+	  if (!tracked && INSN_P (lvx_lms_group_recs[i].insn))
+	    {
+	      HARD_REG_SET stores;
+
+	      CLEAR_HARD_REG_SET (stores);
+	      note_stores (lvx_lms_group_recs[i].insn, record_hard_reg_sets,
+			   &stores);
+	      for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+		if (TEST_HARD_REG_BIT (stores, r))
+		  owner[r] = -1, writer[r] = -1;
+	    }
+	}
+
+      /* Then the writes, which land at the end of the bundle.  */
+      for (int i = a; i < b; i++)
+	for (int f = 0; f < lvx_lms_flow_nrecs; f++)
+	  {
+	    struct lvx_lms_flow_rec *fr = &lvx_lms_flow_recs[f];
+
+	    if (fr->insn != lvx_lms_group_recs[i].insn || !fr->is_def)
+	      continue;
+	    for (int t = 0; t < fr->nregs; t++)
+	      {
+		int r = fr->reg + t;
+
+		if (r >= 0 && r < FIRST_PSEUDO_REGISTER)
+		  owner[r] = fr->root, writer[r] = INSN_UID (fr->insn),
+		  wregion[r] = fr->region;
+	      }
+	  }
+      a = b;
+    }
+
+  /* COVERAGE, STATED RATHER THAN ASSUMED.  Only insns the group table records
+     are walked, and it holds fewer records than the plan has slots.  A flow
+     record whose insn is in no bundle is never judged, so the count of those
+     is part of the result: a clean report over half the operands is not a
+     clean report.  */
+  if (file)
+    {
+      int seen = 0, unseen = 0;
+
+      for (int f = 0; f < lvx_lms_flow_nrecs; f++)
+	{
+	  bool found = false;
+
+	  for (int i = 0; i < lvx_lms_group_nrecs && !found; i++)
+	    if (lvx_lms_group_recs[i].insn == lvx_lms_flow_recs[f].insn)
+	      found = true;
+	  if (found)
+	    seen++;
+	  else
+	    unseen++;
+	}
+      int nb = 0;
+
+      for (int i = 0; i < lvx_lms_group_nrecs; i++)
+	if (i == 0 || lvx_lms_group_recs[i].bundle
+		      != lvx_lms_group_recs[i - 1].bundle)
+	  nb++;
+      int carried_ops = 0;
+
+      for (int f = 0; f < lvx_lms_flow_nrecs; f++)
+	if (!lvx_lms_flow_recs[f].is_def && lvx_lms_flow_recs[f].dly)
+	  carried_ops++;
+      fprintf (file, ";; lvx cms: FLOWTAB operands=%d checked=%d"
+	       " not-in-any-bundle=%d bundles=%d loop-carried=%d"
+	       " carried-unjudged=%d carried-ambiguous=%d\n",
+	       lvx_lms_flow_nrecs,
+	       seen, unseen, nb, carried_ops, carried_bad, carried_ambig);
+    }
+}
+
+/* THE PLAN AGAINST THE BUNDLES IT GOT.  Run once the owned blocks carry
+   their TImode marks and before anything else runs: nothing reschedules an
+   owned block afterwards, so the bundles read here are the bundles final
+   prints.  A bundle starts at a TImode member insn or at the first member
+   of a block, and the records number them in layout order.  Reports go to
+   the dump; the split check ICEs under -mlms-assert-groups.  */
+void
+lvx_lms_verify_bundles (void)
+{
+  basic_block bb;
+  int bundle = 0;
+
+  if (lvx_lms_group == NULL)
+    return;
+  FOR_EACH_BB_FN (bb, cfun)
+    {
+      rtx_insn *insn;
+      bool first = true;
+
+      if (!(bb->flags & BB_DISABLE_SCHEDULE))
+	continue;
+      FOR_BB_INSNS (bb, insn)
+	{
+	  int g;
+
+	  if (!lvx_lms_bundle_member_p (insn))
+	    continue;
+	  if (first || GET_MODE (insn) == TImode)
+	    bundle++;
+	  first = false;
+	  g = lvx_lms_group_of_uid (INSN_UID (insn));
+	  if (g != 0)
+	    lvx_lms_group_record (insn, g, bundle);
+	}
+    }
+  lvx_lms_group_check (dump_file);
+  if (lvx_lms_probe_flow)
+    lvx_lms_flow_check (dump_file);
+}
+
+/* Everything above is per function, keyed by uid: freed at the end of the
+   reorg, after the renamer has asked its last question.  */
+void
+lvx_lms_bundles_free (void)
+{
+  free (lvx_lms_group);
+  lvx_lms_group = NULL;
+  free (lvx_lms_key);
+  lvx_lms_key = NULL;
+  lvx_lms_group_max = 0;
+  free (lvx_lms_pipelined);
+  lvx_lms_pipelined = NULL;
+  lvx_lms_pipelined_max = 0;
+  free (lvx_lms_group_recs);
+  lvx_lms_group_recs = NULL;
+  lvx_lms_group_nrecs = 0;
+  lvx_lms_group_recs_max = 0;
+  free (lvx_lms_flow_recs);
+  lvx_lms_flow_recs = NULL;
+  lvx_lms_flow_nrecs = 0;
+  lvx_lms_flow_recs_max = 0;
+  lvx_lms_flow_region = 0;
 }

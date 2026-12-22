@@ -424,7 +424,17 @@ lvx_lms_mark_pipelined (rtx_insn *insn);
 extern bool
 lvx_lms_pipelined_bb_p (basic_block bb);
 
-extern int lvx_lms_flow_region;
+/* THE BUNDLE CARRIER, as the reorg drives it: mark the owned blocks and
+   put TImode on each bundle's first insn; check the plan against those
+   bundles; copy the plan's dates into the annotation table; free it all.  */
+extern bool
+lvx_lms_own_blocks (void);
+extern void
+lvx_lms_verify_bundles (void);
+extern void
+lvx_lms_seed_dates (short *cycle, int max_uid);
+extern void
+lvx_lms_bundles_free (void);
 
 /* The framework, as the back end sees it.  */
 
