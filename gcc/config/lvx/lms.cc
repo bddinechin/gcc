@@ -259,12 +259,17 @@ lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
 	  auto_vec<int> height2, crit2;
 	  int m2, r2, k2, ds2 = 0, lrd2[4] = { 0, 0, 0, 0 };
 	  const char *gwhy = "";
+	  const char *rwhy = NULL;
 
-	  if (lms_build_graph (loop, body, seq2, arcs2, height2, &ds2, lrd2,
-			       NULL, &gwhy)
-	      && lms_bounds (loop, body, seq2, arcs2, height2, &m2, &r2, &k2,
-			     &crit2)
-	      && MAX (k2, r2) < MAX (k, r))
+	  if (!lms_build_graph (loop, body, seq2, arcs2, height2, &ds2, lrd2,
+				NULL, &gwhy))
+	    rwhy = gwhy;
+	  else if (!lms_bounds (loop, body, seq2, arcs2, height2, &m2, &r2,
+				&k2, &crit2))
+	    rwhy = "the recurrence bound did not solve";
+	  else if (MAX (k2, r2) >= MAX (k, r))
+	    rwhy = "the bound did not improve";
+	  if (rwhy == NULL)
 	    {
 	      lms_dump (";; lvx cms: fn=%s loop %d kernel copy: %d register(s),"
 			" lower %d -> %d\n", current_function_name (),
@@ -288,9 +293,26 @@ lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
 	    }
 	  else
 	    {
-	      lms_dump (";; lvx cms: fn=%s loop %d kernel copy rolled back:"
-			" lower %d, %s\n", current_function_name (), loop->num,
-			MAX (k, r), *gwhy ? gwhy : "the bound did not improve");
+	      if (rwhy == gwhy || rwhy[4] == 'r')
+		lms_dump (";; lvx cms: fn=%s loop %d kernel copy rolled back:"
+			  " lower %d, %s\n", current_function_name (),
+			  loop->num, MAX (k, r), rwhy);
+	      else
+		{
+		  lms_dump (";; lvx cms: fn=%s loop %d kernel copy rolled back:"
+			    " lower %d -> %d, %s;", current_function_name (),
+			    loop->num, MAX (k, r), MAX (k2, r2), rwhy);
+		  for (unsigned i = 0; i < crit2.length (); i++)
+		    if (crit2[i] >= 0)
+		      {
+			const lms_arc &a = arcs2[crit2[i]];
+			lms_dump (" %s(%d->%d,%d,%d)",
+				  lms_arc_kind_name[(int) a.kind],
+				  INSN_UID (seq2[a.src]), INSN_UID (seq2[a.dst]),
+				  (int) a.theta, (int) a.omega);
+		      }
+		  lms_dump ("\n");
+		}
 	      lms_kernel_copies_rollback ();
 	    }
 	}

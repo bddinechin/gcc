@@ -3877,11 +3877,104 @@ lms_tied_copies (class loop *loop, basic_block *body)
 
    Only the definitions on the CRITICAL circuit are candidates, and only
    while RecMII exceeds ResMII: a copy anywhere else costs a slot and buys
-   nothing.  The shape is kept simple -- one definition of R in the body, a
-   single_set of the whole register, every reference a plain REG of the same
-   mode -- and anything else declines the register.  Bound, transform,
-   re-bound: the caller rebuilds the graph and keeps the copies only if the
-   lower bound improves, rolling them back otherwise (lms_kernel_copies_rollback).  */
+   nothing.
+
+   WHAT IS RENAMED IS A LIVE RANGE, NOT A REGISTER.  After allocation one
+   hard register holds several values in turn -- zlib's inflate_fast keeps
+   `e', `e & 64', the table index and the next `e' all in r6 -- and only
+   the range the definition D heads is carried.  Its references are the uses
+   D reaches inside the loop (lms_reaching_uses: forward from D, through the
+   back edge into the header, killed by any other definition of R) plus D's
+   own destination; the other definitions of R keep writing R and their
+   uses keep reading it.  Two things decline the register: D does not reach
+   the header (it is not the carried definition), or another definition
+   also reaches one of D's uses (a merge; renaming the use would starve
+   it).  Each reference is renamed IN ITS OWN MODE -- `precision' is kept
+   as r0:DI by a zero_extend and decremented as r0:SI -- so the test is
+   that every reference of the range is a plain REG spanning the same hard
+   registers as D's destination, in a mode S accepts.  Partial and
+   read-modify-write references (SUBREG, STRICT_LOW_PART, ZERO_EXTRACT)
+   decline.  Bound, transform, re-bound: the caller rebuilds the graph and
+   keeps the copies only if the lower bound improves, rolling them back
+   otherwise (lms_kernel_copies_rollback).  */
+
+/* The uses of hard register R that the definition D reaches inside LOOP,
+   following the body's control flow from D, through the latch into the
+   header and on, until another definition of R kills the walk.  The uses
+   found are pushed on LOCS/INSNS (a use of D itself, `r = r + 1' reading
+   R, is reached from the back edge and found when the walk comes round to
+   D's block).  *REACHES_HEADER says whether the walk entered the header,
+   i.e. whether D's value is the carried one.  A reference D reaches whose
+   location is not a plain REG of R's span is pushed with a NULL location,
+   for the caller to decline.  */
+
+static void
+lms_reaching_uses (class loop *loop, rtx_insn *d, unsigned r,
+		   auto_vec<rtx *> *locs, auto_vec<rtx_insn *> *insns,
+		   bool *reaches_header)
+{
+  auto_bitmap visited;
+  auto_vec<basic_block> work;
+  basic_block start = BLOCK_FOR_INSN (d);
+
+  *reaches_header = false;
+  /* Scan BB from FROM, collecting uses until a definition of R; returns
+     whether the walk survives to the block's end.  */
+  auto scan = [&] (basic_block bb, rtx_insn *from) -> bool
+    {
+      for (rtx_insn *insn = from; insn; insn = NEXT_INSN (insn))
+	{
+	  /* Debug insns neither kill nor get renamed: R keeps the value D
+	     computed, written by the duplicate where D stood.  */
+	  if (NONDEBUG_INSN_P (insn))
+	    {
+	      df_ref ref;
+	      bool killed = false;
+
+	      FOR_EACH_INSN_USE (ref, insn)
+		if (DF_REF_REGNO (ref) == r)
+		  {
+		    rtx *loc = DF_REF_LOC (ref);
+		    if (loc == NULL || !REG_P (*loc) || REGNO (*loc) != r
+			|| (DF_REF_FLAGS (ref)
+			    & (DF_REF_READ_WRITE | DF_REF_PARTIAL
+			       | DF_REF_SUBREG | DF_REF_PRE_POST_MODIFY)))
+		      loc = NULL;
+		    locs->safe_push (loc);
+		    insns->safe_push (insn);
+		  }
+	      FOR_EACH_INSN_DEF (ref, insn)
+		if (DF_REF_REGNO (ref) == r)
+		  killed = true;
+	      if (killed)
+		return false;
+	    }
+	  if (insn == BB_END (bb))
+	    break;
+	}
+      return true;
+    };
+  auto push_succs = [&] (basic_block bb)
+    {
+      edge e;
+      edge_iterator ei;
+      FOR_EACH_EDGE (e, ei, bb->succs)
+	if (flow_bb_inside_loop_p (loop, e->dest)
+	    && bitmap_set_bit (visited, e->dest->index))
+	  work.safe_push (e->dest);
+    };
+
+  if (d == BB_END (start) || scan (start, NEXT_INSN (d)))
+    push_succs (start);
+  while (!work.is_empty ())
+    {
+      basic_block bb = work.pop ();
+      if (bb == loop->header)
+	*reaches_header = true;
+      if (scan (bb, BB_HEAD (bb)))
+	push_succs (bb);
+    }
+}
 
 struct lms_kernel_copy_saved
 {
@@ -3928,71 +4021,133 @@ lms_kernel_copies (class loop *loop, basic_block *body,
       const lms_arc &arc = arcs[crit[c]];
       if (arc.kind != LVX_ARC_CTRL_LIVEOUT)
 	continue;
-      rtx_insn *d = seq[arc.dst];
-      rtx set = NONJUMP_INSN_P (d) ? single_set (d) : NULL_RTX;
-      if (set == NULL_RTX || !REG_P (SET_DEST (set))
-	  || REGNO (SET_DEST (set)) >= FIRST_PSEUDO_REGISTER)
-	continue;
-      unsigned r = REGNO (SET_DEST (set));
-      machine_mode mode = GET_MODE (SET_DEST (set));
+      /* THE REGISTER is the one the arc's destination kills; THE DEFINITION
+	 to move out of it is the one carrying the value round the back edge,
+	 which is not always the same instruction: zlib's inflate_fast tests
+	 `e & 64' in r6 at the top of the body, and the arc from that exit
+	 lands on the AND, while the carried `e' is the load at the bottom.
+	 The AND's range is definition-headed and goes with the split once
+	 the carried range is out of r6, so the load is the candidate.  */
+      rtx_insn *d0 = seq[arc.dst];
+      df_ref dref;
+      unsigned r = INVALID_REGNUM;
+      FOR_EACH_INSN_DEF (dref, d0)
+	if (DF_REF_REGNO (dref) < FIRST_PSEUDO_REGISTER
+	    && bitmap_bit_p (df_get_live_in (loop->header), DF_REF_REGNO (dref)))
+	  {
+	    if (r != INVALID_REGNUM)
+	      r = FIRST_PSEUDO_REGISTER;
+	    else
+	      r = DF_REF_REGNO (dref);
+	  }
       /* Carried: live into the header, or the range is not use-headed and
-	 the split already handles it.  */
-      if (!bitmap_bit_p (df_get_live_in (loop->header), r))
+	 the split already handles it.  One such register per arc.  */
+      if (r == INVALID_REGNUM || r == FIRST_PSEUDO_REGISTER)
 	continue;
       /* Already done for this register (several exits give several arcs).  */
       if (TEST_HARD_REG_BIT (taken, r))
 	continue;
 
-      /* THE SHAPE: one definition, every reference a plain REG of MODE.  */
-      bool ok = true;
-      int ndef = 0;
-      auto_vec<rtx *> locs;
-      auto_vec<rtx_insn *> loc_insns;
-      for (unsigned b = 0; b < loop->num_nodes && ok; b++)
+      /* THE DEFINITIONS OF R IN THE BODY, and the one that reaches the
+	 header.  */
+      auto_vec<rtx_insn *> defs;
+      for (unsigned b = 0; b < loop->num_nodes; b++)
 	{
 	  rtx_insn *insn;
 	  FOR_BB_INSNS (body[b], insn)
 	    {
 	      df_ref ref;
-	      if (!INSN_P (insn))
+	      if (!NONDEBUG_INSN_P (insn))
 		continue;
 	      FOR_EACH_INSN_DEF (ref, insn)
 		if (DF_REF_REGNO (ref) == r)
 		  {
-		    if (insn != d || DF_REF_LOC (ref) == NULL
-			|| !REG_P (*DF_REF_LOC (ref))
-			|| GET_MODE (*DF_REF_LOC (ref)) != mode)
-		      ok = false;
-		    else
-		      {
-			ndef++;
-			locs.safe_push (DF_REF_LOC (ref));
-			loc_insns.safe_push (insn);
-		      }
-		  }
-	      FOR_EACH_INSN_USE (ref, insn)
-		if (DF_REF_REGNO (ref) == r)
-		  {
-		    if (DF_REF_LOC (ref) == NULL || !REG_P (*DF_REF_LOC (ref))
-			|| GET_MODE (*DF_REF_LOC (ref)) != mode)
-		      ok = false;
-		    else
-		      {
-			locs.safe_push (DF_REF_LOC (ref));
-			loc_insns.safe_push (insn);
-		      }
+		    defs.safe_push (insn);
+		    break;
 		  }
 	    }
 	}
-      if (!ok || ndef != 1)
+      rtx_insn *d = NULL;
+      const char *why = NULL;
+      auto_vec<rtx *> locs;
+      auto_vec<rtx_insn *> loc_insns;
+      for (unsigned i = 0; i < defs.length () && why == NULL; i++)
+	{
+	  auto_vec<rtx *> ilocs;
+	  auto_vec<rtx_insn *> iinsns;
+	  bool hdr;
+	  lms_reaching_uses (loop, defs[i], r, &ilocs, &iinsns, &hdr);
+	  if (!hdr)
+	    continue;
+	  if (d != NULL)
+	    why = "several definitions reach the header";
+	  else
+	    {
+	      d = defs[i];
+	      locs.safe_splice (ilocs);
+	      loc_insns.safe_splice (iinsns);
+	    }
+	}
+      if (why == NULL && d == NULL)
+	why = "no body definition reaches the header";
+      /* THE SHAPE OF D: a single_set of the whole register, in one mode.  */
+      rtx set = why == NULL && NONJUMP_INSN_P (d) ? single_set (d) : NULL_RTX;
+      if (why == NULL
+	  && (set == NULL_RTX || !REG_P (SET_DEST (set))
+	      || REGNO (SET_DEST (set)) != r))
+	why = "the carried definition is not a single set of the register";
+      machine_mode mode = set != NULL_RTX && why == NULL
+			  ? GET_MODE (SET_DEST (set)) : VOIDmode;
+      if (why == NULL)
+	{
+	  df_ref ref;
+	  FOR_EACH_INSN_DEF (ref, d)
+	    if (DF_REF_REGNO (ref) == r
+		&& (DF_REF_LOC (ref) == NULL || *DF_REF_LOC (ref) != SET_DEST (set)
+		    || (DF_REF_FLAGS (ref)
+			& (DF_REF_READ_WRITE | DF_REF_PARTIAL | DF_REF_SUBREG))))
+	      why = "the definition is not of the whole register";
+	}
+      /* THE LIVE RANGE D HEADS: its destination and the uses D reaches.
+	 Every reference must be a plain REG over R's span, in any mode S
+	 accepts.  */
+      for (unsigned i = 0; i < locs.length () && why == NULL; i++)
+	if (locs[i] == NULL)
+	  why = "a reference is not a plain register of the range's span";
+	else if (end_hard_regno (GET_MODE (*locs[i]), r)
+		 != end_hard_regno (mode, r))
+	  why = "a reference spans other registers than the definition";
+      /* The other definitions of R in the body must reach none of these
+	 uses: a merge would starve the renamed use.  */
+      for (unsigned i = 0; i < defs.length () && why == NULL; i++)
+	{
+	  auto_vec<rtx *> olocs;
+	  auto_vec<rtx_insn *> oinsns;
+	  bool hdr;
+	  if (defs[i] == d)
+	    continue;
+	  lms_reaching_uses (loop, defs[i], r, &olocs, &oinsns, &hdr);
+	  for (unsigned j = 0; j < olocs.length () && why == NULL; j++)
+	    for (unsigned k = 0; k < locs.length (); k++)
+	      if (olocs[j] != NULL && olocs[j] == locs[k])
+		{
+		  why = "another definition reaches a reference of the range";
+		  break;
+		}
+	}
+      if (why != NULL)
 	{
 	  lms_dump (";; lvx cms: fn=%s loop %d kernel copy declined for r%u:"
-		    " %s\n", current_function_name (), loop->num, r,
-		    ndef != 1 ? "several definitions" : "a reference is not"
-		    " a plain register of the definition's mode");
+		    " %s\n", current_function_name (), loop->num, r, why);
 	  continue;
 	}
+      /* The destination joins the references to rename.  */
+      locs.safe_insert (0, &SET_DEST (set));
+      loc_insns.safe_insert (0, d);
       int t = lms_free_hard_reg (loop, body, mode, &taken);
+      for (unsigned i = 1; i < locs.length () && t >= 0; i++)
+	if (!targetm.hard_regno_mode_ok (t, GET_MODE (*locs[i])))
+	  t = -1;
       if (t < 0)
 	{
 	  lms_dump (";; lvx cms: fn=%s loop %d kernel copy declined for r%u:"
@@ -4016,7 +4171,8 @@ lms_kernel_copies (class loop *loop, basic_block *body,
 	      sv.pattern = copy_rtx (PATTERN (loc_insns[i]));
 	      lms_kernel_copy_changed.safe_push (sv);
 	    }
-	  validate_change (loc_insns[i], locs[i], gen_rtx_REG (mode, t), 1);
+	  validate_change (loc_insns[i], locs[i],
+			   gen_rtx_REG (GET_MODE (*locs[i]), t), 1);
 	}
       if (!apply_change_group ())
 	{
