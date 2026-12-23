@@ -2409,34 +2409,7 @@ lms_emit_pipeline_guards (lms_emit_ctx &ctx)
 	     replicated index (one increment per copy): every definition comes
 	     after it.  Its live range, at the instance's iteration, names the
 	     register the guard subtracts from.  */
-	  for (unsigned z = 0; z < seq.length () && ubidx < 0; z++)
-	    {
-	      HOST_WIDE_INT c;
-	      rtx *loc = NULL;
-
-	      if (!NONDEBUG_INSN_P (seq[z])
-		  || !refers_to_regno_p ((unsigned) lms_unfold_basereg,
-					 (unsigned) lms_unfold_basereg + 1,
-					 PATTERN (seq[z]), NULL))
-		continue;
-	      if (lms_regno_increment_p (seq[z],
-					     (unsigned) lms_unfold_basereg,
-					     &c))
-		loc = &XEXP (SET_SRC (PATTERN (seq[z])), 0);
-	      else
-		{
-		  subrtx_ptr_iterator::array_type array;
-		  FOR_EACH_SUBRTX_PTR (iter, array, &PATTERN (seq[z]), NONCONST)
-		    if (REG_P (**iter)
-			&& REGNO (**iter) == (unsigned) lms_unfold_basereg)
-		      { loc = *iter; break; }
-		}
-	      if (loc)
-		{
-		  ubidx = (int) z;
-		  ubslot = lms_reg_index (PATTERN (seq[z]), loc);
-		}
-	    }
+	  lms_unfold_base_read (seq, &ubidx, &ubslot);
 	  *why = "the unfold's guard cannot find a read of the base";
 	  if (ubidx < 0 || ubslot < 0)
 	    return false;
@@ -2908,6 +2881,198 @@ lms_emit_pipeline_refusals (lms_emit_ctx &ctx)
 
   *why = "a cycle's reads and writes cannot be linearised";
   return true;
+}
+
+/* THE BASE A GUARDED INSTANCE CAN READ, for the unfold's dynamic guard.
+
+   The guard wants base(k), the induction value at the start of the slot's
+   iteration K -- but the guard is not in the dependence graph, so nothing
+   kept the instance after the bump that defines base(k), nor before the
+   bump that overwrites it.  symm's init_array scheduled its copies at dates
+   2..8 of a body whose bump is at 19: every instance read a base from the
+   wrong iteration, iteration 1 a register not yet written, and the guards
+   switched real copies off.
+
+   So take the instance J of the base that IS live at the slot's date, and
+   correct it by the trips between: base(k) = value(J) + (K - 1 - J) * U *
+   STEP.  The value defined at iteration J holds from its bump + 1 to the
+   range's last date, shifted by J * II; the entry value (J = -1) up to that
+   last date shifted back one period.  J may exceed K - 1 -- a later value
+   corrected back is as good -- provided its bump has executed by the date:
+   in the prologue and the kernel every instance dated earlier has, in a
+   drain only those issued before the exit or of an iteration it completes.
+
+   The correction needs the per-trip advance, summed over the body: a
+   collapsed base has one bump of U * STEP, a replicated index one of STEP
+   per copy, and only the last of those is in this range.  Any write of the
+   base that is not an increment makes it unknowable.
+
+   BG is the live range of the base's first read, which must be a delayed
+   read.  *BNAME gets the register, *BSHIFT what to add to it; false when no
+   instance of the base is live at the date.  Shared by
+   lms_unfold_guard_precheck, before lms_make_nodes touches the CFG, and by
+   the emission walk, which builds the guard from the answer.  */
+
+bool
+lms_unfold_guard_base (const auto_vec<rtx_insn *> &seq,
+			   const auto_vec<lms_slot> &slots,
+			   const auto_vec<lms_node> &nodes,
+			   const auto_vec<lms_lrange_part *> &lr,
+			   unsigned q, lms_lrange_part *bg, int ubidx,
+			   int *bname, HOST_WIDE_INT *bshift)
+{
+  int d0 = -1, d1 = -1, bump = -1, bdate = -1, nbump = 0;
+  HOST_WIDE_INT binc = 0, tsum = 0;
+  HOST_WIDE_INT trip_step
+    = (HOST_WIDE_INT) lms_unfold_factor * lms_unfold_step;
+  bool allinc = (lms_unfold_basereg >= 0);
+  rtx breg = allinc ? gen_rtx_REG (Pmode, lms_unfold_basereg) : NULL_RTX;
+
+  *bname = -1;
+  *bshift = 0;
+  for (unsigned z = 0; z < slots.length (); z++)
+    if (slots[z].insn == ubidx && slots[z].iter == 0)
+      d0 = slots[z].date;
+    else if (slots[z].insn == ubidx && slots[z].iter == 1)
+      d1 = slots[z].date;
+  /* The bump may be in another part of the same live range: a
+     read-modify-write joins the parts rather than opening one.  */
+  for (unsigned p = 0; p < lr.length (); p++)
+    if (lr[p]->parent == bg->parent)
+      for (unsigned e = 0; e < lr[p]->effects.length (); e++)
+	if (lr[p]->effects[e].is_def)
+	  {
+	    nbump++;
+	    if (lms_regno_increment_p (seq[lr[p]->effects[e].insn],
+					   lr[p]->regno, &binc))
+	      bump = (int) lr[p]->effects[e].insn;
+	  }
+  for (unsigned z = 0; bump >= 0 && z < slots.length (); z++)
+    if (slots[z].insn == bump && slots[z].iter == 0)
+      bdate = slots[z].date;
+  for (unsigned z = 0; allinc && z < seq.length (); z++)
+    {
+      HOST_WIDE_INT c;
+
+      if (!NONDEBUG_INSN_P (seq[z]) || !reg_set_p (breg, seq[z]))
+	continue;
+      if (lms_regno_increment_p (seq[z], (unsigned) lms_unfold_basereg, &c))
+	tsum += c;
+      else
+	allinc = false;
+    }
+  int ii = d1 - d0;
+  if (d0 < 0 || ii <= 0 || nbump != 1 || bump < 0 || bdate < 0 || !allinc
+      || tsum != trip_step)
+    return false;
+
+  int k = slots[q].iter, date = slots[q].date, nd = slots[q].node;
+  int jmax = (date - bdate - 1 >= 0 ? (date - bdate - 1) / ii : -1);
+  bool drain = (nodes[nd].kind == LMS_NODE_EPILOGUE);
+
+  for (int j = jmax; j >= -1; j--)
+    {
+      int lo = (j < 0 ? INT_MIN : bdate + 1 + j * ii);
+      int hi = bg->last_date + j * ii;
+
+      if (j >= 0 && drain && j > nodes[nd].exit_iter
+	  && bdate + j * ii > nodes[nd].exit_date)
+	continue;
+      if (date >= lo && date <= hi)
+	{
+	  *bname = lms_lrange_reg (bg, j + 1, true);
+	  *bshift = (HOST_WIDE_INT) (k - 1 - j) * trip_step;
+	  return true;
+	}
+      if (date > hi)
+	break;
+    }
+  return false;
+}
+
+/* THE FIRST READ OF THE INDUCTION VARIABLE IN BODY ORDER, which holds its
+   value at the start of the iteration whether the variable is a collapsed
+   base or a replicated index: every definition comes after it.  *UBIDX its
+   index in SEQ, *UBSLOT the operand; false if the body has none.  */
+
+bool
+lms_unfold_base_read (const auto_vec<rtx_insn *> &seq, int *ubidx,
+			  int *ubslot)
+{
+  *ubidx = *ubslot = -1;
+  for (unsigned z = 0; z < seq.length () && *ubidx < 0; z++)
+    {
+      HOST_WIDE_INT c;
+      rtx *loc = NULL;
+
+      if (!NONDEBUG_INSN_P (seq[z])
+	  || !refers_to_regno_p ((unsigned) lms_unfold_basereg,
+				 (unsigned) lms_unfold_basereg + 1,
+				 PATTERN (seq[z]), NULL))
+	continue;
+      if (lms_regno_increment_p (seq[z], (unsigned) lms_unfold_basereg, &c))
+	loc = &XEXP (SET_SRC (PATTERN (seq[z])), 0);
+      else
+	{
+	  subrtx_ptr_iterator::array_type array;
+	  FOR_EACH_SUBRTX_PTR (iter, array, &PATTERN (seq[z]), NONCONST)
+	    if (REG_P (**iter) && REGNO (**iter) == (unsigned) lms_unfold_basereg)
+	      { loc = *iter; break; }
+	}
+      if (loc)
+	{
+	  *ubidx = (int) z;
+	  *ubslot = lms_reg_index (PATTERN (seq[z]), loc);
+	}
+    }
+  return *ubidx >= 0 && *ubslot >= 0;
+}
+
+/* REFUSE AN UNREADABLE GUARD BEFORE THE CFG IS TOUCHED.  A run-time trip
+   (lms_unfold_rem == 2) is always guarded in the dynamic form, and every
+   guarded instance needs a live base (lms_unfold_guard_base).  The emission
+   walk finds out too, but by then lms_make_nodes has split the preheader
+   edge and built blocks, and a refusal there left the partial prologue and
+   a LOOPDO naming a deleted label behind -- symm failed to link.  Asked
+   here, a refusal is an ordinary one, and the caller rolls the unfold back.
+   A constant trip normally takes the static form, which reads no base; when
+   it falls back to the dynamic one the walk's check is the backstop.  */
+
+bool
+lms_unfold_guard_precheck (const auto_vec<rtx_insn *> &seq,
+			       const auto_vec<lms_slot> &slots,
+			       const auto_vec<lms_node> &nodes,
+			       const auto_vec<lms_lrange_part *> &lr,
+			       int *nbad_out)
+{
+  int ubidx, ubslot, nbad = 0;
+  bool bdly = false;
+  lms_lrange_part *bg;
+
+  *nbad_out = 0;
+  if (!lms_unfold_did || lms_unfold_rem != 2 || lms_unfold_basereg < 0)
+    return true;
+  if (!lms_unfold_base_read (seq, &ubidx, &ubslot))
+    return true;		/* the walk refuses it by name */
+  bg = lms_lrange_of (lr, (unsigned) ubidx, ubslot, &bdly, NULL, NULL);
+  if (!bg || !bdly)
+    return true;
+  for (unsigned q = 0; q < slots.length (); q++)
+    {
+      int i = slots[q].insn;
+      int bname;
+      HOST_WIDE_INT bshift;
+
+      if (i < 0 || (unsigned) i >= seq.length ()
+	  || lms_unfold_copy_of (seq[i]) < 1
+	  || lvx_speculatable_p (seq[i]))
+	continue;
+      if (!lms_unfold_guard_base (seq, slots, nodes, lr, q, bg, ubidx,
+				      &bname, &bshift))
+	nbad++;
+    }
+  *nbad_out = nbad;
+  return nbad == 0;
 }
 
 static bool
@@ -3413,10 +3578,28 @@ lms_emit_pipeline_walk (lms_emit_ctx &ctx)
 	  lms_lrange_part *bg
 	    = lms_lrange_of (lr, (unsigned) ubidx, ubslot, &bdly, NULL,
 				 NULL);
-	  int bname = bg ? lms_lrange_reg (bg, slots[q].iter, bdly)
-			 : lms_unfold_basereg;
+	  int bname = -1;
+	  HOST_WIDE_INT bshift = 0;
 	  rtx g = gen_rtx_REG (Pmode, ugreg);
 	  rtx_insn *g1, *g2;
+
+	  if (bg && bdly)
+	    {
+	      bool found = lms_unfold_guard_base (seq, slots, nodes, lr, q, bg,
+						  ubidx, &bname, &bshift);
+
+	      lms_dump (";; lvx cms:   unfold guard insn=%u iter=%d date=%d"
+			    " base=r%d shift=" HOST_WIDE_INT_PRINT_DEC "\n", i,
+			    slots[q].iter, slots[q].date, bname, bshift);
+	      /* lms_unfold_guard_precheck refuses this before the CFG is
+		 touched; reaching it here is a disagreement between the two.  */
+	      *why = "the unfold's guard has no live instance of the base";
+	      if (!found)
+		return false;
+	    }
+	  else
+	    bname = bg ? lms_lrange_reg (bg, slots[q].iter, bdly)
+		       : lms_unfold_basereg;
 
 	  *why = "the unfold's guard has no name for the base";
 	  if (bname < 0)
@@ -3430,7 +3613,8 @@ lms_emit_pipeline_walk (lms_emit_ctx &ctx)
 	  g2 = emit_insn_after_noloc (gen_rtx_SET (g,
 						  gen_rtx_PLUS (Pmode, g,
 								GEN_INT ((HOST_WIDE_INT) ucopy
-									 * lms_unfold_step))),
+									 * lms_unfold_step
+									 + bshift))),
 				      g1, NULL);
 	  *why = "the unfold's guard arithmetic does not recognise";
 	  if (recog_memoized (g1) < 0 || recog_memoized (g2) < 0)

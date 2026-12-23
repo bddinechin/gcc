@@ -702,6 +702,20 @@ struct lms_lrange_part
   auto_vec<lms_effect> effects;
 };
 
+/* lms-construct.cc: the unfold's dynamic guard and the base it reads.  */
+extern bool lms_unfold_base_read (const auto_vec<rtx_insn *> &, int *, int *);
+extern bool lms_unfold_guard_base (const auto_vec<rtx_insn *> &,
+				       const auto_vec<lms_slot> &,
+				       const auto_vec<lms_node> &,
+				       const auto_vec<lms_lrange_part *> &,
+				       unsigned, lms_lrange_part *, int, int *,
+				       HOST_WIDE_INT *);
+extern bool lms_unfold_guard_precheck (const auto_vec<rtx_insn *> &,
+					   const auto_vec<lms_slot> &,
+					   const auto_vec<lms_node> &,
+					   const auto_vec<lms_lrange_part *> &,
+					   int *);
+
 /* MAKE_NODES: build the pipeline's block structure.
 
    The construction is in two phases -- build the whole CFG, then fill it --

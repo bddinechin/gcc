@@ -2987,6 +2987,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		      }
 		  }
 
+		int ugbad = 0;
 		if (kun != plkun)
 		  /* The kernel was built for a different number of
 		     copies than the names rotate through.  */
@@ -3014,6 +3015,14 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		  iwhy = "a live-out split range kept the architected register";
 		else if (!rok2)
 		  iwhy = "a slot's insn refuses the rename substitution";
+		else if (!lms_unfold_guard_precheck (seq, plslots, plnodes, cglr,
+						    &ugbad))
+		  {
+		    lms_dump (";; lvx cms: fn=%s loop %d unfold guard: %d"
+				  " instance(s) with no live base\n",
+				  current_function_name (), loop->num, ugbad);
+		    iwhy = "the unfold's guard has no live instance of the base";
+		  }
 		else
 		  {
 		    /* Every check has passed: now the CFG may be touched.  */

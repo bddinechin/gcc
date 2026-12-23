@@ -1733,35 +1733,57 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
      across that point, defined above it and read below it.  bicg's inlined
      init_array is the case: r9 held `i * 8' for the store of r[i] that
      follows the counter set, the bound took r9, the slld became dead and
-     r[i] went to a wild address.  Every register the entry block defines or
-     uses, and its live-out, is therefore taken as well.  */
+     r[i] went to a wild address.  Every register the entry block mentions,
+     and its live-out, is therefore taken as well.
+
+     READ FROM THE RTL, NOT FROM DF.  The entry block can be one this pass
+     created (lms_loop_entry_block walks up past empty blocks), which has no
+     dataflow record: df_get_live_out on it was a null bitmap and an ICE in
+     symm's init_array, and its insns may have no df_insn_info either.  The
+     insns are walked for hard registers directly; a live-out that is not
+     available declines the register rather than guessing -- the unfold then
+     reports no-register and does not apply.  */
   {
     HARD_REG_SET etaken;
     basic_block eb = lms_loop_entry_block (loop);
+    bool known = (eb != NULL);
 
     CLEAR_HARD_REG_SET (etaken);
     if (eb)
       {
-	bitmap_iterator bi;
-	unsigned r;
 	rtx_insn *insn;
-	df_ref ref;
+	unsigned idx = (unsigned) eb->index;
+	bool have = (df_live
+		     ? df_live_get_bb_info (idx) != NULL
+		     : df_lr_get_bb_info (idx) != NULL);
+	bitmap lo = have ? df_get_live_out (eb) : NULL;
 
-	EXECUTE_IF_SET_IN_BITMAP (df_get_live_out (eb), 0, r, bi)
-	  if (r < FIRST_PSEUDO_REGISTER)
-	    SET_HARD_REG_BIT (etaken, r);
+	if (lo == NULL)
+	  known = false;
+	else
+	  {
+	    bitmap_iterator bi;
+	    unsigned r;
+
+	    EXECUTE_IF_SET_IN_BITMAP (lo, 0, r, bi)
+	      if (r < FIRST_PSEUDO_REGISTER)
+		SET_HARD_REG_BIT (etaken, r);
+	  }
 	FOR_BB_INSNS (eb, insn)
 	  if (INSN_P (insn))
 	    {
-	      FOR_EACH_INSN_DEF (ref, insn)
-		if (DF_REF_REGNO (ref) < FIRST_PSEUDO_REGISTER)
-		  SET_HARD_REG_BIT (etaken, DF_REF_REGNO (ref));
-	      FOR_EACH_INSN_USE (ref, insn)
-		if (DF_REF_REGNO (ref) < FIRST_PSEUDO_REGISTER)
-		  SET_HARD_REG_BIT (etaken, DF_REF_REGNO (ref));
+	      subrtx_iterator::array_type array;
+
+	      FOR_EACH_SUBRTX (iter, array, PATTERN (insn), NONCONST)
+		if (REG_P (*iter) && HARD_REGISTER_P (*iter))
+		  add_to_hard_reg_set (&etaken, GET_MODE (*iter),
+				       REGNO (*iter));
+	      /* A call below the bound would clobber it.  */
+	      if (CALL_P (insn))
+		etaken |= insn_callee_abi (insn).full_reg_clobbers ();
 	    }
       }
-    ubndreg = lms_free_hard_reg (loop, body, Pmode, &etaken);
+    ubndreg = known ? lms_free_hard_reg (loop, body, Pmode, &etaken) : -1;
   }
   /* WHAT the non-IV bases actually are, by RTL code.  Whether the
      offending sub-expression is a scaled add leaves most of them
