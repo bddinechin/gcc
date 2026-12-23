@@ -1253,15 +1253,9 @@ lms_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	 contended cycle and creates contention elsewhere, which is a candidate
 	 mechanism for the oscillation Kramer 2008 documents.
 
-	 DMAX is the worst delay any task suffered this pass: moving a task
-	 further than that cannot be needed to relieve the contention actually
-	 observed.  Grade 1 carries no magnitude at all, so the two arms
-	 separate `do not overshoot' from `use the measurement'.  */
-      int dmax = 0;
-      for (unsigned i = 0; i < n; i++)
-	if (blame[i] > dmax)
-	  dmax = blame[i];
-
+	 The worst delay any task suffered was the magnitude the graded arms
+	 moved by; the ALAP won against all of them, so nothing reads it
+	 now.  */
       for (unsigned i = 0; i < n; i++)
 	{
 	  bool move = false;
@@ -1370,23 +1364,12 @@ lms_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 		    draw = d2;
 		}
 	      amount = (int) draw;
-	      goto grade_done;
 	    }
-	  switch (lms_cms_release_grade)
-	    {
-	    /* Half the slack: a partial move carrying no magnitude.  */
-	    case 1: amount = (slack[i] + 1) / 2; break;
-	    /* The measurement.  DMAX == 0 means nothing was displaced during
-	       construction, and then this declines to move at all -- which is
-	       faithful to the signal but cannot make progress when the
-	       projection, not the construction, is what refused.  */
-	    case 2: amount = MIN (slack[i], dmax); break;
-	    /* The measurement with a floor, so a pass always moves something
-	       even when the construction reported no delay.  */
-	    case 3: amount = MIN (slack[i], MAX (dmax, 1)); break;
-	    default: break;			/* 0: the ALAP.  */
-	    }
-	grade_done:
+	  /* AND THE MOVE IS ALWAYS TO THE ALAP.  Grading it -- half the slack,
+	     or as far as the construction displaced the task, with or without
+	     a floor -- was measured against every column the gate reports and
+	     was worse on all of them, so the whole slack is what a released
+	     task moves by.  */
 	  release[i] = move ? height[i] + amount : home;
 	  if (culprit[i] > 0)
 	    {

@@ -215,7 +215,6 @@ lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		const auto_vec<int> *vnotown,
 		const auto_vec<int> *vprefer,
 		unsigned HOST_WIDE_INT entrybusy,
-		const auto_vec<int> *vunpin,
 		/* HOW MANY REGISTERS OF THE POOL THE COLOURING LEFT UNASSIGNED.
 		   Not derivable from what is already reported: MAXREG is an INDEX
 		   (`r + nr - 1') while AVAIL is a COUNT (the mask's popcount), so
@@ -490,13 +489,8 @@ lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 	      /* With the preheader copy there is no external constraint left to
 	         express -- the copy puts the incoming value into whatever register
 	         name 0 is given, so name 0 is an ordinary free choice like names
-	         1.p2-1.  Decided per value rather than for all of them, so
-	         -mlms-ph-mask can keep the pin on every range but one and ask which
-	         one's un-pinning is unsound.  A range left pinned gets reg[0] == regno
-	         and so no entry copy, the emission keying on exactly that.  */
-	      if (lms_preheader_copy && (lms_ph_parts & 1)
-		  && vunpin && v < (int) vunpin->length () && (*vunpin)[v])
-		continue;
+	         1.p2-1.  A pinned range gets reg[0] == regno and so no entry
+	         copy, the emission keying on exactly that.  */
 	      if (v >= (int) vusefirst->length () || !(*vusefirst)[v])
 		continue;
 	      int r = (*vregno)[v];
@@ -1324,11 +1318,12 @@ lms_liveout_arc_reconciled_p (const auto_vec<lms_lrange_part *> &lr,
 	 is real and must stay.  */
       if (!g->exit_live || !g->effects[0].is_def)
 	return false;
-      /* The PIN is the only thing keeping this arc, so it is the one a
-	 preheader copy would remove.  The lever says what that would be worth;
-	 without the copy the pin is real.  */
-      if (g->use_first && !lms_usefirst_unpinned
-	  && !(lms_preheader_copy && (lms_ph_parts & 4)))
+      /* The PIN is real: name 0 of a use-headed range is the architected
+	 register the preheader wrote, so the arc into its next definition
+	 cannot be dropped.  Freeing it by a preheader copy was built, measured
+	 and withdrawn -- the drain then identifies its iteration wrongly --
+	 and the kernel copy attacks the arc instead.  */
+      if (g->use_first)
 	return false;
 
       /* AND WILL THE RENAMING GIVE IT A NAME?  The colouring assigns the
@@ -1401,10 +1396,7 @@ lms_verify_liveout_split (const auto_vec<lms_lrange_part *> &lr,
 	 anyway refuses ranges whose arcs were correctly kept.  A verifier
 	 stricter than the transformation it guards reports the transformation's
 	 successes as failures.  */
-      /* With the preheader copy a use-headed range is renamed like any other
-	 and the drop admits it, so it must be IN the set this verifier checks.  */
-      if (g->use_first
-	  && !(lms_preheader_copy && (lms_ph_parts & 8)))
+      if (g->use_first)
 	continue;
       if (!g->renamed)
 	{
@@ -3313,12 +3305,9 @@ static bool
 lms_lrange_keeps_regno_p (const auto_vec<lms_lrange_part *> &lr, int root)
 {
   /* USE_FIRST keeps its register only because name 0 is pinned to it.  The
-     preheader copy removes the pin, so a renamed use-headed range then keeps
-     no register and its anti-dependences are as spurious as any other
-     renamed range's.  */
-  return !lr[root]->renamed
-	 || (lr[root]->use_first
-	     && !(lms_preheader_copy && (lms_ph_parts & 2)));
+     pin stands, so a renamed use-headed range still keeps its architected
+     register and its anti-dependences against it are real.  */
+  return !lr[root]->renamed || lr[root]->use_first;
 }
 
 bool
@@ -4833,22 +4822,6 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 		   ? (int) g->regno : -1;
     }
 
-  /* Which use-headed ranges may lose their pin, by ordinal within this
-     loop, so one can be held back at a time.  */
-  auto_vec<int> vunpin;
-  vunpin.safe_grow_cleared (idx.length ());
-  {
-    int ord = 0;
-
-    for (unsigned u = 0; u < idx.length (); u++)
-      if (lr[idx[u]]->use_first)
-	{
-	  vunpin[u] = (ord < 32
-		       && (lms_ph_mask >> ord) & 1) ? 1 : 0;
-	  ord++;
-	}
-  }
-
   auto_vec<int> vnotown;
   if (lms_liveout_split)
     {
@@ -4857,14 +4830,10 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	{
 	  lms_lrange_part *g = lr[idx[u]];
 
-	  /* A use-headed range is excluded from its own register only once
-	     the preheader copy has lifted its pin; the exclusion is what makes
-	     the promise satisfiable, or the colouring would hand the range its
-	     own register and the verifier would then refuse the loop.  */
-	  vnotown[u] = (g->exit_live
-			&& (!g->use_first
-			    || (lms_preheader_copy
-				&& (lms_ph_parts & 8)))
+	  /* A use-headed range keeps its own register: its name 0 is pinned to
+	     it, so the exclusion that makes the live-out promise satisfiable
+	     applies to definition-headed ranges only.  */
+	  vnotown[u] = (g->exit_live && !g->use_first
 			&& !g->effects.is_empty () && g->effects[0].is_def)
 		       ? (int) g->regno : -1;
 	  if (vnotown[u] >= 0)
@@ -4876,7 +4845,7 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 		  &spl, &per, &kun, &stuck, &av, &an, &ar, &maxreg, avail,
 		  &vregno, &vuf, &pinned, &pinfail,
 		  lms_liveout_split ? &vnotown : NULL,
-		  lms_copy_pref ? &vprefer : NULL, entrybusy, &vunpin);
+		  lms_copy_pref ? &vprefer : NULL, entrybusy);
 
   for (unsigned u = 0; u < idx.length (); u++)
     {
@@ -6118,11 +6087,6 @@ lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 	  lms_flow_record (target, lms_flow_root_of (lr, g),
 			       neu, MAX (g->nregs, 1), false, dly,
 			       g->p2unroll);
-	if (g->use_first && dly && lms_preheader_copy)
-	  lms_dump (";; lvx cms:     UFREAD node=%d kind=%d insn=%u"
-			" slot=%d iter=%d r%u p2=%d reg0=%d -> r%d\n",
-			lms_ufread_node, lms_ufread_kind, self, idx,
-			iter, r, g->p2unroll, g->reg[0], neu);
 	if (neu < 0 || neu == (int) r)
 	  continue;
 	if (trace)

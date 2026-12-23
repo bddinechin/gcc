@@ -1311,9 +1311,10 @@ lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
   /* A mapped doloop_end emits `# loopdo end' and occupies no syllable, so it
      is charged nothing; an unmapped one's decrement and branch are real
      instructions, so they are charged.  Whether the loop is mapped is a fact
-     of the loop (lms_loop_is_hwloop), not a prediction.
-     -mlms-free-doloop-end frees them unconditionally, for comparison.  */
-  if (lms_free_doloop_end || lms_loop_is_hwloop)
+     of the loop (lms_loop_is_hwloop), not a prediction -- which is what
+     retired the option that used to free them unconditionally: the pass order
+     makes the mapping known here rather than guessed at.  */
+  if (lms_loop_is_hwloop)
     return;
 
   const struct lvx_issue_resources *dec = &lvx_issue_table[ISSUE_TINY];

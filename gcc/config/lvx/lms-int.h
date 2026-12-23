@@ -431,7 +431,6 @@ lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		const auto_vec<int> *vnotown = NULL,
 		const auto_vec<int> *vprefer = NULL,
 		unsigned HOST_WIDE_INT entrybusy = 0,
-		const auto_vec<int> *vunpin = NULL,
 		/* HOW MANY REGISTERS OF THE POOL THE COLOURING LEFT UNASSIGNED.
 		   Not derivable from what is already reported: MAXREG is an INDEX
 		   (`r + nr - 1') while AVAIL is a COUNT (the mask's popcount), so

@@ -2234,41 +2234,13 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
   if (lms_unfold_ladder)
     lms_unfold_divide_trip (loop, body, 2, false, &utwas, &utnow,
 				&utdivwhy);
-  if (lms_unfold_probe && found > 0 && uroll > 1
-      && seq.length () * (unsigned) uroll <= 4096)
-    {
-      int u = uroll;
-
-      ufu = u;
-      /* Both arms, through the one helper the ladder also uses.  The gap
-	 between them IS the cost of renaming across copies, and it seldom
-	 binds.  */
-      ufii = lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
-				false, lms_unfold_probe, NULL, &ufspan,
-				&ufiiwhy, lms_unfold_probe > 8);
-      ufiir = lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
-				 true, lms_unfold_probe, NULL, &ufrspan,
-				 &ufiirwhy, lms_unfold_probe > 8);
-      /* UFNS is the unfolded kernel's stage count, ceil (span / II) over the
-	 WHOLE unfolded body, so it counts unfolded iterations in flight -- u
-	 original ones each -- which is what modulo variable expansion will
-	 have to find names for.  Printed beside the span rather than left to
-	 the reader because the two are divided by the unfolded II and not by
-	 the original one.  */
-      lms_dump (";; lvx cms: fn=%s loop %d UNFOLD u=%d II=%d -> %d/%d"
-		    " (per iter %.2f -> %.2f no-rename, %.2f renamed)"
-		    " ufspan=%d ufns=%d ufrspan=%d ufrns=%d%s%s%s%s\n",
-		    current_function_name (), loop->num, u, found, ufii, ufiir,
-		    (double) found, ufii ? (double) ufii / u : 0.0,
-		    ufiir ? (double) ufiir / u : 0.0,
-		    ufspan, ufii ? (ufspan + ufii - 1) / ufii : 0,
-		    ufrspan, ufiir ? (ufrspan + ufiir - 1) / ufiir : 0,
-		    ufii ? "" : " norename-why=",
-		    ufii ? "" : (ufiiwhy ? ufiiwhy : "ladder exhausted"),
-		    ufiir ? "" : " renamed-why=",
-		    ufiir ? "" : (ufiirwhy ? ufiirwhy : "ladder exhausted"));
-    }
-
+  /* THE MODELLED PROBE IS GONE.  It scheduled a graph over `unroll'
+     iterations and reported the interval and stage count it reached, which
+     is how the unfold was shown to be worth building (11.5 per cent of
+     interval on the corpus) and how its code growth was measured.  The
+     ladder answers the same question for real, by scheduling each rung and
+     keeping the one that pays, so the estimate has nothing left to
+     estimate.  */
   /* THE ASCENDING LADDER.  The gain test predicts a factor from BOUNDS --
      `gain (u) = u * MII (1) - MII (u)' -- and the probe then asks the engine
      what it reaches at that one factor.  This asks the engine at each factor
@@ -2503,7 +2475,7 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
 				NULL, &uav, &uan, &uar, &umaxreg,
 				~(unsigned HOST_WIDE_INT) 0, &ur, &uuf,
 				&upin, &upinfail,
-				NULL, NULL, 0, NULL, &ufreeu);
+				NULL, NULL, 0, &ufreeu);
 	      }
 	      uplanok = upl.ok;
 	      uplanwhy = upl.why ? upl.why : "?";

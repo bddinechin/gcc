@@ -169,10 +169,6 @@ mlms-force-speculative-loads
 Target Var(lms_force_spec_loads) Init(0) Optimization
 Emit loop-variant-address loads in pipelined inner loops as their dismissible variant.
 
-mlms-free-doloop-end
-Target Var(lms_free_doloop_end) Init(0) Optimization
-Charge a doloop_end no resources, on the assumption that reorg_loops will map the loop and it will emit no instruction; for measurement only, since the mapping can still be refused, and rejected without -mlms-probe.
-
 mlms-assume-ivdep
 Target Var(lms_assume_ivdep) Init(0) Optimization
 Assume every inner loop carries #pragma GCC ivdep; for measurement only, not a legal transformation, and rejected without -mlms-probe.
@@ -245,6 +241,10 @@ mcms-clock-trace
 Target Var(lms_cms_clock_trace) Init(0) Optimization
 -mcms-clock-trace	Report each pick the cycle-based constructor makes: the clock, the eligible set, how many of them avoid a residue overflow, and whether an overflower was forced.
 
+mcms-squeak=
+Target RejectNegative Joined UInteger Var(lms_cms_squeak) Init(0) Optimization
+-mcms-squeak=N	Where SWO's per-instruction failure signal comes from: 0 none, 1 the convergence oracle's named culprits, 2 the same with the delay path's writes suppressed.  The construction delay itself always drives the priority escalation and the release policies that read it; only the per-instruction attribution is selected here.
+
 mcms-rolling-mrt=
 Target RejectNegative Joined UInteger Var(lms_cms_rolling_mrt) Init(0) Optimization
 -mcms-rolling-mrt=N	Maintain a residue table of each instruction's latest instance while scheduling, and report its distance to resource feasibility: 0 off, 1 per-construction summary, 2 per placement.  Read-only probe.
@@ -256,10 +256,6 @@ Target Var(lms_cms_place_trace) Init(0) Optimization
 mcms-vbss-seed=
 Target RejectNegative Joined UInteger Var(lms_cms_vbss_seed) Init(0) Optimization
 -mcms-vbss-seed=N	Salt VBSS's seed.  Changes only which schedules are sampled, not the distribution, so it is the control that measures how much of a VBSS result is sampling variance.
-
-mcms-vbss-probe
-Target Var(lms_cms_vbss_probe) Init(0) Optimization
--mcms-vbss-probe	Report each VBSS draw: the ready-set size, which candidate was taken, and how far its heuristic value sat above the best.
 
 mcms-jump-last-on-node
 Target Var(lms_cms_jump_last_on_node) Init(0) Optimization
@@ -273,14 +269,6 @@ mcms-release-rand=
 Target RejectNegative Joined UInteger Var(lms_cms_release_rand) Init(0) Optimization
 -mcms-release-rand=N	Randomise how long a released task is held past its ready date rather than sending it to its ALAP: 0 off, 1 uniform over its slack, 2 biased towards the ALAP.  SWO's analysis still chooses which tasks are released; this chooses how long.
 
-mcms-release-grade=
-Target RejectNegative Joined UInteger Var(lms_cms_release_grade) Init(0) Optimization
--mcms-release-grade=N	How far SWO's release lever moves a task it decides to move: 0 all the way to its ALAP, 1 half its slack, 2 by the worst construction delay observed in the pass, 3 the same with a floor of one cycle.
-
-mcms-squeak=
-Target RejectNegative Joined UInteger Var(lms_cms_squeak) Init(0) Optimization
--mcms-squeak=N	Where SWO's per-instruction failure signal comes from: 0 none, 1 the convergence oracle's named culprits, 2 the same with the delay path's writes suppressed.  The construction delay itself always drives the priority escalation and the release policies that read it; only the per-instruction attribution is selected here.
-
 mlms-only-loop=
 Target RejectNegative Joined UInteger Var(lms_only_loop) Init(0) Optimization
 -mlms-only-loop=N	Consider only loop N of each function, to bisect which pipelined loop a wrong answer comes from; 0 considers them all.  Measurement only.
@@ -290,29 +278,9 @@ mlms-rotate-bottom-test
 Target Var(lms_rotate_bottom_test) Init(1) Optimization
 Rotate an innermost loop whose latch carries no exit by duplicating the header onto the preheader edge, so the copy jumps around the loop and the remaining body is bottom-tested, then merge the two remaining blocks.  Makes the latch carry the exit the drain needs and entering the loop run the body unconditionally, so the loop satisfies both gates rather than either being weakened.  On by default: it admits a few percent more loops, for a few percent of text in the files that rotate.
 
-mlms-drain-from-exit
-Target Var(lms_drain_from_exit) Init(0) Optimization
-Where the latch has no edge leaving the loop, put the drain on the latest exit in body order instead of declining.  Recovers the loops whose back edge comes from a latch that only jumps back, with the exit test earlier in the body.
-
-mlms-ph-mask=
-Target RejectNegative Joined UInteger Var(lms_ph_mask) Init(4294967295) Optimization
--mlms-ph-mask=N	Un-pin only the use-headed ranges whose ordinal within the loop has its bit set in N, so which range's un-pinning breaks a program can be bisected one range at a time.  Measurement only.
-
 mlms-subst-trace
 Target Var(lms_subst_trace) Init(0) Optimization
 Trace every APPLIED rename substitution with the node it is emitted into, its slot, iteration and chosen register, so two arms can be diffed reference by reference.  Measurement only.
-
-mlms-ph-parts=
-Target RejectNegative Joined UInteger Var(lms_ph_parts) Init(15) Optimization
--mlms-ph-parts=N	Which consequences of -mlms-preheader-copy to take, as a bitmask, to bisect which one is unsound: 1 un-pin the colouring and emit the copy, 2 relax the register anti-dependences, 4 relax the live-out arc keeps, 8 extend the live-out verifier and its exclusion.  15 is all of them.  Measurement only.
-
-mlms-preheader-copy
-Target Var(lms_preheader_copy) Init(0) Optimization
-Free name 0 of a use-headed range by copying the incoming value into it in the preheader instead of pinning it.  Off by default: the copy and the anti-dependence relaxation gain nothing on their own, and the gain from also dropping the use-headed live-out arcs is unsound, because the drain identifies its iteration by `best' and the drop lets a later iteration's definition precede the exit.  Kept for the probes it drives (-mlms-ph-parts, -mlms-usefirst-unpinned).
-
-mlms-usefirst-unpinned
-Target Var(lms_usefirst_unpinned) Init(0) Optimization
-Size what a PREHEADER COPY would be worth, by pretending name 0 of a use-headed range is not pinned to the register the preheader wrote.  Measurement only: requires -mlms-probe and refused with -mlms-codegen, because without the copy the body really does write the architected register.
 
 mlms-only-fn=
 Target RejectNegative Joined Var(lms_only_fn) Optimization
@@ -330,10 +298,6 @@ Extend a live-out live range's interval to the end of the schedule, so the drain
 mlms-kernel-copy
 Target Var(lms_kernel_copy) Init(1) Optimization
 Move a loop-carried live-out value out of its architected register: the recurrence runs in a spare hard register initialised in the preheader, and each iteration the architected register is written by a duplicate of the defining instruction (same sources, ready in the same cycle) where that costs no more than a copy, by a copy otherwise.  The exit-to-definition control arc, which pins the recurrence to the exit branch, moves onto the copy, where the live-out split drops it.  Applied only where RecMII exceeds ResMII and such an arc is on the critical circuit, and rolled back unless the lower bound improves; costs one TINY slot per iteration and a spare register.  On by default; -mno-lms-kernel-copy keeps the recurrence in its register.
-
-mlms-tied-copy
-Target Var(lms_tied_copy) Init(0) Optimization
-Insert a copy after an instruction whose constraint group has a delayed read, so the group keeps one register while its downstream readers rotate.  Off by default: it mutates the loop body post-RA and needs a spare hard register.
 
 mlms-partial-arcs
 Target Var(lms_partial_arcs) Init(1) Optimization
@@ -430,9 +394,6 @@ Target Alias(mlms-taint-through-stores) Undocumented
 mcms-force-speculative-loads
 Target Alias(mlms-force-speculative-loads) Undocumented
 
-mcms-free-doloop-end
-Target Alias(mlms-free-doloop-end) Undocumented
-
 mcms-assume-ivdep
 Target Alias(mlms-assume-ivdep) Undocumented
 
@@ -466,32 +427,14 @@ Target RejectNegative Joined Alias(mlms-only-loop=) Undocumented
 mcms-rotate-bottom-test
 Target Alias(mlms-rotate-bottom-test) Undocumented
 
-mcms-drain-from-exit
-Target Alias(mlms-drain-from-exit) Undocumented
-
-mcms-ph-mask=
-Target RejectNegative Joined Alias(mlms-ph-mask=) Undocumented
-
 mcms-subst-trace
 Target Alias(mlms-subst-trace) Undocumented
-
-mcms-ph-parts=
-Target RejectNegative Joined Alias(mlms-ph-parts=) Undocumented
-
-mcms-preheader-copy
-Target Alias(mlms-preheader-copy) Undocumented
-
-mcms-usefirst-unpinned
-Target Alias(mlms-usefirst-unpinned) Undocumented
 
 mcms-only-fn=
 Target RejectNegative Joined Alias(mlms-only-fn=) Undocumented
 
 mcms-exit-live-span
 Target Alias(mlms-exit-live-span) Undocumented
-
-mcms-tied-copy
-Target Alias(mlms-tied-copy) Undocumented
 
 mcms-partial-arcs
 Target Alias(mlms-partial-arcs) Undocumented
@@ -585,10 +528,6 @@ Measurement only, emits nothing: choose the unfold factor by climbing rather tha
 mlms-unfold-build=
 Target RejectNegative Joined UInteger Var(lms_unfold_build) Init(0) Optimization
 Measurement only, emits nothing: build the unrolled body an unfold at `unroll=' would modulo-schedule, check every copy against recog and constrain_operands, read each rewritten address back out of the RTL, and report the result as UFBUILD/UFBCOLL/UFBFOREIGN/UFBWHY.  UFITS asks whether copy c's displacement `off + c * step' fits the field, which is arithmetic over the address description; this asks whether the instruction carrying it exists, which only the recogniser can answer -- an address rewritten from `(reg)' to `(plus (reg) (const_int))' changes the operand's shape even when the number is in range.  A base register is collapsed when its every use in the body is a reference this rewrites or one of its own increments: the increments then go away in all u copies and one increment of `u * step' is appended, which is what makes the per-copy displacement correct.  A base that something else reads is left replicated instead and counted in UFBFOREIGN, so collapsing is an optimisation per base and not a condition on the loop.  Nothing is inserted: the trip arithmetic an unfolded loop needs is not written here, so there is nothing to emit.  The value is how far to go, so that the one part of the unfold's analysis which allocates RTL rather than reading it can be bisected from a single compiler: 0 off, 1 build only, 2 also recog and constrain_operands, 3 also the address read-back and the instruction count.  Off by default, and not only because it is a measurement: building the body allocates RTL, which can move a bundle boundary in the emitted code even though the pipelining decision and the RTL at the end of the pass are unchanged, so `assembly identical either way' is a thing to check rather than to argue.
-
-mlms-unfold-probe=
-Target RejectNegative Joined UInteger Var(lms_unfold_probe) Init(0) Optimization
-Measurement only, emits nothing: hand the real engine a graph over `unroll=' iterations of this loop and report the interval it reaches, so that what unfolding would buy is answered by the scheduler rather than by the bound.  Reported twice, because doing this after register allocation is the hard case: the u copies name the same hard registers, so the REG_WAR/REG_WAW arcs the retiming turns into distance-zero arcs between copies serialise them and the unfold buys nothing -- `ufii' keeps those (unfolding with no renaming) and `ufiir' drops them (unfolding with modulo variable expansion renaming across copies too, which is what the codegen has to add), and the gap between the two is the cost of that renaming.  Dropping an arc is sound only for a measurement: emitting ufiir's schedule would let copy c+1 clobber a value copy c still wants, which is why nothing is emitted.  The register pool is modelled: schedule_at_ii colours the kernel's live ranges against the real hard registers less the reserved ones and refuses an II when they do not fit, building the ranges by position so each copy opens its own range on the same register, so both figures are intervals at which the unfolded kernel was actually coloured -- and a refusal reads `kernel not colourable' rather than `ladder exhausted', because the binding constraint on unfolding is pressure rather than the anti-dependences.  Also reports UFSPAN/UFNS and UFRSPAN/UFRNS, the unfolded kernel's span and its stage count ceil (span / II) in each arm: the interval says what unfolding buys and the stage count what it costs, since modulo variable expansion replicates the kernel once per name and a value needs ceil (span / II) of them; unfolding moves both terms -- II up by about u, span up by the stagger between the copies -- so neither can be inferred from the other.  The value is the ladder length in cycles above the unfolded bound: 8 is the ordinary search, and anything above 8 also reports each refused rung (UNFOLDII) so that pressure against II can be read off -- raising II is what ordinarily relieves a modulo schedule's pressure, so a refusal surviving a long ladder says the binding constraint is not II-sensitive.
 
 mlms-borrow-livethrough
 Target Var(lms_borrow_livethrough) Init(-1) Optimization

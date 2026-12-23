@@ -120,18 +120,6 @@ lms_pipeline_loop_graph (lms_loop_ctx &ctx)
   auto &prop = ctx.prop;
 
 
-  /* THE TIED COPIES GO IN BEFORE THE GRAPH.  Their resource
-     cost then sits inside the bounds the II search respects, which is the
-     same discipline as the live-out arc drop: bound, transform, re-bound --
-     and not a promise emission has to keep afterwards.  */
-  if (lms_tied_copy)
-    {
-      int nc = lms_tied_copies (loop, body);
-
-      if (nc && dump_file && lms_probe)
-	lms_dump (";; lvx cms: fn=%s loop %d %d tied copy(ies) inserted\n",
-		      current_function_name (), loop->num, nc);
-    }
 
   /* Whether the CTRL_LIVEOUT drop was actually applied to THIS loop, which
      is what the commitment verifier must be gated on -- not on the option
@@ -368,9 +356,7 @@ lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
 	     clause would be unreachable for exactly the arcs it means to
 	     free.  */
 	  if (arcs[a].kind == LVX_ARC_CTRL_LIVEOUT
-	      && (lms_usefirst_unpinned
-		  || (lms_preheader_copy && (lms_ph_parts & 4))
-		  || !lms_liveout_arc_pinned_p (loop, seq, arcs[a].dst))
+	      && !lms_liveout_arc_pinned_p (loop, seq, arcs[a].dst)
 	      && lms_liveout_arc_reconciled_p (dlr, arcs[a].dst))
 	    {
 	      ndrop++;
@@ -1379,9 +1365,9 @@ lms_pipeline_loop_colour (lms_loop_ctx &ctx)
 		    &igkunroll, NULL, &av, &an, &ar, &igmaxreg,
 		    avail, &q_regno, &q_uf,
 		    &igpinned, &igpinfail,
-		    /* The three defaults between pinfail_out and freeregs_out
-		       are spelled out because this call passes positionally.  */
-		    NULL, NULL, 0, NULL, &igfreeregs);
+		    /* The defaults between pinfail_out and freeregs_out are
+		       spelled out because this call passes positionally.  */
+		    NULL, NULL, 0, &igfreeregs);
     for (unsigned q = 0; q < ar.length (); q++)
       if (ar[q] >= 0)
 	igassigned++;
@@ -2560,28 +2546,12 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 	 branch two ways inside the loop -- so there is no layout order to
 	 appeal to, while SEQ is exactly what the slots and the plan were
 	 built from.  */
-      if (!site.exit_dest && lms_drain_from_exit)
-	{
-	  for (unsigned z = 0; z < seq.length (); z++)
-	    {
-	      basic_block zb = BLOCK_FOR_INSN (seq[z]);
-
-	      if (!zb)
-		continue;
-	      FOR_EACH_EDGE (e, ei, zb->succs)
-		if (!flow_bb_inside_loop_p (loop, e->dest))
-		  {
-		    site.exit_src = zb;
-		    site.exit_dest = e->dest;
-		  }
-	    }
-	  if (site.exit_dest)
-	    lms_dump (";; lvx cms: fn=%s loop %d drain from exit bb%d ->"
-			  " bb%d (latch bb%d has none)\n",
-			  current_function_name (), loop->num,
-			  site.exit_src->index, site.exit_dest->index,
-			  loop->latch->index);
-	}
+      /* TRIED AND MEASURED: taking that exit instead of declining recovered
+	 ZERO loops of the population it was built for, every one of them
+	 failing later for another reason, and rotating the header so the
+	 latch carries the exit solved the same population instead.  So the
+	 criterion stays as it is -- the drain needs the edge the kernel
+	 leaves by, and asks the latch for it.  */
       if (site.preheader && site.exit_dest)
 	{
 	  /* BUILD HERE, with the loop structures still live.  Deferring this to
@@ -2685,14 +2655,6 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
 		  if (!TEST_HARD_REG_BIT (cgresv, r))
 		    cgavail |= (unsigned HOST_WIDE_INT) 1 << r;
-		/* What the entry copy may not overwrite.  A register live on entry
-		   to the header may still be holding an incoming value the prologue
-		   reads, even though AVAIL frees it because the body's writer of it
-		   gets renamed.  */
-		if (lms_preheader_copy)
-		  for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
-		    if (bitmap_bit_p (df_get_live_in (loop->header), r))
-		      cgentry |= (unsigned HOST_WIDE_INT) 1 << r;
 		/* THE BORROW, AT THE AUTHORITATIVE COLOURING.
 		   Try the pool as it stands; only on failure lend live-through
 		   registers the body never mentions, fewest first, bounded by the
@@ -2880,8 +2842,6 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 				     the colouring handed out a register that
 				     is not free and the entry copy would
 				     destroy a live value.  */
-				  if (lms_preheader_copy)
-				    cok = false;
 				}
 			    }
 			}
@@ -4510,11 +4470,8 @@ lms_pipeline_loops (void)
 	  lms_wide_inside_releases = 0;
 	  lms_retry_wanted = false;
 	  lms_pipeline_loop_floored (loop, body);
-	  /* Retry with the relaxations withdrawn, newest first.  Not with
-	     -mlms-tied-copy, whose copies are already in the body and would be
-	     inserted a second time.  */
-	  if (lms_retry_wanted && !lms_tied_copy
-	      && lms_wide_inside_releases > 0)
+	  /* Retry with the relaxations withdrawn, newest first.  */
+	  if (lms_retry_wanted && lms_wide_inside_releases > 0)
 	    {
 	      lms_dump (";; lvx cms: fn=%s loop %d retry holding the %d"
 			    " wide range(s) referenced in parts\n",
@@ -4525,8 +4482,7 @@ lms_pipeline_loops (void)
 	      lms_retry_wanted = false;
 	      lms_pipeline_loop_floored (loop, body);
 	    }
-	  if (lms_retry_wanted && !lms_tied_copy
-	      && lms_delayed_war_drops > 0)
+	  if (lms_retry_wanted && lms_delayed_war_drops > 0)
 	    {
 	      lms_dump (";; lvx cms: fn=%s loop %d retry without the %d"
 			    " delayed-read WAR drop(s)\n",

@@ -4041,16 +4041,9 @@ lms_emit_pipeline_liveout (lms_emit_ctx &ctx)
 		 behind: a promise discharged on one set of paths and
 		 assumed on another.
 
-		 Such a path drains name 0 and nothing else, because name 0
-		 is what the entry copy wrote and no definition has advanced
-		 the rotation.  A body with several use-headed ranges and
-		 many exit paths out of its prologue has most of its drains
-		 in exactly this case.  */
-	      if (!lms_preheader_copy || !(lms_ph_parts & 1)
-		  || !q->use_first || !q->renamed
-		  || q->reg[0] < 0 || q->reg[0] == (int) q->regno)
-		continue;
-	      nm = q->reg[0];
+		 So the pin stands and there is nothing to copy on such a
+		 path.  */
+	      continue;
 	    }
 	  else
 	    nm = lms_lrange_reg (q, best, q->effects[0].delayed);
@@ -4156,14 +4149,6 @@ lms_emit_pipeline_liveout (lms_emit_ctx &ctx)
       lms_dump (";; lvx cms:   live-out node%u bb%d: %u parallel copies"
 		    " -> %u sequential, scratch r%d\n", k, blocks[k]->index,
 		    psrc.length (), osrc.length (), scratch);
-      if (lms_preheader_copy)
-       for (unsigned z = 0; z < psrc.length (); z++)
-	lms_dump (";; lvx cms:     LOCOPY node%u kind=%d r%d <- r%d\n",
-		      k, (int) nodes[k].kind, pdst[z], psrc[z]);
-      if (lms_preheader_copy)
-       for (unsigned z = 0; z < osrc.length (); z++)
-	lms_dump (";; lvx cms:     LOSEQ  node%u kind=%d r%d <- r%d\n",
-		      k, (int) nodes[k].kind, odst[z], osrc[z]);
     }
 
   return true;
@@ -4181,198 +4166,22 @@ lms_emit_pipeline_entry (lms_emit_ctx &ctx)
   auto &nnode = ctx.nnode;
   auto &nemit = ctx.nemit;
 
-  /* THE ENTRY-SIDE RECONCILIATION.
+  /* THE ENTRY COPY IS NOT HERE, and the reason is worth keeping.
 
-     Register allocation's assignment is not valid for the unrolled kernel,
-     which is why reconciliation moves exist on the exit side; the entry
-     side needs the same treatment rather than a pin.
-
-     A use-headed range takes its name 0 from outside the kernel, so without
-     a copy name 0 has to BE the register the preheader wrote.  One copy
-     `reg[0] <- regno' before the pipeline starts removes the constraint:
-     the incoming value is placed in whatever register the colouring chose,
-     and name 0 becomes an ordinary free choice.  The index arithmetic is
-     untouched -- `(iteration + use_first - delayed) & (p2unroll - 1)' still
-     puts the incoming value at index 0 and the first body definition at
-     index 1 -- so this adds no new naming rule, it only stops one register
-     being dictated from outside.
-
-     ONE COPY PER RANGE AND ONE EXECUTION PER LOOP ENTRY, which is what
-     separates it from -mlms-tied-copy, which puts a copy in the BODY for
-     every constraint group.  The set is a PARALLEL copy -- two use-headed
-     ranges can want each other's registers -- so it goes through
-     lms_seq_pcopy and the scratch machinery the drain already uses,
-     componentwise over tuple spans since a loop-carried value can be a
-     register tuple.
-
-     IT MUST RUN ONCE, so it needs a block entered only from the preheader.
-     BLOCKS[0] is such a block when NODES[0] is a prologue stage, which is
-     the case the phase exists for; where the kernel comes first there is no
-     prologue to hide it in and the copy would execute every iteration, so
-     the loop is refused instead of being given a copy in the wrong place.  */
-  if (lms_preheader_copy && (lms_ph_parts & 1))
-    {
-      auto_vec<int> psrc, pdst, osrc, odst;
-      auto_vec<machine_mode> pmode, omode;
-      unsigned HOST_WIDE_INT free_regs = avail;
-      int scratch = -1;
-      rtx_insn *after;
-
-      for (unsigned g = 0; g < lr.length (); g++)
-	{
-	  lms_lrange_part *q = lr[g];
-	  rtx *uloc;
-	  int nr, nm;
-
-	  /* The entry copy is for a value that arrives from OUTSIDE the loop,
-	     which is the use-headed case and equally the invariant one -- every
-	     reference a read, so nothing in the body ever writes it.  */
-	  if (q->effects.is_empty ()
-	      || lms_lrange_root (lr, (int) g) != (int) g
-	      || !q->renamed
-	      || !(q->use_first
-		   || lms_lrange_invariant_p (lr, (int) g)))
-	    continue;
-	  nm = q->reg[0];
-	  /* Nothing to do where the colouring took the architected register
-	     for name 0 anyway -- which VPREFER's copy-deleting preference
-	      arranges wherever it is free.  */
-	  if (nm < 0 || nm == (int) q->regno)
-	    continue;
-	  if (q->effects[0].insn >= seq.length ()
-	      || q->effects[0].slot == LMS_SLOT_INDIRECT)
-	    {
-	      *why = "a range from outside the loop has no operand to copy"
-		     " through";
-	      return false;
-	    }
-	  uloc = lms_reg_at (&PATTERN (seq[q->effects[0].insn]),
-				 q->effects[0].slot);
-	  if (!uloc || !*uloc || !REG_P (*uloc))
-	    {
-	      *why = "a use-headed range's first reference is not a register";
-	      return false;
-	    }
-	  /* Componentwise, and DImode per component for a tuple, for the
-	     reasons given on the exit side.  */
-	  nr = MAX (q->nregs, 1);
-	  for (int t = 0; t < nr; t++)
-	    {
-	      psrc.safe_push ((int) q->regno + t);
-	      pdst.safe_push (nm + t);
-	      pmode.safe_push (nr == 1 ? GET_MODE (*uloc) : DImode);
-	    }
-	}
-
-      if (!psrc.is_empty ())
-	{
-	  *why = "the first pipeline block is not entered from the preheader"
-		 " alone";
-	  if (!single_pred_p (blocks[0])
-	      || single_pred (blocks[0]) != site->preheader)
-	    return false;
-
-	  for (unsigned g = 0; g < lr.length (); g++)
-	    for (int x = 0; x < LMS_MAX_KUNROLL; x++)
-	      if (lr[g]->reg[x] >= 0 && lr[g]->reg[x] < 64)
-		for (int t = 0; t < MAX (lr[g]->nregs, 1)
-				&& lr[g]->reg[x] + t < 64; t++)
-		  free_regs
-		    &= ~((unsigned HOST_WIDE_INT) 1 << (lr[g]->reg[x] + t));
-	  for (unsigned z = 0; z < psrc.length (); z++)
-	    {
-	      free_regs &= ~((unsigned HOST_WIDE_INT) 1 << psrc[z]);
-	      free_regs &= ~((unsigned HOST_WIDE_INT) 1 << pdst[z]);
-	    }
-	  for (int r = 0; r < 64; r++)
-	    if ((free_regs >> r) & 1)
-	      {
-		scratch = r;
-		break;
-	      }
-
-	  *why = "an entry parallel copy cannot be sequentialised";
-	  if (!lms_seq_pcopy (psrc, pdst, pmode, scratch, &osrc, &odst,
-				  &omode))
-	    return false;
-
-	  after = BB_HEAD (blocks[0]);
-	  if (LABEL_P (after))
-	    after = NEXT_INSN (after);
-	  *why = "no NOTE_INSN_BASIC_BLOCK for an entry copy";
-	  if (!after || !NOTE_INSN_BASIC_BLOCK_P (after))
-	    return false;
-	  for (unsigned z = 0; z < osrc.length (); z++)
-	    {
-	      rtx_insn *mv
-		= emit_insn_after_noloc (gen_rtx_SET
-					   (gen_rtx_REG (omode[z], odst[z]),
-					    gen_rtx_REG (omode[z], osrc[z])),
-					 after, NULL);
-
-	      *why = "an entry copy does not recognise";
-	      if (recog_memoized (mv) < 0)
-		return false;
-	      after = mv;
-	      nemit++;
-	    }
-	  /* IS THE ENTRY COPY ON EVERY PATH INTO THE PIPELINE?
-
-	     The copy is the only writer of name 0 before the first read, so a
-	     pipeline block reachable WITHOUT passing through BLOCKS[0] reads
-	     an undefined register.  SINGLE_PRED_P on BLOCKS[0] says the copy
-	     runs once; it does not say it runs always, because the emission
-	     retargets exits and the skeleton chain is broken up as it goes.
-
-	     Asked by reachability rather than by dominators, which are stale
-	     after the mutation: walk the CFG from the entry block, refusing
-	     to cross BLOCKS[0], and see whether any block holding a slot of
-	     this pipeline is reached.  */
-	  {
-	    auto_bitmap seen, pipe;
-	    auto_vec<basic_block> work;
-	    unsigned bad = 0;
-
-	    for (unsigned z = 0; z < nnode; z++)
-	      bitmap_set_bit (pipe, blocks[z]->index);
-	    bitmap_set_bit (seen, blocks[0]->index);	/* the barrier */
-	    bitmap_set_bit (seen, ENTRY_BLOCK_PTR_FOR_FN (cfun)->index);
-	    work.safe_push (ENTRY_BLOCK_PTR_FOR_FN (cfun));
-	    while (!work.is_empty ())
-	      {
-		basic_block bb = work.pop ();
-		edge e;
-		edge_iterator ei;
-
-		FOR_EACH_EDGE (e, ei, bb->succs)
-		  if (!bitmap_bit_p (seen, e->dest->index))
-		    {
-		      bitmap_set_bit (seen, e->dest->index);
-		      if (bitmap_bit_p (pipe, e->dest->index))
-			{
-			  lms_dump (";; lvx cms:   ENTRYBYPASS bb%d"
-					" reached without bb%d\n",
-					e->dest->index, blocks[0]->index);
-			  bad++;
-			}
-		      work.safe_push (e->dest);
-		    }
-	      }
-	    *why = "a pipeline block is reachable without the entry copy";
-	    if (bad)
-	      return false;
-	  }
-	  lms_dump (";; lvx cms:   entry bb%d: %u parallel copies -> %u"
-			" sequential, scratch r%d\n", blocks[0]->index,
-			psrc.length (), osrc.length (), scratch);
-	  for (unsigned z = 0; z < psrc.length (); z++)
-	    lms_dump (";; lvx cms:     ENTRYCOPY r%d <- r%d\n",
-			  pdst[z], psrc[z]);
-	  for (unsigned z = 0; z < osrc.length (); z++)
-	    lms_dump (";; lvx cms:     ENTRYSEQ  r%d <- r%d\n",
-			  odst[z], osrc[z]);
-	}
-    }
+     A use-headed range takes its name 0 from outside the kernel, so name 0
+     has to BE the register the preheader wrote: the pin.  One copy
+     `reg[0] <- regno' before the pipeline starts would remove that
+     constraint, and it was built -- parallel copies through the drain's own
+     scratch machinery, componentwise over tuple spans, in a block entered
+     only from the preheader.  It miscompiled, and not by an oversight that
+     could be patched: with the pin lifted, a drain path on which no instance
+     of the heading definition ran leaves the architected register holding
+     what the preheader put there while the promise says a copy discharged
+     it, and which iteration the drain is in is identified by the schedule's
+     own best date.  The part of it that gained anything, dropping the arc of
+     a use-headed live-out range, is exactly the unsound part.  The kernel
+     copy attacks the same recurrence from the other side, by moving it out
+     of the architected register rather than un-pinning it.  */
 
   return true;
 }

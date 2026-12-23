@@ -10714,9 +10714,6 @@ lvx_option_override (void)
      loop-variant-address load to its dismissible variant, which is what the
      schedule it measures actually requires, so it becomes mandatory rather
      than dangerous once codegen exists.  */
-  if (lms_free_doloop_end && !lms_probe)
-    error ("%<-mlms-free-doloop-end%> assumes a mapping that can still be "
-	   "refused and is for measurement only; it requires %<-mlms-probe%>");
   if (lms_assume_ivdep && !lms_probe)
     error ("%<-mlms-assume-ivdep%> drops real cross-iteration memory "
 	   "dependences and is for measurement only; it requires "
@@ -10770,15 +10767,6 @@ lvx_option_override (void)
     error ("%<-mlms-copy-prop%> is not yet correct with code generation: the "
 	   "analysis is reached twice for a loop and may choose a different "
 	   "propagation each time; it is incompatible with %<-mlms-codegen%>");
-
-  if (lms_usefirst_unpinned && !lms_probe)
-    error ("%<-mlms-usefirst-unpinned%> is for measurement only; it requires "
-	   "%<-mlms-probe%>");
-  if (lms_usefirst_unpinned && (lms_codegen || lms_pipeline))
-    error ("%<-mlms-usefirst-unpinned%> assumes a preheader copy that is not "
-	   "emitted, so name 0 of a use-headed range really is the register "
-	   "the preheader wrote and the body really does write it; it sizes "
-	   "the opportunity and is incompatible with %<-mlms-codegen%>");
 
   if (lms_drop_liveout_arcs && !lms_probe)
     error ("%<-mlms-drop-liveout-arcs%> is for measurement only; it requires "
