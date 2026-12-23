@@ -11110,8 +11110,28 @@ struct lms_emit_ctx
   struct lms_hwkernel *hk;
   int hwres;
 
-  lms_emit_ctx (const struct lms_site *site_, const auto_vec<rtx_insn *> &seq_, const auto_vec<lms_slot> &slots_, const auto_vec<lms_node> &nodes_, const auto_vec<basic_block> &blocks_, const auto_vec<lms_lrange_part *> &lr_, unsigned HOST_WIDE_INT avail_, int *nemit_out_, const char **why_, struct lms_hwkernel *hk_, int hwres_)
-    : site (site_), seq (seq_), slots (slots_), nodes (nodes_), blocks (blocks_), lr (lr_), avail (avail_), nemit_out (nemit_out_), why (why_), hk (hk_), hwres (hwres_)
+  lms_emit_ctx (const struct lms_site *site_,
+		const auto_vec<rtx_insn *> &seq_,
+		const auto_vec<lms_slot> &slots_,
+		const auto_vec<lms_node> &nodes_,
+		const auto_vec<basic_block> &blocks_,
+		const auto_vec<lms_lrange_part *> &lr_,
+		unsigned HOST_WIDE_INT avail_,
+		int *nemit_out_,
+		const char **why_,
+		struct lms_hwkernel *hk_,
+		int hwres_)
+    : site (site_),
+      seq (seq_),
+      slots (slots_),
+      nodes (nodes_),
+      blocks (blocks_),
+      lr (lr_),
+      avail (avail_),
+      nemit_out (nemit_out_),
+      why (why_),
+      hk (hk_),
+      hwres (hwres_)
   {}
 
   unsigned nnode;
@@ -11152,35 +11172,35 @@ struct lms_emit_ctx
 };
 
 static bool
-lms_emit_pipeline_pre (lms_emit_ctx &c)
+lms_emit_pipeline_pre (lms_emit_ctx &ctx)
 {
-  auto &site = c.site;
-  auto &seq = c.seq;
-  auto &nodes = c.nodes;
-  auto &blocks = c.blocks;
-  auto &lr = c.lr;
-  auto &avail = c.avail;
-  auto &nemit_out = c.nemit_out;
-  auto &why = c.why;
-  auto &hk = c.hk;
-  auto &hwres = c.hwres;
-  auto &nnode = c.nnode;
-  auto &loopback = c.loopback;
-  auto &njump = c.njump;
-  auto &doloop = c.doloop;
-  auto &data_exit = c.data_exit;
-  auto &uguard = c.uguard;
-  auto &hwkern = c.hwkern;
-  auto &kfirst = c.kfirst;
-  auto &mainep = c.mainep;
-  auto &ctrip = c.ctrip;
-  auto &ct_prolog = c.ct_prolog;
-  auto &ct_nohw = c.ct_nohw;
-  auto &ct_R = c.ct_R;
-  auto &ct_T = c.ct_T;
-  auto &ct_live_iter = c.ct_live_iter;
-  auto &ct_creg = c.ct_creg;
-  auto &hwreg = c.hwreg;
+  auto &site = ctx.site;
+  auto &seq = ctx.seq;
+  auto &nodes = ctx.nodes;
+  auto &blocks = ctx.blocks;
+  auto &lr = ctx.lr;
+  auto &avail = ctx.avail;
+  auto &nemit_out = ctx.nemit_out;
+  auto &why = ctx.why;
+  auto &hk = ctx.hk;
+  auto &hwres = ctx.hwres;
+  auto &nnode = ctx.nnode;
+  auto &loopback = ctx.loopback;
+  auto &njump = ctx.njump;
+  auto &doloop = ctx.doloop;
+  auto &data_exit = ctx.data_exit;
+  auto &uguard = ctx.uguard;
+  auto &hwkern = ctx.hwkern;
+  auto &kfirst = ctx.kfirst;
+  auto &mainep = ctx.mainep;
+  auto &ctrip = ctx.ctrip;
+  auto &ct_prolog = ctx.ct_prolog;
+  auto &ct_nohw = ctx.ct_nohw;
+  auto &ct_R = ctx.ct_R;
+  auto &ct_T = ctx.ct_T;
+  auto &ct_live_iter = ctx.ct_live_iter;
+  auto &ct_creg = ctx.ct_creg;
+  auto &hwreg = ctx.hwreg;
 
   nnode = nodes.length ();
 
@@ -11574,57 +11594,36 @@ lms_emit_pipeline_pre (lms_emit_ctx &c)
   return true;
 }
 
+/* WHICH NODES THE PIPELINER OWNS.  Only a kernel that loops in software
+   -- the counted kernel, hwkern demoted -- keeps its group tags and so
+   its bundles; the prologue, the leftover copy (the plan's kernel node
+   under hwkern, run once) and every drain are left untagged for SCHED2,
+   as the exit-free copy is.  Asked after the demotions, since hwkern's
+   final value is what says whether the plan's kernel node loops.  */
 static bool
-lms_emit_pipeline_walk (lms_emit_ctx &c)
+lms_emit_owned_p (const lms_emit_ctx &ctx, int n)
 {
-  auto &site = c.site;
-  auto &seq = c.seq;
-  auto &slots = c.slots;
-  auto &nodes = c.nodes;
-  auto &blocks = c.blocks;
-  auto &lr = c.lr;
-  auto &avail = c.avail;
-  auto &why = c.why;
-  auto &hk = c.hk;
-  auto &nnode = c.nnode;
-  auto &nemit = c.nemit;
-  auto &loopback = c.loopback;
-  auto &uguard = c.uguard;
-  auto &hwkern = c.hwkern;
-  auto &kfirst = c.kfirst;
-  auto &mainep = c.mainep;
-  auto &ctrip = c.ctrip;
-  auto &ct_cut = c.ct_cut;
-  auto &ct_prolog = c.ct_prolog;
-  auto &ct_R = c.ct_R;
-  auto &ct_live_iter = c.ct_live_iter;
-  auto &ct_nlb = c.ct_nlb;
-  auto &hwreg = c.hwreg;
-  auto &ugreg = c.ugreg;
-  auto &ubidx = c.ubidx;
-  auto &ubslot = c.ubslot;
-  auto &nuguard = c.nuguard;
-  auto &nudrop = c.nudrop;
-  auto &ulimit_rtx = c.ulimit_rtx;
-  auto &nse0 = c.nse0;
-  auto &nsel = c.nsel;
-  auto &nse0g = c.nse0g;
-  auto &nse0u = c.nse0u;
-  auto &tail = c.tail;
-  auto &order = c.order;
+  return (!lms_sched2_acyclic
+	  || (ctx.nodes[n].kind == LMS_NODE_KERNEL && !ctx.hwkern));
+}
 
-  /* WHICH NODES THE PIPELINER OWNS.  Only a kernel that loops
-     in software -- the counted kernel, hwkern demoted -- keeps its group
-     tags and so its bundles; the prologue, the leftover copy (the plan's
-     kernel node under hwkern, run once) and every drain are left untagged
-     for SCHED2, as the exit-free copy is.  Decided after the
-     demotions, since hwkern's final value is what says whether the plan's
-     kernel node loops.  */
-  auto owned = [&] (int n) -> bool
-    {
-      return (!lms_sched2_acyclic
-	      || (nodes[n].kind == LMS_NODE_KERNEL && !hwkern));
-    };
+static bool
+lms_emit_pipeline_guards (lms_emit_ctx &ctx)
+{
+  auto &seq = ctx.seq;
+  auto &lr = ctx.lr;
+  auto &avail = ctx.avail;
+  auto &why = ctx.why;
+  auto &uguard = ctx.uguard;
+  auto &hwkern = ctx.hwkern;
+  auto &ctrip = ctx.ctrip;
+  auto &ct_prolog = ctx.ct_prolog;
+  auto &ct_live_iter = ctx.ct_live_iter;
+  auto &hwreg = ctx.hwreg;
+  auto &ugreg = ctx.ugreg;
+  auto &ubidx = ctx.ubidx;
+  auto &ubslot = ctx.ubslot;
+  auto &ulimit_rtx = ctx.ulimit_rtx;
 
   /* THE UNFOLD'S GUARDS: WHAT THEY NEED, DECIDED BEFORE ANYTHING IS TOUCHED.
      Two forms.  Under a constant trip the exiting iteration is CT_LIVE_ITER
@@ -11733,6 +11732,23 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
 		    ct_live_iter, ugreg, lms_unfold_limitreg,
 		    lms_unfold_basereg, ubidx, ubslot, lms_unfold_step);
     }
+  return true;
+}
+
+static bool
+lms_emit_pipeline_scan (lms_emit_ctx &ctx)
+{
+  auto &site = ctx.site;
+  auto &seq = ctx.seq;
+  auto &slots = ctx.slots;
+  auto &nodes = ctx.nodes;
+  auto &why = ctx.why;
+  auto &nnode = ctx.nnode;
+  auto &loopback = ctx.loopback;
+  auto &nse0 = ctx.nse0;
+  auto &nsel = ctx.nsel;
+  auto &nse0g = ctx.nse0g;
+  auto &nse0u = ctx.nse0u;
 
   /* A SIDE EFFECT IN THE PROLOGUE IS NOT THE SAME AS A SPECULATED ONE.
 
@@ -11964,6 +11980,22 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
      knowing about a path that is trusted to the arc.  */
   lms_dump (";; lvx cms:   prologue sideeffects iter0=%d iter0guarded=%d"
 		" iter0ungoverned=%d iterN=%d\n", nse0, nse0g, nse0u, nsel);
+  return true;
+}
+
+static bool
+lms_emit_pipeline_refusals (lms_emit_ctx &ctx)
+{
+  auto &site = ctx.site;
+  auto &seq = ctx.seq;
+  auto &slots = ctx.slots;
+  auto &nodes = ctx.nodes;
+  auto &blocks = ctx.blocks;
+  auto &lr = ctx.lr;
+  auto &why = ctx.why;
+  auto &nnode = ctx.nnode;
+  auto &loopback = ctx.loopback;
+  auto &tail = ctx.tail;
 
   /* THE EPILOGUES LEAVE THE CHAIN FIRST, before any insn is emitted: once
      they are redirected the chain no longer reaches the header, so nothing
@@ -12127,6 +12159,42 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
      assignment.  */
 
   *why = "a cycle's reads and writes cannot be linearised";
+  return true;
+}
+
+static bool
+lms_emit_pipeline_walk (lms_emit_ctx &ctx)
+{
+  auto &site = ctx.site;
+  auto &seq = ctx.seq;
+  auto &slots = ctx.slots;
+  auto &nodes = ctx.nodes;
+  auto &blocks = ctx.blocks;
+  auto &lr = ctx.lr;
+  auto &why = ctx.why;
+  auto &hk = ctx.hk;
+  auto &nnode = ctx.nnode;
+  auto &nemit = ctx.nemit;
+  auto &loopback = ctx.loopback;
+  auto &uguard = ctx.uguard;
+  auto &hwkern = ctx.hwkern;
+  auto &kfirst = ctx.kfirst;
+  auto &mainep = ctx.mainep;
+  auto &ctrip = ctx.ctrip;
+  auto &ct_cut = ctx.ct_cut;
+  auto &ct_prolog = ctx.ct_prolog;
+  auto &ct_R = ctx.ct_R;
+  auto &ct_live_iter = ctx.ct_live_iter;
+  auto &ct_nlb = ctx.ct_nlb;
+  auto &ugreg = ctx.ugreg;
+  auto &ubidx = ctx.ubidx;
+  auto &ubslot = ctx.ubslot;
+  auto &nuguard = ctx.nuguard;
+  auto &nudrop = ctx.nudrop;
+  auto &ulimit_rtx = ctx.ulimit_rtx;
+  auto &tail = ctx.tail;
+  auto &order = ctx.order;
+
   if (!lms_slot_order (seq, slots, lr, loopback, order, NULL, nodes))
     return false;
   for (unsigned oq = 0; oq < order.length (); oq++)
@@ -12347,7 +12415,7 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, di, uj,
-							 owned (nd));
+							 lms_emit_owned_p (ctx, nd));
 		  nemit += 2;
 		  ct_cut = true;
 		  lms_dump (";; lvx cms:   const trip: prologue counted"
@@ -12367,7 +12435,7 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, di, NULL,
-							 owned (nd));
+							 lms_emit_owned_p (ctx, nd));
 		  nemit++;
 		  lms_dump (";; lvx cms:   const trip: prologue counted"
 				" exit insn=%u iter=%d cannot fire, decrement"
@@ -12408,7 +12476,7 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, zi, uj,
-							 owned (nd));
+							 lms_emit_owned_p (ctx, nd));
 		  nemit += 2;
 		  ct_cut = true;
 		  lms_dump (";; lvx cms:   const trip: leftover counted"
@@ -12450,7 +12518,7 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
 		tail[nd] = lms_place_counted_exit
 			     (bb, nd, after, slots[q].date,
 			      slots[q].iter * 65536 + (int) i, di, cj,
-			      owned (nd));
+			      lms_emit_owned_p (ctx, nd));
 		nemit++;
 		lms_dump (";; lvx cms:   doloop early exit insn=%u iter=%d"
 			      " counter=r%d -> node %d\n", i, slots[q].iter,
@@ -12546,7 +12614,7 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
 		fe->probability = profile_probability::even ();
 	    }
 	  /* As above: an insn of a node LMS does not own carries no group.  */
-	  if (owned (nd))
+	  if (lms_emit_owned_p (ctx, nd))
 	    lms_group_tag (after, nd, slots[q].date,
 			       slots[q].iter * 65536 + (int) i);
 	  tail[nd] = j;
@@ -12640,7 +12708,7 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
 				0))
 	    return false;
 	}
-      if (owned (nd))
+      if (lms_emit_owned_p (ctx, nd))
 	lms_group_tag (uafter, nd, slots[q].date,
 			   slots[q].iter * 65536 + (int) i);
       tail[nd] = c;
@@ -12654,26 +12722,25 @@ lms_emit_pipeline_walk (lms_emit_ctx &c)
 		  " placed in bundles with room, %d bundles added\n",
 		  lms_cex_placed_dec, lms_cex_placed_br,
 		  lms_cex_extra);
-
   return true;
 }
 
 static bool
-lms_emit_pipeline_liveout (lms_emit_ctx &c)
+lms_emit_pipeline_liveout (lms_emit_ctx &ctx)
 {
-  auto &seq = c.seq;
-  auto &slots = c.slots;
-  auto &nodes = c.nodes;
-  auto &blocks = c.blocks;
-  auto &lr = c.lr;
-  auto &avail = c.avail;
-  auto &why = c.why;
-  auto &nnode = c.nnode;
-  auto &nemit = c.nemit;
-  auto &loopback = c.loopback;
-  auto &ctrip = c.ctrip;
-  auto &ct_live_iter = c.ct_live_iter;
-  auto &tail = c.tail;
+  auto &seq = ctx.seq;
+  auto &slots = ctx.slots;
+  auto &nodes = ctx.nodes;
+  auto &blocks = ctx.blocks;
+  auto &lr = ctx.lr;
+  auto &avail = ctx.avail;
+  auto &why = ctx.why;
+  auto &nnode = ctx.nnode;
+  auto &nemit = ctx.nemit;
+  auto &loopback = ctx.loopback;
+  auto &ctrip = ctx.ctrip;
+  auto &ct_live_iter = ctx.ct_live_iter;
+  auto &tail = ctx.tail;
 
   /* THE EPILOGUE COPIES FOR THE LIVE-OUT LIVE RANGES.
 
@@ -12939,16 +13006,16 @@ lms_emit_pipeline_liveout (lms_emit_ctx &c)
 }
 
 static bool
-lms_emit_pipeline_entry (lms_emit_ctx &c)
+lms_emit_pipeline_entry (lms_emit_ctx &ctx)
 {
-  auto &site = c.site;
-  auto &seq = c.seq;
-  auto &blocks = c.blocks;
-  auto &lr = c.lr;
-  auto &avail = c.avail;
-  auto &why = c.why;
-  auto &nnode = c.nnode;
-  auto &nemit = c.nemit;
+  auto &site = ctx.site;
+  auto &seq = ctx.seq;
+  auto &blocks = ctx.blocks;
+  auto &lr = ctx.lr;
+  auto &avail = ctx.avail;
+  auto &why = ctx.why;
+  auto &nnode = ctx.nnode;
+  auto &nemit = ctx.nemit;
 
   /* THE ENTRY-SIDE RECONCILIATION.
 
@@ -13147,30 +13214,30 @@ lms_emit_pipeline_entry (lms_emit_ctx &c)
 }
 
 static bool
-lms_emit_pipeline_hwloop (lms_emit_ctx &c)
+lms_emit_pipeline_hwloop (lms_emit_ctx &ctx)
 {
-  auto &site = c.site;
-  auto &seq = c.seq;
-  auto &slots = c.slots;
-  auto &nodes = c.nodes;
-  auto &blocks = c.blocks;
-  auto &lr = c.lr;
-  auto &why = c.why;
-  auto &hk = c.hk;
-  auto &nnode = c.nnode;
-  auto &nemit = c.nemit;
-  auto &loopback = c.loopback;
-  auto &hwkern = c.hwkern;
-  auto &kfirst = c.kfirst;
-  auto &mainep = c.mainep;
-  auto &ctrip = c.ctrip;
-  auto &ct_nohw = c.ct_nohw;
-  auto &ct_T = c.ct_T;
-  auto &hwreg = c.hwreg;
-  auto &hw_sbb = c.hw_sbb;
-  auto &hw_kbb = c.hw_kbb;
-  auto &hw_last = c.hw_last;
-  auto &order = c.order;
+  auto &site = ctx.site;
+  auto &seq = ctx.seq;
+  auto &slots = ctx.slots;
+  auto &nodes = ctx.nodes;
+  auto &blocks = ctx.blocks;
+  auto &lr = ctx.lr;
+  auto &why = ctx.why;
+  auto &hk = ctx.hk;
+  auto &nnode = ctx.nnode;
+  auto &nemit = ctx.nemit;
+  auto &loopback = ctx.loopback;
+  auto &hwkern = ctx.hwkern;
+  auto &kfirst = ctx.kfirst;
+  auto &mainep = ctx.mainep;
+  auto &ctrip = ctx.ctrip;
+  auto &ct_nohw = ctx.ct_nohw;
+  auto &ct_T = ctx.ct_T;
+  auto &hwreg = ctx.hwreg;
+  auto &hw_sbb = ctx.hw_sbb;
+  auto &hw_kbb = ctx.hw_kbb;
+  auto &hw_last = ctx.hw_last;
+  auto &order = ctx.order;
 
   /* THE HARDWARE LOOP ITSELF: the exit-free copy of the kernel, and the two
      blocks around it, continued from ROUNDING DOWN above.
@@ -13501,20 +13568,20 @@ lms_emit_pipeline_hwloop (lms_emit_ctx &c)
 }
 
 static bool
-lms_emit_pipeline_finish (lms_emit_ctx &c)
+lms_emit_pipeline_finish (lms_emit_ctx &ctx)
 {
-  auto &seq = c.seq;
-  auto &slots = c.slots;
-  auto &nodes = c.nodes;
-  auto &blocks = c.blocks;
-  auto &nemit_out = c.nemit_out;
-  auto &why = c.why;
-  auto &nnode = c.nnode;
-  auto &nemit = c.nemit;
-  auto &hw_sbb = c.hw_sbb;
-  auto &hw_kbb = c.hw_kbb;
-  auto &hw_last = c.hw_last;
-  auto &order = c.order;
+  auto &seq = ctx.seq;
+  auto &slots = ctx.slots;
+  auto &nodes = ctx.nodes;
+  auto &blocks = ctx.blocks;
+  auto &nemit_out = ctx.nemit_out;
+  auto &why = ctx.why;
+  auto &nnode = ctx.nnode;
+  auto &nemit = ctx.nemit;
+  auto &hw_sbb = ctx.hw_sbb;
+  auto &hw_kbb = ctx.hw_kbb;
+  auto &hw_last = ctx.hw_last;
+  auto &order = ctx.order;
 
   /* THE INSTANCE SET EACH BLOCK RECEIVED, printed so that what EXECUTES can
      be traced against the plan rather than reasoned about.
@@ -13609,6 +13676,12 @@ lms_emit_pipeline (const struct lms_site *site,
   lms_emit_ctx c (site, seq, slots, nodes, blocks, lr, avail, nemit_out, why, hk, hwres);
 
   if (!lms_emit_pipeline_pre (c))
+    return false;
+  if (!lms_emit_pipeline_guards (c))
+    return false;
+  if (!lms_emit_pipeline_scan (c))
+    return false;
+  if (!lms_emit_pipeline_refusals (c))
     return false;
   if (!lms_emit_pipeline_walk (c))
     return false;
@@ -16144,16 +16217,16 @@ struct lms_loop_ctx
 };
 
 static bool
-lms_pipeline_loop_graph (lms_loop_ctx &c)
+lms_pipeline_loop_graph (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &body = c.body;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &height = c.height;
-  auto &dropped_safelen = c.dropped_safelen;
-  auto &lrdropped = c.lrdropped;
-  auto &prop = c.prop;
+  auto &loop = ctx.loop;
+  auto &body = ctx.body;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &height = ctx.height;
+  auto &dropped_safelen = ctx.dropped_safelen;
+  auto &lrdropped = ctx.lrdropped;
+  auto &prop = ctx.prop;
 
 
   /* THE TIED COPIES GO IN BEFORE THE GRAPH.  Their resource
@@ -16243,26 +16316,26 @@ lms_pipeline_loop_graph (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_bounds (lms_loop_ctx &c)
+lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &body = c.body;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &height = c.height;
-  auto &losplit_applied = c.losplit_applied;
-  auto &prop = c.prop;
-  auto &m = c.m;
-  auto &r = c.r;
-  auto &k = c.k;
-  auto &crit = c.crit;
-  auto &delta = c.delta;
-  auto &lower = c.lower;
-  auto &rdem = c.rdem;
-  auto &tight_name = c.tight_name;
-  auto &tight_dem = c.tight_dem;
-  auto &tight_cap = c.tight_cap;
-  auto &tight_frac = c.tight_frac;
+  auto &loop = ctx.loop;
+  auto &body = ctx.body;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &height = ctx.height;
+  auto &losplit_applied = ctx.losplit_applied;
+  auto &prop = ctx.prop;
+  auto &m = ctx.m;
+  auto &r = ctx.r;
+  auto &k = ctx.k;
+  auto &crit = ctx.crit;
+  auto &delta = ctx.delta;
+  auto &lower = ctx.lower;
+  auto &rdem = ctx.rdem;
+  auto &tight_name = ctx.tight_name;
+  auto &tight_dem = ctx.tight_dem;
+  auto &tight_cap = ctx.tight_cap;
+  auto &tight_frac = ctx.tight_frac;
 
   /* IS THIS LOOP A HARDWARE LOOP?  Set before the bounds, because ResMII is the
      first thing that reads it.  Cleared on every exit from this function, so no
@@ -16397,44 +16470,44 @@ lms_pipeline_loop_bounds (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_unfold_gain (lms_loop_ctx &c)
+lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &body = c.body;
-  auto &seq = c.seq;
-  auto &k = c.k;
-  auto &lower = c.lower;
-  auto &rdem = c.rdem;
-  auto &uroll = c.uroll;
-  auto &ugain = c.ugain;
-  auto &ucoal = c.ucoal;
-  auto &uwide = c.uwide;
-  auto &ufits = c.ufits;
-  auto &ufitsno = c.ufitsno;
-  auto &ufitsunk = c.ufitsunk;
-  auto &ufwhy_nomem = c.ufwhy_nomem;
-  auto &ufwhy_two = c.ufwhy_two;
-  auto &ufwhy_size = c.ufwhy_size;
-  auto &ufwhy_base = c.ufwhy_base;
-  auto &ufwhy_addr = c.ufwhy_addr;
-  auto &ufwhy_addr_plus = c.ufwhy_addr_plus;
-  auto &ufwhy_base_scaled = c.ufwhy_base_scaled;
-  auto &umins = c.umins;
-  auto &umdels = c.umdels;
-  auto &umwhy = c.umwhy;
-  auto &ulimstep = c.ulimstep;
-  auto &ulimwhy = c.ulimwhy;
-  auto &uroundwhy = c.uroundwhy;
-  auto &ubasereg = c.ubasereg;
-  auto &ubndreg = c.ubndreg;
-  auto &ufbasecode = c.ufbasecode;
-  auto &ufbasecodes = c.ufbasecodes;
-  auto &ufbuild = c.ufbuild;
-  auto &ufbcoll = c.ufbcoll;
-  auto &ufbforeign = c.ufbforeign;
-  auto &ufbwhy = c.ufbwhy;
-  auto &ubind_name = c.ubind_name;
-  auto &ulsu = c.ulsu;
+  auto &loop = ctx.loop;
+  auto &body = ctx.body;
+  auto &seq = ctx.seq;
+  auto &k = ctx.k;
+  auto &lower = ctx.lower;
+  auto &rdem = ctx.rdem;
+  auto &uroll = ctx.uroll;
+  auto &ugain = ctx.ugain;
+  auto &ucoal = ctx.ucoal;
+  auto &uwide = ctx.uwide;
+  auto &ufits = ctx.ufits;
+  auto &ufitsno = ctx.ufitsno;
+  auto &ufitsunk = ctx.ufitsunk;
+  auto &ufwhy_nomem = ctx.ufwhy_nomem;
+  auto &ufwhy_two = ctx.ufwhy_two;
+  auto &ufwhy_size = ctx.ufwhy_size;
+  auto &ufwhy_base = ctx.ufwhy_base;
+  auto &ufwhy_addr = ctx.ufwhy_addr;
+  auto &ufwhy_addr_plus = ctx.ufwhy_addr_plus;
+  auto &ufwhy_base_scaled = ctx.ufwhy_base_scaled;
+  auto &umins = ctx.umins;
+  auto &umdels = ctx.umdels;
+  auto &umwhy = ctx.umwhy;
+  auto &ulimstep = ctx.ulimstep;
+  auto &ulimwhy = ctx.ulimwhy;
+  auto &uroundwhy = ctx.uroundwhy;
+  auto &ubasereg = ctx.ubasereg;
+  auto &ubndreg = ctx.ubndreg;
+  auto &ufbasecode = ctx.ufbasecode;
+  auto &ufbasecodes = ctx.ufbasecodes;
+  auto &ufbuild = ctx.ufbuild;
+  auto &ufbcoll = ctx.ufbcoll;
+  auto &ufbforeign = ctx.ufbforeign;
+  auto &ufbwhy = ctx.ufbwhy;
+  auto &ubind_name = ctx.ubind_name;
+  auto &ulsu = ctx.ulsu;
 
   /* WOULD UNROLLING LOWER THE II PER ITERATION?
      MEASUREMENT ONLY: this decides nothing, it sizes the opportunity.
@@ -16732,34 +16805,34 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_ladder (lms_loop_ctx &c)
+lms_pipeline_loop_ladder (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &body = c.body;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &height = c.height;
-  auto &m = c.m;
-  auto &crit = c.crit;
-  auto &delta = c.delta;
-  auto &lower = c.lower;
-  auto &sigma = c.sigma;
-  auto &found = c.found;
-  auto &last_bad = c.last_bad;
-  auto &passes = c.passes;
-  auto &first_ii = c.first_ii;
-  auto &eng = c.eng;
-  auto &prob = c.prob;
-  auto &exitbb = c.exitbb;
-  auto &exitlive = c.exitlive;
-  auto &uguardwhy = c.uguardwhy;
-  auto &uguardn = c.uguardn;
-  auto &uguardok = c.uguardok;
-  auto &est = c.est;
-  auto &found_borrowing = c.found_borrowing;
-  auto &top_ii = c.top_ii;
-  auto &hw = c.hw;
-  auto &loopdo = c.loopdo;
+  auto &loop = ctx.loop;
+  auto &body = ctx.body;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &height = ctx.height;
+  auto &m = ctx.m;
+  auto &crit = ctx.crit;
+  auto &delta = ctx.delta;
+  auto &lower = ctx.lower;
+  auto &sigma = ctx.sigma;
+  auto &found = ctx.found;
+  auto &last_bad = ctx.last_bad;
+  auto &passes = ctx.passes;
+  auto &first_ii = ctx.first_ii;
+  auto &eng = ctx.eng;
+  auto &prob = ctx.prob;
+  auto &exitbb = ctx.exitbb;
+  auto &exitlive = ctx.exitlive;
+  auto &uguardwhy = ctx.uguardwhy;
+  auto &uguardn = ctx.uguardn;
+  auto &uguardok = ctx.uguardok;
+  auto &est = ctx.est;
+  auto &found_borrowing = ctx.found_borrowing;
+  auto &top_ii = ctx.top_ii;
+  auto &hw = ctx.hw;
+  auto &loopdo = ctx.loopdo;
 
 
   /* At each candidate II, spend the SWO budget before moving on.  A budget
@@ -16968,60 +17041,60 @@ lms_pipeline_loop_ladder (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_unfold (lms_loop_ctx &c)
+lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &body = c.body;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &dropped_safelen = c.dropped_safelen;
-  auto &r = c.r;
-  auto &k = c.k;
-  auto &uroll = c.uroll;
-  auto &ugain = c.ugain;
-  auto &ubndreg = c.ubndreg;
-  auto &ufbwhy = c.ufbwhy;
-  auto &found = c.found;
-  auto &eng = c.eng;
-  auto &prob = c.prob;
-  auto &exitlive = c.exitlive;
-  auto &uguardwhy = c.uguardwhy;
-  auto &uguardok = c.uguardok;
-  auto &ltunref = c.ltunref;
-  auto &ufii = c.ufii;
-  auto &ufiir = c.ufiir;
-  auto &ufu = c.ufu;
-  auto &ufspan = c.ufspan;
-  auto &ufrspan = c.ufrspan;
-  auto &ufiiwhy = c.ufiiwhy;
-  auto &ufiirwhy = c.ufiirwhy;
-  auto &uladu = c.uladu;
-  auto &uladii = c.uladii;
-  auto &ulad1 = c.ulad1;
-  auto &ulad2 = c.ulad2;
-  auto &ulad4 = c.ulad4;
-  auto &uladwhy = c.uladwhy;
-  auto &ufactor = c.ufactor;
-  auto &uremneed = c.uremneed;
-  auto &ufactorwhy = c.ufactorwhy;
-  auto &uplanok = c.uplanok;
-  auto &uplanwhy = c.uplanwhy;
-  auto &uplanslots = c.uplanslots;
-  auto &uplanblocks = c.uplanblocks;
-  auto &uplanexep = c.uplanexep;
-  auto &uplankun = c.uplankun;
-  auto &uladundec = c.uladundec;
-  auto &ufreeu = c.ufreeu;
-  auto &utripn = c.utripn;
-  auto &utripcode = c.utripcode;
-  auto &utrip = c.utrip;
-  auto &uexits = c.uexits;
-  auto &utripdiv = c.utripdiv;
-  auto &utwas = c.utwas;
-  auto &utnow = c.utnow;
-  auto &utdivwhy = c.utdivwhy;
-  auto &unodes = c.unodes;
-  auto &uguardregs = c.uguardregs;
+  auto &loop = ctx.loop;
+  auto &body = ctx.body;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &dropped_safelen = ctx.dropped_safelen;
+  auto &r = ctx.r;
+  auto &k = ctx.k;
+  auto &uroll = ctx.uroll;
+  auto &ugain = ctx.ugain;
+  auto &ubndreg = ctx.ubndreg;
+  auto &ufbwhy = ctx.ufbwhy;
+  auto &found = ctx.found;
+  auto &eng = ctx.eng;
+  auto &prob = ctx.prob;
+  auto &exitlive = ctx.exitlive;
+  auto &uguardwhy = ctx.uguardwhy;
+  auto &uguardok = ctx.uguardok;
+  auto &ltunref = ctx.ltunref;
+  auto &ufii = ctx.ufii;
+  auto &ufiir = ctx.ufiir;
+  auto &ufu = ctx.ufu;
+  auto &ufspan = ctx.ufspan;
+  auto &ufrspan = ctx.ufrspan;
+  auto &ufiiwhy = ctx.ufiiwhy;
+  auto &ufiirwhy = ctx.ufiirwhy;
+  auto &uladu = ctx.uladu;
+  auto &uladii = ctx.uladii;
+  auto &ulad1 = ctx.ulad1;
+  auto &ulad2 = ctx.ulad2;
+  auto &ulad4 = ctx.ulad4;
+  auto &uladwhy = ctx.uladwhy;
+  auto &ufactor = ctx.ufactor;
+  auto &uremneed = ctx.uremneed;
+  auto &ufactorwhy = ctx.ufactorwhy;
+  auto &uplanok = ctx.uplanok;
+  auto &uplanwhy = ctx.uplanwhy;
+  auto &uplanslots = ctx.uplanslots;
+  auto &uplanblocks = ctx.uplanblocks;
+  auto &uplanexep = ctx.uplanexep;
+  auto &uplankun = ctx.uplankun;
+  auto &uladundec = ctx.uladundec;
+  auto &ufreeu = ctx.ufreeu;
+  auto &utripn = ctx.utripn;
+  auto &utripcode = ctx.utripcode;
+  auto &utrip = ctx.utrip;
+  auto &uexits = ctx.uexits;
+  auto &utripdiv = ctx.utripdiv;
+  auto &utwas = ctx.utwas;
+  auto &utnow = ctx.utnow;
+  auto &utdivwhy = ctx.utdivwhy;
+  auto &unodes = ctx.unodes;
+  auto &uguardregs = ctx.uguardregs;
 
   /* WHAT WOULD UNFOLDING ACTUALLY BUY?  MEASUREMENT ONLY -- it schedules a
      graph it never emits.
@@ -17643,44 +17716,44 @@ lms_pipeline_loop_unfold (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_shape (lms_loop_ctx &c)
+lms_pipeline_loop_shape (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &dropped_safelen = c.dropped_safelen;
-  auto &sigma = c.sigma;
-  auto &found = c.found;
-  auto &lo = c.lo;
-  auto &hi = c.hi;
-  auto &hilat = c.hilat;
-  auto &span = c.span;
-  auto &spanlat = c.spanlat;
-  auto &nstages = c.nstages;
-  auto &nstageslat = c.nstageslat;
-  auto &drop_ok = c.drop_ok;
-  auto &emptycyc = c.emptycyc;
-  auto &bs = c.bs;
-  auto &preps = c.preps;
-  auto &mvemax = c.mvemax;
-  auto &mvep2 = c.mvep2;
-  auto &mven = c.mven;
-  auto &mvetop = c.mvetop;
-  auto &mve2nd = c.mve2nd;
-  auto &mveregs = c.mveregs;
-  auto &sp_def = c.sp_def;
-  auto &sp_lat = c.sp_lat;
-  auto &sp_last = c.sp_last;
-  auto &sp_deg = c.sp_deg;
-  auto &sp_nregs = c.sp_nregs;
-  auto &sp_ec = c.sp_ec;
-  auto &mvelcm = c.mvelcm;
-  auto &mvelcm_overflow = c.mvelcm_overflow;
-  auto &bodydef = c.bodydef;
-  auto &spec = c.spec;
-  auto &spec_insns = c.spec_insns;
-  auto &spec_mems = c.spec_mems;
-  auto &staged = c.staged;
+  auto &loop = ctx.loop;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &dropped_safelen = ctx.dropped_safelen;
+  auto &sigma = ctx.sigma;
+  auto &found = ctx.found;
+  auto &lo = ctx.lo;
+  auto &hi = ctx.hi;
+  auto &hilat = ctx.hilat;
+  auto &span = ctx.span;
+  auto &spanlat = ctx.spanlat;
+  auto &nstages = ctx.nstages;
+  auto &nstageslat = ctx.nstageslat;
+  auto &drop_ok = ctx.drop_ok;
+  auto &emptycyc = ctx.emptycyc;
+  auto &bs = ctx.bs;
+  auto &preps = ctx.preps;
+  auto &mvemax = ctx.mvemax;
+  auto &mvep2 = ctx.mvep2;
+  auto &mven = ctx.mven;
+  auto &mvetop = ctx.mvetop;
+  auto &mve2nd = ctx.mve2nd;
+  auto &mveregs = ctx.mveregs;
+  auto &sp_def = ctx.sp_def;
+  auto &sp_lat = ctx.sp_lat;
+  auto &sp_last = ctx.sp_last;
+  auto &sp_deg = ctx.sp_deg;
+  auto &sp_nregs = ctx.sp_nregs;
+  auto &sp_ec = ctx.sp_ec;
+  auto &mvelcm = ctx.mvelcm;
+  auto &mvelcm_overflow = ctx.mvelcm_overflow;
+  auto &bodydef = ctx.bodydef;
+  auto &spec = ctx.spec;
+  auto &spec_insns = ctx.spec_insns;
+  auto &spec_mems = ctx.spec_mems;
+  auto &staged = ctx.staged;
 
   /* SPAN is the ACHIEVED schedule's extent, which can exceed M when resources
      forced stretching; M is its dependence-only lower bound.  nstages counts
@@ -17928,32 +18001,32 @@ lms_pipeline_loop_shape (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_pressure (lms_loop_ctx &c)
+lms_pipeline_loop_pressure (lms_loop_ctx &ctx)
 {
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &sigma = c.sigma;
-  auto &found = c.found;
-  auto &exitlive = c.exitlive;
-  auto &lo = c.lo;
-  auto &sp_def = c.sp_def;
-  auto &sp_lat = c.sp_lat;
-  auto &sp_last = c.sp_last;
-  auto &sp_deg = c.sp_deg;
-  auto &sp_nregs = c.sp_nregs;
-  auto &sp_ec = c.sp_ec;
-  auto &maxsig = c.maxsig;
-  auto &mvepress = c.mvepress;
-  auto &mvesplit0 = c.mvesplit0;
-  auto &mvesplit = c.mvesplit;
-  auto &mvesplitr = c.mvesplitr;
-  auto &mvesplitx = c.mvesplitx;
-  auto &mvenospl = c.mvenospl;
-  auto &mvewide = c.mvewide;
-  auto &mvewidemax = c.mvewidemax;
-  auto &mvecatdq = c.mvecatdq;
-  auto &mveregsx = c.mveregsx;
-  auto &igec = c.igec;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &sigma = ctx.sigma;
+  auto &found = ctx.found;
+  auto &exitlive = ctx.exitlive;
+  auto &lo = ctx.lo;
+  auto &sp_def = ctx.sp_def;
+  auto &sp_lat = ctx.sp_lat;
+  auto &sp_last = ctx.sp_last;
+  auto &sp_deg = ctx.sp_deg;
+  auto &sp_nregs = ctx.sp_nregs;
+  auto &sp_ec = ctx.sp_ec;
+  auto &maxsig = ctx.maxsig;
+  auto &mvepress = ctx.mvepress;
+  auto &mvesplit0 = ctx.mvesplit0;
+  auto &mvesplit = ctx.mvesplit;
+  auto &mvesplitr = ctx.mvesplitr;
+  auto &mvesplitx = ctx.mvesplitx;
+  auto &mvenospl = ctx.mvenospl;
+  auto &mvewide = ctx.mvewide;
+  auto &mvewidemax = ctx.mvewidemax;
+  auto &mvecatdq = ctx.mvecatdq;
+  auto &mveregsx = ctx.mveregsx;
+  auto &igec = ctx.igec;
 
   /* REGISTER PRESSURE of the modulo kernel: MaxLive, in registers.  The name
      count is not a useful measure; what counts is pressure and
@@ -18248,44 +18321,44 @@ lms_pipeline_loop_pressure (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_colour (lms_loop_ctx &c)
+lms_pipeline_loop_colour (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &prop = c.prop;
-  auto &sigma = c.sigma;
-  auto &found = c.found;
-  auto &lo = c.lo;
-  auto &nstages = c.nstages;
-  auto &spec_insns = c.spec_insns;
-  auto &spec_mems = c.spec_mems;
-  auto &ignodes = c.ignodes;
-  auto &igedges = c.igedges;
-  auto &igmaxsq = c.igmaxsq;
-  auto &igspill = c.igspill;
-  auto &igperiod = c.igperiod;
-  auto &igkunroll = c.igkunroll;
-  auto &igmaxreg = c.igmaxreg;
-  auto &igassigned = c.igassigned;
-  auto &igpinned = c.igpinned;
-  auto &igpinfail = c.igpinfail;
-  auto &igfreeregs = c.igfreeregs;
-  auto &q_def = c.q_def;
-  auto &q_last = c.q_last;
-  auto &q_deg = c.q_deg;
-  auto &q_nr = c.q_nr;
-  auto &q_ec = c.q_ec;
-  auto &q_own = c.q_own;
-  auto &q_regno = c.q_regno;
-  auto &q_uf = c.q_uf;
-  auto &av = c.av;
-  auto &an = c.an;
-  auto &ar = c.ar;
-  auto &plkun = c.plkun;
-  auto &plclaimed = c.plclaimed;
-  auto &negotiated = c.negotiated;
-  auto &emittable = c.emittable;
+  auto &loop = ctx.loop;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &prop = ctx.prop;
+  auto &sigma = ctx.sigma;
+  auto &found = ctx.found;
+  auto &lo = ctx.lo;
+  auto &nstages = ctx.nstages;
+  auto &spec_insns = ctx.spec_insns;
+  auto &spec_mems = ctx.spec_mems;
+  auto &ignodes = ctx.ignodes;
+  auto &igedges = ctx.igedges;
+  auto &igmaxsq = ctx.igmaxsq;
+  auto &igspill = ctx.igspill;
+  auto &igperiod = ctx.igperiod;
+  auto &igkunroll = ctx.igkunroll;
+  auto &igmaxreg = ctx.igmaxreg;
+  auto &igassigned = ctx.igassigned;
+  auto &igpinned = ctx.igpinned;
+  auto &igpinfail = ctx.igpinfail;
+  auto &igfreeregs = ctx.igfreeregs;
+  auto &q_def = ctx.q_def;
+  auto &q_last = ctx.q_last;
+  auto &q_deg = ctx.q_deg;
+  auto &q_nr = ctx.q_nr;
+  auto &q_ec = ctx.q_ec;
+  auto &q_own = ctx.q_own;
+  auto &q_regno = ctx.q_regno;
+  auto &q_uf = ctx.q_uf;
+  auto &av = ctx.av;
+  auto &an = ctx.an;
+  auto &ar = ctx.ar;
+  auto &plkun = ctx.plkun;
+  auto &plclaimed = ctx.plclaimed;
+  auto &negotiated = ctx.negotiated;
+  auto &emittable = ctx.emittable;
 
   /* The report asks for the ASSIGNMENT, not only the feasibility answer.
      IGMAXREG is the highest register it needed and IGASSIGNED how many of
@@ -18584,22 +18657,22 @@ lms_pipeline_loop_colour (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_plan (lms_loop_ctx &c)
+lms_pipeline_loop_plan (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &sigma = c.sigma;
-  auto &found = c.found;
-  auto &nstages = c.nstages;
-  auto &pl = c.pl;
-  auto &plslots = c.plslots;
-  auto &plnodes = c.plnodes;
-  auto &plkun = c.plkun;
-  auto &slundef = c.slundef;
-  auto &slorder = c.slorder;
-  auto &slpaths = c.slpaths;
-  auto &slok = c.slok;
+  auto &loop = ctx.loop;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &sigma = ctx.sigma;
+  auto &found = ctx.found;
+  auto &nstages = ctx.nstages;
+  auto &pl = ctx.pl;
+  auto &plslots = ctx.plslots;
+  auto &plnodes = ctx.plnodes;
+  auto &plkun = ctx.plkun;
+  auto &slundef = ctx.slundef;
+  auto &slorder = ctx.slorder;
+  auto &slpaths = ctx.slpaths;
+  auto &slok = ctx.slok;
 
   lms_build_plan (seq, sigma, found, plkun,
 		      nstages, loop->num_nodes, &pl, &plslots, &plnodes);
@@ -18666,69 +18739,69 @@ lms_pipeline_loop_plan (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_rename (lms_loop_ctx &c)
+lms_pipeline_loop_rename (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &body = c.body;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &lrdropped = c.lrdropped;
-  auto &prop = c.prop;
-  auto &sigma = c.sigma;
-  auto &found = c.found;
-  auto &lo = c.lo;
-  auto &q_def = c.q_def;
-  auto &q_last = c.q_last;
-  auto &q_nr = c.q_nr;
-  auto &q_ec = c.q_ec;
-  auto &q_own = c.q_own;
-  auto &q_regno = c.q_regno;
-  auto &q_uf = c.q_uf;
-  auto &av = c.av;
-  auto &an = c.an;
-  auto &ar = c.ar;
-  auto &plslots = c.plslots;
-  auto &rnsubst = c.rnsubst;
-  auto &rnfail = c.rnfail;
-  auto &rnok = c.rnok;
-  auto &tnclass = c.tnclass;
-  auto &tnmerged = c.tnmerged;
-  auto &tbiggest = c.tbiggest;
-  auto &torphan = c.torphan;
-  auto &cgliveout_renamed = c.cgliveout_renamed;
-  auto &cgambig_classes = c.cgambig_classes;
-  auto &liveout = c.liveout;
-  auto &cmaxreg = c.cmaxreg;
-  auto &cassigned = c.cassigned;
-  auto &cnodes = c.cnodes;
-  auto &cedges = c.cedges;
-  auto &ckunroll = c.ckunroll;
-  auto &cgpasses = c.cgpasses;
-  auto &cgpinned = c.cgpinned;
-  auto &cgsurv = c.cgsurv;
-  auto &cgperiod = c.cgperiod;
-  auto &cglife = c.cglife;
-  auto &cgnames = c.cgnames;
-  auto &cgocc = c.cgocc;
-  auto &cgconf = c.cgconf;
-  auto &cgunseen = c.cgunseen;
-  auto &cgambig = c.cgambig;
-  auto &cgunass = c.cgunass;
-  auto &cgmisal = c.cgmisal;
-  auto &cgnondiv = c.cgnondiv;
-  auto &cgresv2 = c.cgresv2;
-  auto &cgclash2 = c.cgclash2;
-  auto &cgi2c = c.cgi2c;
-  auto &cgcregno = c.cgcregno;
-  auto &cgav = c.cgav;
-  auto &cgan = c.cgan;
-  auto &cgar = c.cgar;
-  auto &adshort = c.adshort;
-  auto &adpair = c.adpair;
-  auto &ada = c.ada;
-  auto &adb = c.adb;
-  auto &adc = c.adc;
-  auto &adok = c.adok;
+  auto &loop = ctx.loop;
+  auto &body = ctx.body;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &lrdropped = ctx.lrdropped;
+  auto &prop = ctx.prop;
+  auto &sigma = ctx.sigma;
+  auto &found = ctx.found;
+  auto &lo = ctx.lo;
+  auto &q_def = ctx.q_def;
+  auto &q_last = ctx.q_last;
+  auto &q_nr = ctx.q_nr;
+  auto &q_ec = ctx.q_ec;
+  auto &q_own = ctx.q_own;
+  auto &q_regno = ctx.q_regno;
+  auto &q_uf = ctx.q_uf;
+  auto &av = ctx.av;
+  auto &an = ctx.an;
+  auto &ar = ctx.ar;
+  auto &plslots = ctx.plslots;
+  auto &rnsubst = ctx.rnsubst;
+  auto &rnfail = ctx.rnfail;
+  auto &rnok = ctx.rnok;
+  auto &tnclass = ctx.tnclass;
+  auto &tnmerged = ctx.tnmerged;
+  auto &tbiggest = ctx.tbiggest;
+  auto &torphan = ctx.torphan;
+  auto &cgliveout_renamed = ctx.cgliveout_renamed;
+  auto &cgambig_classes = ctx.cgambig_classes;
+  auto &liveout = ctx.liveout;
+  auto &cmaxreg = ctx.cmaxreg;
+  auto &cassigned = ctx.cassigned;
+  auto &cnodes = ctx.cnodes;
+  auto &cedges = ctx.cedges;
+  auto &ckunroll = ctx.ckunroll;
+  auto &cgpasses = ctx.cgpasses;
+  auto &cgpinned = ctx.cgpinned;
+  auto &cgsurv = ctx.cgsurv;
+  auto &cgperiod = ctx.cgperiod;
+  auto &cglife = ctx.cglife;
+  auto &cgnames = ctx.cgnames;
+  auto &cgocc = ctx.cgocc;
+  auto &cgconf = ctx.cgconf;
+  auto &cgunseen = ctx.cgunseen;
+  auto &cgambig = ctx.cgambig;
+  auto &cgunass = ctx.cgunass;
+  auto &cgmisal = ctx.cgmisal;
+  auto &cgnondiv = ctx.cgnondiv;
+  auto &cgresv2 = ctx.cgresv2;
+  auto &cgclash2 = ctx.cgclash2;
+  auto &cgi2c = ctx.cgi2c;
+  auto &cgcregno = ctx.cgcregno;
+  auto &cgav = ctx.cgav;
+  auto &cgan = ctx.cgan;
+  auto &cgar = ctx.cgar;
+  auto &adshort = ctx.adshort;
+  auto &adpair = ctx.adpair;
+  auto &ada = ctx.ada;
+  auto &adb = ctx.adb;
+  auto &adc = ctx.adc;
+  auto &adok = ctx.adok;
 
   /* THE RENAME UNIT IS THE CLASS, NOT THE VALUE.
 
@@ -19241,32 +19314,32 @@ lms_pipeline_loop_rename (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_emit (lms_loop_ctx &c)
+lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &body = c.body;
-  auto &seq = c.seq;
-  auto &dropped_safelen = c.dropped_safelen;
-  auto &losplit_applied = c.losplit_applied;
-  auto &prop = c.prop;
-  auto &sigma = c.sigma;
-  auto &found = c.found;
-  auto &loopdo = c.loopdo;
-  auto &lo = c.lo;
-  auto &nstages = c.nstages;
-  auto &nstageslat = c.nstageslat;
-  auto &drop_ok = c.drop_ok;
-  auto &pl = c.pl;
-  auto &plslots = c.plslots;
-  auto &plnodes = c.plnodes;
-  auto &plkun = c.plkun;
-  auto &plclaimed = c.plclaimed;
-  auto &rnok = c.rnok;
-  auto &liveout = c.liveout;
-  auto &cgocc = c.cgocc;
-  auto &adok = c.adok;
-  auto &xlcap = c.xlcap;
-  auto &dem = c.dem;
+  auto &loop = ctx.loop;
+  auto &body = ctx.body;
+  auto &seq = ctx.seq;
+  auto &dropped_safelen = ctx.dropped_safelen;
+  auto &losplit_applied = ctx.losplit_applied;
+  auto &prop = ctx.prop;
+  auto &sigma = ctx.sigma;
+  auto &found = ctx.found;
+  auto &loopdo = ctx.loopdo;
+  auto &lo = ctx.lo;
+  auto &nstages = ctx.nstages;
+  auto &nstageslat = ctx.nstageslat;
+  auto &drop_ok = ctx.drop_ok;
+  auto &pl = ctx.pl;
+  auto &plslots = ctx.plslots;
+  auto &plnodes = ctx.plnodes;
+  auto &plkun = ctx.plkun;
+  auto &plclaimed = ctx.plclaimed;
+  auto &rnok = ctx.rnok;
+  auto &liveout = ctx.liveout;
+  auto &cgocc = ctx.cgocc;
+  auto &adok = ctx.adok;
+  auto &xlcap = ctx.xlcap;
+  auto &dem = ctx.dem;
 
   /* THE RESOURCE DEMAND, TAKEN BEFORE ANY EMISSION.
 
@@ -20137,48 +20210,48 @@ lms_pipeline_loop_emit (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_stats (lms_loop_ctx &c)
+lms_pipeline_loop_stats (lms_loop_ctx &ctx)
 {
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &height = c.height;
-  auto &sigma = c.sigma;
-  auto &found = c.found;
-  auto &span = c.span;
-  auto &igspill = c.igspill;
-  auto &dem = c.dem;
-  auto &nlin = c.nlin;
-  auto &nseq = c.nseq;
-  auto &linnodes = c.linnodes;
-  auto &linedges = c.linedges;
-  auto &linsq = c.linsq;
-  auto &linspill = c.linspill;
-  auto &splitok = c.splitok;
-  auto &spillok = c.spillok;
-  auto &cand = c.cand;
-  auto &nsplit = c.nsplit;
-  auto &spl_after = c.spl_after;
-  auto &spl_nodes = c.spl_nodes;
-  auto &spl_before = c.spl_before;
-  auto &nspill = c.nspill;
-  auto &sp_after = c.sp_after;
-  auto &sp_why = c.sp_why;
-  auto &winempty = c.winempty;
-  auto &winfirst = c.winfirst;
-  auto &winmake = c.winmake;
-  auto &mcrl = c.mcrl;
-  auto &mcrlbad = c.mcrlbad;
-  auto &mcrldep = c.mcrldep;
-  auto &mcrlmake = c.mcrlmake;
-  auto &mcrl2 = c.mcrl2;
-  auto &mcrlmake2 = c.mcrlmake2;
-  auto &mcrlnn = c.mcrlnn;
-  auto &mcrlne = c.mcrlne;
-  auto &mcrllife = c.mcrllife;
-  auto &mcrllife2 = c.mcrllife2;
-  auto &mcrlsigma = c.mcrlsigma;
-  auto &pfxops = c.pfxops;
-  auto &pfxshared = c.pfxshared;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &height = ctx.height;
+  auto &sigma = ctx.sigma;
+  auto &found = ctx.found;
+  auto &span = ctx.span;
+  auto &igspill = ctx.igspill;
+  auto &dem = ctx.dem;
+  auto &nlin = ctx.nlin;
+  auto &nseq = ctx.nseq;
+  auto &linnodes = ctx.linnodes;
+  auto &linedges = ctx.linedges;
+  auto &linsq = ctx.linsq;
+  auto &linspill = ctx.linspill;
+  auto &splitok = ctx.splitok;
+  auto &spillok = ctx.spillok;
+  auto &cand = ctx.cand;
+  auto &nsplit = ctx.nsplit;
+  auto &spl_after = ctx.spl_after;
+  auto &spl_nodes = ctx.spl_nodes;
+  auto &spl_before = ctx.spl_before;
+  auto &nspill = ctx.nspill;
+  auto &sp_after = ctx.sp_after;
+  auto &sp_why = ctx.sp_why;
+  auto &winempty = ctx.winempty;
+  auto &winfirst = ctx.winfirst;
+  auto &winmake = ctx.winmake;
+  auto &mcrl = ctx.mcrl;
+  auto &mcrlbad = ctx.mcrlbad;
+  auto &mcrldep = ctx.mcrldep;
+  auto &mcrlmake = ctx.mcrlmake;
+  auto &mcrl2 = ctx.mcrl2;
+  auto &mcrlmake2 = ctx.mcrlmake2;
+  auto &mcrlnn = ctx.mcrlnn;
+  auto &mcrlne = ctx.mcrlne;
+  auto &mcrllife = ctx.mcrllife;
+  auto &mcrllife2 = ctx.mcrllife2;
+  auto &mcrlsigma = ctx.mcrlsigma;
+  auto &pfxops = ctx.pfxops;
+  auto &pfxshared = ctx.pfxshared;
 
   /* LINEAGES over the omega = 0 subgraph, and the interference graph they give
      instead of the one over individual values.  */
@@ -20413,152 +20486,152 @@ lms_pipeline_loop_stats (lms_loop_ctx &c)
 }
 
 static bool
-lms_pipeline_loop_report (lms_loop_ctx &c)
+lms_pipeline_loop_report (lms_loop_ctx &ctx)
 {
-  auto &loop = c.loop;
-  auto &body = c.body;
-  auto &seq = c.seq;
-  auto &arcs = c.arcs;
-  auto &dropped_safelen = c.dropped_safelen;
-  auto &m = c.m;
-  auto &r = c.r;
-  auto &k = c.k;
-  auto &crit = c.crit;
-  auto &delta = c.delta;
-  auto &lower = c.lower;
-  auto &rdem = c.rdem;
-  auto &tight_name = c.tight_name;
-  auto &tight_dem = c.tight_dem;
-  auto &tight_cap = c.tight_cap;
-  auto &uroll = c.uroll;
-  auto &ugain = c.ugain;
-  auto &ucoal = c.ucoal;
-  auto &uwide = c.uwide;
-  auto &ufits = c.ufits;
-  auto &ufitsno = c.ufitsno;
-  auto &ufitsunk = c.ufitsunk;
-  auto &ufwhy_nomem = c.ufwhy_nomem;
-  auto &ufwhy_two = c.ufwhy_two;
-  auto &ufwhy_size = c.ufwhy_size;
-  auto &ufwhy_base = c.ufwhy_base;
-  auto &ufwhy_addr = c.ufwhy_addr;
-  auto &ufwhy_addr_plus = c.ufwhy_addr_plus;
-  auto &ufwhy_base_scaled = c.ufwhy_base_scaled;
-  auto &umins = c.umins;
-  auto &umdels = c.umdels;
-  auto &umwhy = c.umwhy;
-  auto &ulimstep = c.ulimstep;
-  auto &ulimwhy = c.ulimwhy;
-  auto &uroundwhy = c.uroundwhy;
-  auto &ubasereg = c.ubasereg;
-  auto &ubndreg = c.ubndreg;
-  auto &ufbasecodes = c.ufbasecodes;
-  auto &ufbuild = c.ufbuild;
-  auto &ufbcoll = c.ufbcoll;
-  auto &ufbforeign = c.ufbforeign;
-  auto &ufbwhy = c.ufbwhy;
-  auto &ubind_name = c.ubind_name;
-  auto &found = c.found;
-  auto &passes = c.passes;
-  auto &blamed = c.blamed;
-  auto &blamed_cost = c.blamed_cost;
-  auto &hw = c.hw;
-  auto &loopdo = c.loopdo;
-  auto &ltunref = c.ltunref;
-  auto &uladu = c.uladu;
-  auto &uladii = c.uladii;
-  auto &ulad1 = c.ulad1;
-  auto &ulad2 = c.ulad2;
-  auto &ulad4 = c.ulad4;
-  auto &uladwhy = c.uladwhy;
-  auto &ufactor = c.ufactor;
-  auto &uremneed = c.uremneed;
-  auto &ufactorwhy = c.ufactorwhy;
-  auto &uplanok = c.uplanok;
-  auto &uplanwhy = c.uplanwhy;
-  auto &uplanslots = c.uplanslots;
-  auto &uplanblocks = c.uplanblocks;
-  auto &uplanexep = c.uplanexep;
-  auto &utripn = c.utripn;
-  auto &utripcode = c.utripcode;
-  auto &utrip = c.utrip;
-  auto &uexits = c.uexits;
-  auto &utripdiv = c.utripdiv;
-  auto &utwas = c.utwas;
-  auto &utnow = c.utnow;
-  auto &utdivwhy = c.utdivwhy;
-  auto &unodes = c.unodes;
-  auto &uguardregs = c.uguardregs;
-  auto &span = c.span;
-  auto &spanlat = c.spanlat;
-  auto &nstages = c.nstages;
-  auto &drop_ok = c.drop_ok;
-  auto &emptycyc = c.emptycyc;
-  auto &bs = c.bs;
-  auto &preps = c.preps;
-  auto &mvemax = c.mvemax;
-  auto &mvep2 = c.mvep2;
-  auto &mven = c.mven;
-  auto &mvetop = c.mvetop;
-  auto &mve2nd = c.mve2nd;
-  auto &mveregs = c.mveregs;
-  auto &mvelcm = c.mvelcm;
-  auto &mvelcm_overflow = c.mvelcm_overflow;
-  auto &spec = c.spec;
-  auto &staged = c.staged;
-  auto &mvepress = c.mvepress;
-  auto &mvesplit0 = c.mvesplit0;
-  auto &mvesplit = c.mvesplit;
-  auto &mvesplitr = c.mvesplitr;
-  auto &mvesplitx = c.mvesplitx;
-  auto &mvenospl = c.mvenospl;
-  auto &mvewide = c.mvewide;
-  auto &mvewidemax = c.mvewidemax;
-  auto &mvecatdq = c.mvecatdq;
-  auto &mveregsx = c.mveregsx;
-  auto &ignodes = c.ignodes;
-  auto &igedges = c.igedges;
-  auto &igmaxsq = c.igmaxsq;
-  auto &igspill = c.igspill;
-  auto &igperiod = c.igperiod;
-  auto &igkunroll = c.igkunroll;
-  auto &igec = c.igec;
-  auto &igmaxreg = c.igmaxreg;
-  auto &igassigned = c.igassigned;
-  auto &igpinned = c.igpinned;
-  auto &igpinfail = c.igpinfail;
-  auto &igfreeregs = c.igfreeregs;
-  auto &pl = c.pl;
-  auto &nlin = c.nlin;
-  auto &nseq = c.nseq;
-  auto &linnodes = c.linnodes;
-  auto &linedges = c.linedges;
-  auto &linsq = c.linsq;
-  auto &linspill = c.linspill;
-  auto &splitok = c.splitok;
-  auto &spillok = c.spillok;
-  auto &cand = c.cand;
-  auto &nsplit = c.nsplit;
-  auto &spl_after = c.spl_after;
-  auto &spl_before = c.spl_before;
-  auto &nspill = c.nspill;
-  auto &sp_after = c.sp_after;
-  auto &sp_why = c.sp_why;
-  auto &winempty = c.winempty;
-  auto &winmake = c.winmake;
-  auto &mcrl = c.mcrl;
-  auto &mcrlbad = c.mcrlbad;
-  auto &mcrldep = c.mcrldep;
-  auto &mcrlmake = c.mcrlmake;
-  auto &mcrl2 = c.mcrl2;
-  auto &mcrlmake2 = c.mcrlmake2;
-  auto &mcrlnn = c.mcrlnn;
-  auto &mcrlne = c.mcrlne;
-  auto &mcrllife = c.mcrllife;
-  auto &mcrllife2 = c.mcrllife2;
-  auto &mcrlsigma = c.mcrlsigma;
-  auto &pfxops = c.pfxops;
-  auto &pfxshared = c.pfxshared;
+  auto &loop = ctx.loop;
+  auto &body = ctx.body;
+  auto &seq = ctx.seq;
+  auto &arcs = ctx.arcs;
+  auto &dropped_safelen = ctx.dropped_safelen;
+  auto &m = ctx.m;
+  auto &r = ctx.r;
+  auto &k = ctx.k;
+  auto &crit = ctx.crit;
+  auto &delta = ctx.delta;
+  auto &lower = ctx.lower;
+  auto &rdem = ctx.rdem;
+  auto &tight_name = ctx.tight_name;
+  auto &tight_dem = ctx.tight_dem;
+  auto &tight_cap = ctx.tight_cap;
+  auto &uroll = ctx.uroll;
+  auto &ugain = ctx.ugain;
+  auto &ucoal = ctx.ucoal;
+  auto &uwide = ctx.uwide;
+  auto &ufits = ctx.ufits;
+  auto &ufitsno = ctx.ufitsno;
+  auto &ufitsunk = ctx.ufitsunk;
+  auto &ufwhy_nomem = ctx.ufwhy_nomem;
+  auto &ufwhy_two = ctx.ufwhy_two;
+  auto &ufwhy_size = ctx.ufwhy_size;
+  auto &ufwhy_base = ctx.ufwhy_base;
+  auto &ufwhy_addr = ctx.ufwhy_addr;
+  auto &ufwhy_addr_plus = ctx.ufwhy_addr_plus;
+  auto &ufwhy_base_scaled = ctx.ufwhy_base_scaled;
+  auto &umins = ctx.umins;
+  auto &umdels = ctx.umdels;
+  auto &umwhy = ctx.umwhy;
+  auto &ulimstep = ctx.ulimstep;
+  auto &ulimwhy = ctx.ulimwhy;
+  auto &uroundwhy = ctx.uroundwhy;
+  auto &ubasereg = ctx.ubasereg;
+  auto &ubndreg = ctx.ubndreg;
+  auto &ufbasecodes = ctx.ufbasecodes;
+  auto &ufbuild = ctx.ufbuild;
+  auto &ufbcoll = ctx.ufbcoll;
+  auto &ufbforeign = ctx.ufbforeign;
+  auto &ufbwhy = ctx.ufbwhy;
+  auto &ubind_name = ctx.ubind_name;
+  auto &found = ctx.found;
+  auto &passes = ctx.passes;
+  auto &blamed = ctx.blamed;
+  auto &blamed_cost = ctx.blamed_cost;
+  auto &hw = ctx.hw;
+  auto &loopdo = ctx.loopdo;
+  auto &ltunref = ctx.ltunref;
+  auto &uladu = ctx.uladu;
+  auto &uladii = ctx.uladii;
+  auto &ulad1 = ctx.ulad1;
+  auto &ulad2 = ctx.ulad2;
+  auto &ulad4 = ctx.ulad4;
+  auto &uladwhy = ctx.uladwhy;
+  auto &ufactor = ctx.ufactor;
+  auto &uremneed = ctx.uremneed;
+  auto &ufactorwhy = ctx.ufactorwhy;
+  auto &uplanok = ctx.uplanok;
+  auto &uplanwhy = ctx.uplanwhy;
+  auto &uplanslots = ctx.uplanslots;
+  auto &uplanblocks = ctx.uplanblocks;
+  auto &uplanexep = ctx.uplanexep;
+  auto &utripn = ctx.utripn;
+  auto &utripcode = ctx.utripcode;
+  auto &utrip = ctx.utrip;
+  auto &uexits = ctx.uexits;
+  auto &utripdiv = ctx.utripdiv;
+  auto &utwas = ctx.utwas;
+  auto &utnow = ctx.utnow;
+  auto &utdivwhy = ctx.utdivwhy;
+  auto &unodes = ctx.unodes;
+  auto &uguardregs = ctx.uguardregs;
+  auto &span = ctx.span;
+  auto &spanlat = ctx.spanlat;
+  auto &nstages = ctx.nstages;
+  auto &drop_ok = ctx.drop_ok;
+  auto &emptycyc = ctx.emptycyc;
+  auto &bs = ctx.bs;
+  auto &preps = ctx.preps;
+  auto &mvemax = ctx.mvemax;
+  auto &mvep2 = ctx.mvep2;
+  auto &mven = ctx.mven;
+  auto &mvetop = ctx.mvetop;
+  auto &mve2nd = ctx.mve2nd;
+  auto &mveregs = ctx.mveregs;
+  auto &mvelcm = ctx.mvelcm;
+  auto &mvelcm_overflow = ctx.mvelcm_overflow;
+  auto &spec = ctx.spec;
+  auto &staged = ctx.staged;
+  auto &mvepress = ctx.mvepress;
+  auto &mvesplit0 = ctx.mvesplit0;
+  auto &mvesplit = ctx.mvesplit;
+  auto &mvesplitr = ctx.mvesplitr;
+  auto &mvesplitx = ctx.mvesplitx;
+  auto &mvenospl = ctx.mvenospl;
+  auto &mvewide = ctx.mvewide;
+  auto &mvewidemax = ctx.mvewidemax;
+  auto &mvecatdq = ctx.mvecatdq;
+  auto &mveregsx = ctx.mveregsx;
+  auto &ignodes = ctx.ignodes;
+  auto &igedges = ctx.igedges;
+  auto &igmaxsq = ctx.igmaxsq;
+  auto &igspill = ctx.igspill;
+  auto &igperiod = ctx.igperiod;
+  auto &igkunroll = ctx.igkunroll;
+  auto &igec = ctx.igec;
+  auto &igmaxreg = ctx.igmaxreg;
+  auto &igassigned = ctx.igassigned;
+  auto &igpinned = ctx.igpinned;
+  auto &igpinfail = ctx.igpinfail;
+  auto &igfreeregs = ctx.igfreeregs;
+  auto &pl = ctx.pl;
+  auto &nlin = ctx.nlin;
+  auto &nseq = ctx.nseq;
+  auto &linnodes = ctx.linnodes;
+  auto &linedges = ctx.linedges;
+  auto &linsq = ctx.linsq;
+  auto &linspill = ctx.linspill;
+  auto &splitok = ctx.splitok;
+  auto &spillok = ctx.spillok;
+  auto &cand = ctx.cand;
+  auto &nsplit = ctx.nsplit;
+  auto &spl_after = ctx.spl_after;
+  auto &spl_before = ctx.spl_before;
+  auto &nspill = ctx.nspill;
+  auto &sp_after = ctx.sp_after;
+  auto &sp_why = ctx.sp_why;
+  auto &winempty = ctx.winempty;
+  auto &winmake = ctx.winmake;
+  auto &mcrl = ctx.mcrl;
+  auto &mcrlbad = ctx.mcrlbad;
+  auto &mcrldep = ctx.mcrldep;
+  auto &mcrlmake = ctx.mcrlmake;
+  auto &mcrl2 = ctx.mcrl2;
+  auto &mcrlmake2 = ctx.mcrlmake2;
+  auto &mcrlnn = ctx.mcrlnn;
+  auto &mcrlne = ctx.mcrlne;
+  auto &mcrllife = ctx.mcrllife;
+  auto &mcrllife2 = ctx.mcrllife2;
+  auto &mcrlsigma = ctx.mcrlsigma;
+  auto &pfxops = ctx.pfxops;
+  auto &pfxshared = ctx.pfxshared;
 
   /* THE FACTOR THE EMITTER WOULD ACTUALLY USE, with every eligibility
      condition in ONE place rather than spread between the gain test (is there
