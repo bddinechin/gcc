@@ -1725,8 +1725,44 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
      the constants j * step, is an ordinary body value the scheduler
      allocates like any other.  Captured with the rest: the walk reads the
      loop's blocks, which stop being the loop's blocks once the pipeline is
-     emitted.  */
-  ubndreg = lms_free_hard_reg (loop, body, Pmode);
+     emitted.
+
+     AND THE ENTRY BLOCK TOO.  The bound is written in the loop's entry
+     block, right after the counter's initialisation (lms_unfold_emit_limit),
+     not at its end -- so a register free in the loop can still be live
+     across that point, defined above it and read below it.  bicg's inlined
+     init_array is the case: r9 held `i * 8' for the store of r[i] that
+     follows the counter set, the bound took r9, the slld became dead and
+     r[i] went to a wild address.  Every register the entry block defines or
+     uses, and its live-out, is therefore taken as well.  */
+  {
+    HARD_REG_SET etaken;
+    basic_block eb = lms_loop_entry_block (loop);
+
+    CLEAR_HARD_REG_SET (etaken);
+    if (eb)
+      {
+	bitmap_iterator bi;
+	unsigned r;
+	rtx_insn *insn;
+	df_ref ref;
+
+	EXECUTE_IF_SET_IN_BITMAP (df_get_live_out (eb), 0, r, bi)
+	  if (r < FIRST_PSEUDO_REGISTER)
+	    SET_HARD_REG_BIT (etaken, r);
+	FOR_BB_INSNS (eb, insn)
+	  if (INSN_P (insn))
+	    {
+	      FOR_EACH_INSN_DEF (ref, insn)
+		if (DF_REF_REGNO (ref) < FIRST_PSEUDO_REGISTER)
+		  SET_HARD_REG_BIT (etaken, DF_REF_REGNO (ref));
+	      FOR_EACH_INSN_USE (ref, insn)
+		if (DF_REF_REGNO (ref) < FIRST_PSEUDO_REGISTER)
+		  SET_HARD_REG_BIT (etaken, DF_REF_REGNO (ref));
+	    }
+      }
+    ubndreg = lms_free_hard_reg (loop, body, Pmode, &etaken);
+  }
   /* WHAT the non-IV bases actually are, by RTL code.  Whether the
      offending sub-expression is a scaled add leaves most of them
      unidentified; the code is already recorded per reference, so naming

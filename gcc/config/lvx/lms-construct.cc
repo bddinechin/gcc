@@ -3383,8 +3383,17 @@ lms_emit_pipeline_walk (lms_emit_ctx &ctx)
 	{
 	  /* THE STATIC FORM: the exiting iteration is known, so a surplus
 	     copy's instance of it is not emitted at all, and every other
-	     instance is a real one.  */
-	  if (slots[q].iter == ct_live_iter && ucopy >= lms_unfold_r)
+	     instance is a real one.
+
+	     NOT IN THE PROLOGUE, unless the exit is there (ct_prolog).
+	     CT_LIVE_ITER numbers the exiting iteration in the kernel's and the
+	     drains' coordinates, while a prologue node's ITER is the trip
+	     itself: with N = 10 trips, P = 1 and K = 4 the loopback exits at
+	     iteration 1, and the prologue's iteration 1 is trip 1, which is
+	     whole.  Dropping its surplus copies left their results unwritten
+	     for the kernel's first stores -- bicg's init_array, A[i][6..7].  */
+	  if (slots[q].iter == ct_live_iter && ucopy >= lms_unfold_r
+	      && (nodes[nd].kind != LMS_NODE_PROLOGUE || ct_prolog))
 	    {
 	      nudrop++;
 	      lms_dump (";; lvx cms:   unfold: surplus copy %d insn=%u"
