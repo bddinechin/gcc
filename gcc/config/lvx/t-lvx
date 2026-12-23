@@ -57,7 +57,17 @@ lms-cms.o: $(srcdir)/config/lvx/lms-cms.cc \
 # The LMS framework: everything a modulo scheduler needs except the
 # scheduling itself.  Its own object since 2026-11-11.
 lms.o: $(srcdir)/config/lvx/lms.cc \
-  $(srcdir)/config/lvx/lms.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+  $(srcdir)/config/lvx/lms.h $(srcdir)/config/lvx/lms-int.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+  $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
+  $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc
+	$(COMPILE) $<
+	$(POSTCOMPILE)
+
+# The unfold: unrolling before the modulo schedule, the driver's two
+# unfold phases and what only they call.
+lms-unfold.o: $(srcdir)/config/lvx/lms-unfold.cc \
+  $(srcdir)/config/lvx/lms.h $(srcdir)/config/lvx/lms-int.h \
+  $(CONFIG_H) $(SYSTEM_H) coretypes.h \
   $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
   $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc
 	$(COMPILE) $<
