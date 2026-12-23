@@ -3200,6 +3200,18 @@ lms_unfold_guard_base (const auto_vec<rtx_insn *> &seq,
   return false;
 }
 
+/* Is INSN a copy the run-time unfold guards?  A surplus-capable copy (not
+   the first) that cannot simply be speculated.  Asked by the walk that
+   wraps it, by the precheck that finds its base, and by the live-range
+   build that keeps that base live for it -- one predicate, so the three
+   cannot disagree about which instances need one.  */
+
+bool
+lms_unfold_guarded_p (rtx_insn *insn)
+{
+  return lms_unfold_copy_of (insn) >= 1 && !lvx_speculatable_p (insn);
+}
+
 /* THE FIRST READ OF THE INDUCTION VARIABLE IN BODY ORDER, which holds its
    value at the start of the iteration whether the variable is a collapsed
    base or a replicated index: every definition comes after it.  *UBIDX its
@@ -3274,8 +3286,7 @@ lms_unfold_guard_precheck (const auto_vec<rtx_insn *> &seq,
       HOST_WIDE_INT bshift;
 
       if (i < 0 || (unsigned) i >= seq.length ()
-	  || lms_unfold_copy_of (seq[i]) < 1
-	  || lvx_speculatable_p (seq[i]))
+	  || !lms_unfold_guarded_p (seq[i]))
 	continue;
       if (!lms_unfold_guard_base (seq, slots, nodes, lr, q, bg, ubidx,
 				      &bname, &bshift))
@@ -3751,7 +3762,7 @@ lms_emit_pipeline_walk (lms_emit_ctx &ctx)
 	 copy is emitted by its own walk below -- so a prefix here costs the
 	 loop once, not per trip.  */
       int ucopy = uguard ? lms_unfold_copy_of (seq[i]) : -1;
-      bool ugd = (ucopy >= 1 && !lvx_speculatable_p (seq[i]));
+      bool ugd = (uguard && lms_unfold_guarded_p (seq[i]));
       rtx_insn *uafter = after;
 
       if (ugd && ctrip)

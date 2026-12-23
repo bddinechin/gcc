@@ -602,6 +602,14 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx);
    returns null for a negative slot, and the renaming walks the pattern's REGs
    and so never visits an effect that has none.  */
 #define LMS_SLOT_INDIRECT (-2)
+/* THE UNFOLD'S DYNAMIC GUARD READS THE BASE, and has no operand either: the
+   guard is built at emission, beside a guarded copy, from whichever
+   instance of the base is live at the copy's date (lms_unfold_guard_base).
+   An effect at (copy, LMS_SLOT_GUARD) on the base's live range is what
+   keeps one live there.  Its own value, distinct from the exit's indirect
+   use, because a guarded copy may be a jump and the exit's use means the
+   range leaves the loop.  */
+#define LMS_SLOT_GUARD (-3)
 #define LMS_MAX_KUNROLL 32
 #define LMS_MAX_LINEAR_RETRIES 4
 
@@ -743,6 +751,7 @@ struct lms_lrange_part
 
 /* lms-construct.cc: the unfold's dynamic guard and the base it reads.  */
 extern bool lms_unfold_base_read (const auto_vec<rtx_insn *> &, int *, int *);
+extern bool lms_unfold_guarded_p (rtx_insn *);
 extern bool lms_unfold_guard_base (const auto_vec<rtx_insn *> &,
 				       const auto_vec<lms_slot> &,
 				       const auto_vec<lms_node> &,

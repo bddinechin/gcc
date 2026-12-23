@@ -1553,7 +1553,7 @@ lms_lrange_invariant_p (const auto_vec<lms_lrange_part *> &lr,
 	    unsigned base, top;
 
 	    if (!lr[k]->effects[e].is_def
-		|| lr[k]->effects[e].slot == LMS_SLOT_INDIRECT
+		|| lr[k]->effects[e].slot < 0
 		|| MAX (lr[k]->effects[e].nregs, 1) <= 1)
 	      continue;
 	    base = lr[k]->regno + lr[k]->effects[e].offset;
@@ -2401,7 +2401,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  int off = lr[k]->effects[e].offset;
 	  int w = MAX (lr[k]->effects[e].nregs, 1);
 
-	  if (lr[k]->effects[e].slot == LMS_SLOT_INDIRECT)
+	  if (lr[k]->effects[e].slot < 0)
 	    continue;		/* no operand, nothing to substitute */
 	  if (off < 0 || off + w > MAX (lr[root]->nregs, 1) || off % w != 0)
 	    {
@@ -2484,7 +2484,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  bool inside;
 	  int rk;
 
-	  if (lr[k]->effects[e].slot == LMS_SLOT_INDIRECT)
+	  if (lr[k]->effects[e].slot < 0)
 	    continue;
 	  if (MAX (lr[k]->effects[e].nregs, 1) <= 1)
 	    continue;
@@ -2584,6 +2584,34 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	}
     }
 
+  /* EVERY GUARDED COPY READS ITS ITERATION'S BASE.  The run-time unfold
+     guards each surplus-capable copy with a condition on base(k), the
+     induction at the start of the copy's iteration, built at emission from
+     whichever instance is live at the copy's date.  The guard is not in the
+     body, so without these the base's live range ended at its last real
+     read and a copy scheduled outside it found no instance: symm's loop 2
+     reads its replicated index only through reg+reg addresses, and its
+     copies were dated where neither of its two values was live.
+
+     Recorded on the range of the base's first read, which is the one
+     lms_unfold_guard_base corrects from; dated by lms_effect_date.  */
+  if (lms_unfold_did && lms_unfold_rem == 2 && lms_unfold_basereg >= 0)
+    {
+      int ubidx, ubslot;
+      bool bdly = false;
+      lms_lrange_part *bg = NULL;
+
+      if (lms_unfold_base_read (seq, &ubidx, &ubslot))
+	bg = lms_lrange_of (lr, (unsigned) ubidx, ubslot, &bdly, NULL, NULL);
+      for (unsigned i = 0; bg && bdly && i < seq.length (); i++)
+	if (NONDEBUG_INSN_P (seq[i]) && lms_unfold_guarded_p (seq[i]))
+	  {
+	    lms_effect ge = { i, LMS_SLOT_GUARD, MAX (bg->nregs, 1), false,
+			      true, 0, false };
+	    bg->effects.safe_push (ge);
+	  }
+    }
+
   if (nwiden_out)
     *nwiden_out = nwiden_local;
   if (ntie_out)
@@ -2605,6 +2633,42 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
       if (nheld_out)
 	*nheld_out = nheld;
     }
+}
+
+/* THE DATE OF EFFECT E OF PART Q, in the frame of the instance it belongs
+   to.  A guard's read of the base (LMS_SLOT_GUARD) is dated at the first
+   instance whose bump has issued by the copy's date -- M iterations back,
+   M at least the one a delayed read is -- since that is the instance
+   lms_unfold_guard_base reads and corrects: the copy may be scheduled
+   several periods before the bump that defines its own base(k).  */
+
+static int
+lms_effect_date (const auto_vec<lms_lrange_part *> &lr, unsigned q,
+		     unsigned e, const auto_vec<int> &sigma, int ii)
+{
+  const lms_effect &f = lr[q]->effects[e];
+  int d = sigma[f.insn];
+
+  if (f.slot != LMS_SLOT_GUARD || ii <= 0)
+    return d + (f.delayed ? ii : 0);
+
+  int root = lms_lrange_root (lr, (int) q), bdate = -1;
+
+  for (unsigned p = 0; p < lr.length () && bdate < 0; p++)
+    if (!lr[p]->effects.is_empty () && lms_lrange_root (lr, (int) p) == root)
+      for (unsigned x = 0; x < lr[p]->effects.length (); x++)
+	if (lr[p]->effects[x].is_def
+	    && lr[p]->effects[x].insn < sigma.length ())
+	  {
+	    bdate = sigma[lr[p]->effects[x].insn];
+	    break;
+	  }
+
+  int need = bdate + 1 - d, m = 1;
+
+  if (need > ii)
+    m = (need + ii - 1) / ii;
+  return d + m * ii;
 }
 
 /* THE DATES, WHICH NEED A SCHEDULE.
@@ -2646,7 +2710,7 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	    anyrelaxed = true;
 	  if (i >= sigma.length () || g->effects[e].relaxed)
 	    continue;
-	  d = sigma[i] + (g->effects[e].delayed ? ii : 0);
+	  d = lms_effect_date (lr, k, e, sigma, ii);
 	  if (first)
 	    {
 	      g->first_date = g->last_date = d;
@@ -2805,10 +2869,14 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 
 		if (i >= sigma.length () || lr[q]->effects[e].relaxed)
 		  continue;
-		d = sigma[i] + (lr[q]->effects[e].delayed ? ii : 0);
+		d = lms_effect_date (lr, q, e, sigma, ii);
 		if (d != lr[root]->last_date)
 		  continue;
 		any = true;
+		/* A guard built beside its copy is not ordered before the
+		   next instance's definition in the bundle.  */
+		if (lr[q]->effects[e].slot == LMS_SLOT_GUARD)
+		  ok = false;
 		if (lr[q]->effects[e].is_def || !lr[q]->effects[e].delayed
 		    || JUMP_P (seq[i]))
 		  ok = false;
@@ -4411,7 +4479,7 @@ lms_lrange_tied_delayed_p (const auto_vec<rtx_insn *> &seq,
 
 	  if (lr[k]->effects[e].is_def
 	      || !lr[k]->effects[e].delayed
-	      || lr[k]->effects[e].slot == LMS_SLOT_INDIRECT
+	      || lr[k]->effects[e].slot < 0
 	      || i >= seq.length ())
 	    continue;
 	  if (!lms_operand_tied_certain_p (seq[i], lr[k]->effects[e].slot))
@@ -4453,7 +4521,7 @@ lms_lrange_tied_p (const auto_vec<rtx_insn *> &seq,
 	  unsigned i = lr[k]->effects[e].insn;
 
 	  if (lr[k]->effects[e].is_def
-	      || lr[k]->effects[e].slot == LMS_SLOT_INDIRECT
+	      || lr[k]->effects[e].slot < 0
 	      || i >= seq.length ())
 	    continue;
 	  if (lms_operand_tied_p (seq[i], lr[k]->effects[e].slot))
