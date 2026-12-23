@@ -6025,6 +6025,65 @@ lms_verify_bundles (void)
     lms_flow_check (dump_file);
 }
 
+/* THE MARKS, RE-ASSERTED AFTER EVERYTHING THAT CAN DELETE AN INSN.
+
+   A bundle boundary is a TImode mark ON AN INSN, so deleting that insn
+   deletes the boundary and merges its bundle into the one before -- which
+   puts a producer and its consumer in one bundle, and the consumer then
+   reads the previous value.  The reorg itself deletes grouped insns after
+   lms_own_blocks has marked them (a dead first-of-group among the pipeline's
+   own copies), so the marks must be derived again once nothing else will
+   delete: the group table is keyed by uid and says what each SURVIVING insn
+   belongs to, so re-deriving is exact rather than approximate.
+
+   Reports, under -mlms-probe, which grouped insns went: a boundary lost this
+   way was silent before, and the count is the only sign the repair did
+   anything.  */
+
+void
+lms_remark_bundles (void)
+{
+  basic_block bb;
+  int nfix = 0;
+
+  if (lms_group == NULL)
+    return;
+  /* Say what is being repaired before repairing it: a boundary lost this way
+     was silent, and the count is the only sign the repair did anything.  */
+  if (dump_file && lms_probe)
+    FOR_EACH_BB_FN (bb, cfun)
+      {
+	rtx_insn *insn;
+	int prev_group = -1;
+	bool first = true;
+
+	if (!(bb->flags & BB_DISABLE_SCHEDULE))
+	  continue;
+	FOR_BB_INSNS (bb, insn)
+	  {
+	    int g;
+	    machine_mode want;
+
+	    if (!lms_bundle_member_p (insn))
+	      continue;
+	    g = lms_group_of_uid (INSN_UID (insn));
+	    want = (first || g == 0 || g != prev_group) ? TImode : VOIDmode;
+	    if (GET_MODE (insn) != want)
+	      {
+		if (nfix++ == 0)
+		  fprintf (dump_file, ";; lvx cms: REMARK fixes:");
+		fprintf (dump_file, " %d(bb%d,g%d,%s)", INSN_UID (insn),
+			 bb->index, g, want == TImode ? "->TI" : "->VOID");
+	      }
+	    prev_group = g;
+	    first = false;
+	  }
+      }
+  if (nfix)
+    fprintf (dump_file, "\n");
+  lms_own_blocks ();
+}
+
 /* Everything above is per function, keyed by uid: freed at the end of the
    reorg, after the renamer has asked its last question.  */
 void

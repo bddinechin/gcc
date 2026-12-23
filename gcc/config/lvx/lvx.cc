@@ -13082,6 +13082,13 @@ lvx_machine_dependent_reorg (void)
 	}
     }
 
+  /* THE MARKS AGAIN, now that nothing else in this reorg will delete an
+     insn.  A TImode mark is carried BY an insn, so a deletion between
+     lms_own_blocks and here takes a bundle boundary with it and merges two
+     cycles of the plan into one bundle -- where a consumer reads its
+     producer's previous value.  The group table is keyed by uid, so
+     re-deriving the marks from it is exact.  */
+  lms_remark_bundles ();
   lms_bundles_free ();
 
   if (lvx_bundle->max_uid)

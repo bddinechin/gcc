@@ -4176,6 +4176,18 @@ lms_kernel_copies (class loop *loop, basic_block *body,
 	  auto_vec<rtx_insn *> iinsns;
 	  bool hdr;
 	  lms_reaching_uses (loop, defs[i], r, &ilocs, &iinsns, &hdr);
+	  if (lms_probe)
+	    {
+	      lms_dump (";; lvx cms:   KCDEF fn=%s loop %d r%u def=%d bb=%d"
+			" hdr=%d nuses=%u uses=", current_function_name (),
+			loop->num, r, INSN_UID (defs[i]),
+			BLOCK_FOR_INSN (defs[i])->index, hdr ? 1 : 0,
+			ilocs.length ());
+	      for (unsigned j = 0; j < ilocs.length (); j++)
+		lms_dump ("%d%s,", INSN_UID (iinsns[j]),
+			  ilocs[j] == NULL ? "!" : "");
+	      lms_dump ("\n");
+	    }
 	  if (!hdr)
 	    continue;
 	  if (d != NULL)
@@ -4344,6 +4356,19 @@ lms_kernel_copies (class loop *loop, basic_block *body,
       lms_dump (";; lvx cms: fn=%s loop %d KERNELCOPY r%u -> r%d, %s %s"
 		" insn %d\n", current_function_name (), loop->num, r, t, how,
 		how[0] == 'd' ? "before" : "after", INSN_UID (d));
+      if (lms_probe)
+	{
+	  lms_dump (";; lvx cms:   KCRANGE fn=%s loop %d r%u def=%d refs=",
+		    current_function_name (), loop->num, r, INSN_UID (d));
+	  for (unsigned i = 1; i < locs.length (); i++)
+	    lms_dump ("%d%s", INSN_UID (loc_insns[i]),
+		      i + 1 < locs.length () ? "," : "");
+	  lms_dump (" otherdefs=");
+	  for (unsigned i = 0; i < defs.length (); i++)
+	    if (defs[i] != d)
+	      lms_dump ("%d,", INSN_UID (defs[i]));
+	  lms_dump ("\n");
+	}
     }
   if (ncopy)
     df_analyze ();

@@ -434,6 +434,12 @@ extern void
 lms_verify_bundles (void);
 extern void
 lms_seed_dates (short *cycle, int max_uid);
+
+/* Re-derive the bundle marks from the group table, after anything that can
+   delete an insn: the mark lives ON an insn, so deleting the first insn of a
+   bundle merges that bundle into the one before it.  */
+extern void
+lms_remark_bundles (void);
 extern void
 lms_bundles_free (void);
 
