@@ -1375,14 +1375,19 @@ lvx_compute_frame_info (void)
   frame->hard_frame_pointer_offset = frame->saved_reg_sp_offset
     = crtl->outgoing_args_size + frame->padding3;
 
-  /* The borrow area sits between the register save area and the locals, so
-     every local keeps the offset it would have had without it.  */
+  /* The borrow area is the BOTTOM of the local region, just above the
+     register save area.  FRAME_GROWS_DOWNWARD: the locals and the register
+     allocator's spill slots are addressed DOWN from the virtual frame
+     pointer, so they occupy [VFP - get_frame_size (), VFP), the top of the
+     region.  Placing the area at the top instead -- under the VFP, as an
+     upward-growing frame would want -- made it the same bytes as the
+     highest spill slots, and a loop that borrowed overwrote live spills
+     (validation's v_immlane, v_vecimm and PolyBench heat-3d at -O3).  */
   frame->lms_spill_offset
-    = frame->saved_reg_sp_offset + frame->saved_regs_size + frame->padding2
-    + get_frame_size ();
+    = frame->saved_reg_sp_offset + frame->saved_regs_size + frame->padding2;
 
   frame->static_chain_offset = frame->virt_frame_pointer_offset
-    = frame->lms_spill_offset + frame->lms_spill_size;
+    = frame->lms_spill_offset + frame->lms_spill_size + get_frame_size ();
 
   frame->arg_pointer_offset
     = frame->virt_frame_pointer_offset + frame->padding1
