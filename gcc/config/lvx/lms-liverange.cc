@@ -2820,6 +2820,52 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
       }
   }
 
+  /* THE CYCLES THE SEQUENTIAL STREAM CANNOT ORDER, and the definitions that
+     must therefore claim their own cycle.
+
+     A bundle reads every source before it writes any result, so a cycle's
+     reads and the same cycle's writes commute and two live ranges may share
+     one register across that boundary -- in the MACHINE.  In GCC's insn
+     stream the bundle is a list, and only an emission that puts the reader
+     first expresses it.  lms_slot_order can do that for every reader but one,
+     and says so in its own edges: it adds `reader before writer' for each
+     same-cycle pair and exempts exactly `jx && same', a reader that is the
+     jump of that node, because another edge forces the jump last.  So a
+     jump's read is the only one that makes a cycle unorderable -- which is
+     the whole content of the inclusive claim.  Collected here, where the
+     dates are, as the set of such cycles; a definition landing on one of them
+     claims it, every other definition keeps the exact interval.  This is the
+     narrow form of -mlms-claim-floor=1, which claims for every range at every
+     cycle.
+
+     Conservative in one direction still: the exemption is per node, so a jump
+     reading in a different node from the definition is ordered anyway, and
+     the node is not known here.  The claim is therefore taken for the whole
+     cycle rather than for the node.  */
+  {
+    auto_bitmap unorderable;
+
+    for (unsigned k = 0; k < lr.length (); k++)
+      {
+	if (lr[k]->effects.is_empty ())
+	  continue;
+	for (unsigned e = 0; e < lr[k]->effects.length (); e++)
+	  {
+	    unsigned i = lr[k]->effects[e].insn;
+
+	    if (i >= sigma.length () || lr[k]->effects[e].relaxed
+		|| lr[k]->effects[e].is_def)
+	      continue;
+	    if (JUMP_P (seq[i]))
+	      bitmap_set_bit (unorderable,
+			      lms_effect_date (lr, k, e, sigma, ii));
+	  }
+      }
+    for (unsigned k = 0; k < lr.length (); k++)
+      lr[k]->claim_jump = (!lr[k]->effects.is_empty ()
+			   && bitmap_bit_p (unorderable, lr[k]->first_date));
+  }
+
   /* Each live range's unroll factor: the instances its life spans, rounded up to
      a power of two so the index is a mask.  A live range that is not renamed is
      not expanded -- after the normalisation that is a register the body never
@@ -4627,8 +4673,14 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	bool tied_k = lms_lrange_tied_p (seq, lr, root_k);
 	bool ecp_k = lms_lrange_ec_p (seq, g);
 
+	/* CLAIM_JUMP is the narrow claim: this range's definition shares its
+	   cycle with a read the stream cannot order before it (the block's
+	   jump, a guard), so the cycle must be its own whatever the floor
+	   says.  At floor 1 every range claims anyway and it adds nothing;
+	   at floor 0 it is the only claim taken.  */
 	ec = ((claim_def_cycle == 1
 	       || (claim_def_cycle == 2 && !tied_k))
+	      || g->claim_jump
 	      || ecp_k) ? 1 : 0;
 	ec_tied_dbg = tied_k;
 	ec_ecp_dbg = ecp_k;
@@ -4670,6 +4722,10 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 		      g->first_date, g->last_date, ec, life, ii, deg.last (),
 		      claim_def_cycle,
 		      ec_tied_dbg ? 1 : 0, ec_ecp_dbg ? 1 : 0);
+      if (dump_file && lms_probe && g->claim_jump)
+	lms_dump (";; lvx cms:   CLAIMJUMP lr%u r%u def=%d: the cycle holds a"
+		  " read the stream cannot order after it\n", k, g->regno,
+		  g->first_date);
       /* WHICH REMEDY WOULD THIS RANGE NEED?
 
 	 A range that cannot rotate is forced to one name, and then the
