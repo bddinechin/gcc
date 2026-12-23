@@ -15659,20 +15659,287 @@ lms_unfold_at (class loop *loop,
   return ufound;
 }
 
-static void
-lms_pipeline_loop (class loop *loop, basic_block *body)
+/* THE STATE ONE LOOP'S PIPELINING CARRIES FROM PHASE TO PHASE.  Every
+   field was a local of the driver; the phases below alias the ones they
+   read or write, so each phase's interface is the list at its top.  */
+/* Clears the hardware-loop flag when the loop's context goes out of scope,
+   whichever phase ended the pipelining.  */
+struct lms_hwloop_scope
 {
-  /* BISECTING A WRONG ANSWER DOWN TO ONE LOOP.  Scoping LMS to one
-     translation unit is as fine as the flags go, and a function with
-     several pipelined loops then gives one verdict for all of them.
-     Numbered by loop->num, which is what every dump line already prints,
-     so a dump and a bisect arm name the same loop.  */
-  if (lms_only_loop != 0 && loop->num != (int) lms_only_loop)
-    {
-      lms_dump (";; lvx cms: fn=%s loop %d skipped by -mlms-only-loop\n",
-		    current_function_name (), loop->num);
-      return;
-    }
+  ~lms_hwloop_scope () { lms_loop_is_hwloop = false; }
+};
+
+struct lms_loop_ctx
+{
+  class loop *loop;
+  basic_block *body;
+  lms_hwloop_scope hwloop_scope;
+  auto_vec<rtx_insn *> seq;
+  auto_vec<lms_arc> arcs;
+  auto_vec<int> height;
+  int dropped_safelen = 0;
+  bool losplit_applied = false;
+  int lrdropped[4] = { 0, 0, 0, 0 };
+  auto_vec<lms_prop> prop;
+  int m;
+  int r;
+  int k;
+  auto_vec<int> crit;
+  int delta;
+  int lower;
+  struct lvx_sched_resources rdem;
+  const char *tight_name = "none";
+  int tight_dem = 0;
+  int tight_cap = 0;
+  double tight_frac = 0.0;
+  int uroll = 1;
+  int ugain = 0;
+  int ucoal = 0;
+  int uwide = 0;
+  int ufits = 0;
+  int ufitsno = 0;
+  int ufitsunk = 0;
+  int ufwhy_nomem = 0;
+  int ufwhy_two = 0;
+  int ufwhy_size = 0;
+  int ufwhy_base = 0;
+  int ufwhy_addr = 0;
+  int ufwhy_addr_plus = 0;
+  int ufwhy_base_scaled = 0;
+  int umins = 0;
+  int umdels = 0;
+  const char *umwhy = "notrun";
+  int ulimstep = 0;
+  const char *ulimwhy = "notrun";
+  const char *uroundwhy = "notrun";
+  int ubasereg = -1;
+  int ubndreg;
+  int ufbasecode[NUM_RTX_CODE];
+  char ufbasecodes[256];
+  int ufbuild = 0;
+  int ufbcoll = 0;
+  int ufbforeign = 0;
+  const char *ufbwhy = "notrun";
+  const char *ubind_name = "none";
+  bool ulsu = false;
+  auto_vec<int> sigma;
+  int found = 0;
+  const char *last_bad = NULL;
+  int passes = 0;
+  int first_ii;
+  const struct lms_engine *eng;
+  struct lms_problem prob;
+  basic_block exitbb = NULL;
+  auto_vec<bool> exitlive;
+  const char *uguardwhy = "notrun";
+  int uguardn = 0;
+  bool uguardok;
+  void *est;
+  bool found_borrowing = false;
+  int top_ii;
+  const char *blamed = "retired";
+  int blamed_cost = 0;
+  bool hw;
+  rtx_insn *loopdo;
+  int ltunref = 0;
+  int ufii = 0;
+  int ufiir = 0;
+  int ufu = 0;
+  int ufspan = 0;
+  int ufrspan = 0;
+  const char *ufiiwhy = NULL;
+  const char *ufiirwhy = NULL;
+  int uladu = 1;
+  int uladii = 0;
+  int ulad1 = 0;
+  int ulad2 = 0;
+  int ulad4 = 0;
+  const char *uladwhy = "notrun";
+  int ufactor = 1;
+  int uremneed = 0;
+  const char *ufactorwhy = "notrun";
+  bool uplanok = false;
+  const char *uplanwhy = "notrun";
+  int uplanslots = 0;
+  int uplanblocks = 0;
+  int uplanexep = 0;
+  int uplankun = 0;
+  bool uladundec = false;
+  int ufreeu = -1;
+  HOST_WIDE_INT utripn = -1;
+  int utripcode = 0;
+  const char *utrip;
+  int uexits = 0;
+  bool utripdiv;
+  HOST_WIDE_INT utwas = -1;
+  HOST_WIDE_INT utnow = -1;
+  const char *utdivwhy = "notrun";
+  int unodes;
+  int uguardregs = 0;
+  int lo;
+  int hi;
+  int hilat;
+  int span;
+  int spanlat;
+  int nstages;
+  int nstageslat;
+  bool drop_ok;
+  int emptycyc = 0;
+  int bs = -1;
+  int preps;
+  int mvemax = 1;
+  int mvep2 = 1;
+  int mven = 0;
+  int mvetop = 0;
+  int mve2nd = 0;
+  int mveregs = 0;
+  auto_vec<int> sp_def;
+  auto_vec<int> sp_lat;
+  auto_vec<int> sp_last;
+  auto_vec<int> sp_deg;
+  auto_vec<int> sp_nregs;
+  auto_vec<int> sp_ec;
+  unsigned HOST_WIDE_INT mvelcm = 1;
+  bool mvelcm_overflow = false;
+  auto_bitmap bodydef;
+  int spec = 0;
+  auto_vec<rtx_insn *> spec_insns;
+  auto_vec<rtx> spec_mems;
+  int staged = 0;
+  int maxsig;
+  int mvepress = 0;
+  int mvesplit0 = 1;
+  int mvesplit = 1;
+  int mvesplitr = 1;
+  int mvesplitx = 1;
+  int mvenospl = 0;
+  int mvewide = 0;
+  int mvewidemax = 1;
+  int mvecatdq = 0;
+  int mveregsx = 0;
+  int ignodes = 0;
+  int igedges = 0;
+  int igmaxsq = 0;
+  int igspill = 0;
+  int igperiod = 0;
+  int igkunroll = 1;
+  int igec = 0;
+  int igmaxreg = -1;
+  int igassigned = 0;
+  int igpinned = 0;
+  int igpinfail = 0;
+  int igfreeregs = -1;
+  auto_vec<int> q_def;
+  auto_vec<int> q_last;
+  auto_vec<int> q_deg;
+  auto_vec<int> q_nr;
+  auto_vec<int> q_ec;
+  auto_vec<int> q_own;
+  auto_vec<int> q_regno;
+  auto_vec<int> q_uf;
+  auto_vec<int> av;
+  auto_vec<int> an;
+  auto_vec<int> ar;
+  struct lms_plan pl;
+  auto_vec<lms_slot> plslots;
+  auto_vec<lms_node> plnodes;
+  int plkun = 1;
+  int plclaimed = 0;
+  bool negotiated = false;
+  bool emittable = true;
+  int slundef = 0;
+  int slorder = 0;
+  int slpaths = 0;
+  bool slok;
+  int rnsubst = 0;
+  int rnfail = 0;
+  bool rnok = false;
+  int tnclass = 0;
+  int tnmerged = 0;
+  int tbiggest = 0;
+  int torphan = 0;
+  int cgliveout_renamed = 0;
+  int cgambig_classes = 0;
+  bitmap liveout;
+  int cmaxreg = -1;
+  int cassigned = 0;
+  int cnodes = 0;
+  int cedges = 0;
+  int ckunroll = 1;
+  int cgpasses = 0;
+  int cgpinned = 0;
+  HARD_REG_SET cgsurv;
+  auto_vec<int> cgperiod;
+  auto_vec<int> cglife;
+  auto_vec<int> cgnames;
+  bool cgocc = false;
+  int cgconf = 0;
+  int cgunseen = 0;
+  int cgambig = 0;
+  int cgunass = 0;
+  int cgmisal = 0;
+  int cgnondiv = 0;
+  int cgresv2 = 0;
+  int cgclash2 = 0;
+  auto_vec<int> cgi2c;
+  auto_vec<int> cgcregno;
+  auto_vec<int> cgav;
+  auto_vec<int> cgan;
+  auto_vec<int> cgar;
+  int adshort = 0;
+  int adpair = 0;
+  int ada = -1;
+  int adb = -1;
+  int adc = -1;
+  bool adok;
+  auto_vec<HARD_REG_SET> xlcap;
+  struct lvx_sched_resources dem;
+  int nlin = 0;
+  int nseq = 0;
+  int linnodes = 0;
+  int linedges = 0;
+  int linsq = 0;
+  int linspill = 0;
+  int splitok = 0;
+  int spillok = 0;
+  int cand = 0;
+  int nsplit = 0;
+  int spl_after = -1;
+  int spl_nodes = 0;
+  int spl_before = -1;
+  int nspill = 0;
+  int sp_after = -1;
+  int sp_why = 0;
+  int winempty = 0;
+  int winfirst = -1;
+  int winmake = 0;
+  int mcrl = -1;
+  int mcrlbad = -1;
+  int mcrldep = -1;
+  int mcrlmake = 0;
+  int mcrl2 = -1;
+  int mcrlmake2 = 0;
+  unsigned mcrlnn = 0;
+  unsigned mcrlne = 0;
+  HOST_WIDE_INT mcrllife = -1;
+  HOST_WIDE_INT mcrllife2 = -1;
+  HOST_WIDE_INT mcrlsigma = -1;
+  int pfxops = 0;
+  int pfxshared = 0;
+};
+
+static bool
+lms_pipeline_loop_graph (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &body = c.body;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &height = c.height;
+  auto &dropped_safelen = c.dropped_safelen;
+  auto &lrdropped = c.lrdropped;
+  auto &prop = c.prop;
+
 
   /* THE TIED COPIES GO IN BEFORE THE GRAPH.  Their resource
      cost then sits inside the bounds the II search respects, which is the
@@ -15687,16 +15954,10 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 		      current_function_name (), loop->num, nc);
     }
 
-  auto_vec<rtx_insn *> seq;
-  auto_vec<lms_arc> arcs;
-  auto_vec<int> height;
-  int dropped_safelen = 0;
   /* Whether the CTRL_LIVEOUT drop was actually applied to THIS loop, which
      is what the commitment verifier must be gated on -- not on the option
      being enabled.  */
-  bool losplit_applied = false;
 
-  int lrdropped[4] = { 0, 0, 0, 0 };
   {
     const char *gwhy = "the body graph cannot be built";
 
@@ -15705,7 +15966,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
       {
 	lms_dump (";; lvx cms: fn=%s loop %d declined, %s\n",
 		      current_function_name (), loop->num, gwhy);
-	return;
+	return false;
       }
   }
 
@@ -15724,7 +15985,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      One description of the dependences, derived once, with the flow arc
      and the anti-dependences both coming out of the same walks -- and
      HEIGHT out of the rebuild rather than needing its own repair.  */
-  auto_vec<lms_prop> prop;
   if (lms_copy_prop && lms_find_copy_prop (seq, arcs, &prop))
     {
       lms_dump (";; lvx cms: fn=%s loop %d cprop found=%u, rebuilding\n",
@@ -15742,7 +16002,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 	  lms_dump (";; lvx cms: fn=%s loop %d declined, the propagated"
 			" graph does not walk\n",
 			current_function_name (), loop->num);
-	  return;
+	  return false;
 	}
     }
 
@@ -15764,20 +16024,41 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
   if (lms_recompute_heights_p)
     lms_recompute_heights (arcs, height);
 
+  return true;
+}
+
+static bool
+lms_pipeline_loop_bounds (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &body = c.body;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &height = c.height;
+  auto &losplit_applied = c.losplit_applied;
+  auto &prop = c.prop;
+  auto &m = c.m;
+  auto &r = c.r;
+  auto &k = c.k;
+  auto &crit = c.crit;
+  auto &delta = c.delta;
+  auto &lower = c.lower;
+  auto &rdem = c.rdem;
+  auto &tight_name = c.tight_name;
+  auto &tight_dem = c.tight_dem;
+  auto &tight_cap = c.tight_cap;
+  auto &tight_frac = c.tight_frac;
+
   /* IS THIS LOOP A HARDWARE LOOP?  Set before the bounds, because ResMII is the
      first thing that reads it.  Cleared on every exit from this function, so no
      other caller of lms_resources_add inherits it.  */
   lms_loop_is_hwloop = (lms_find_loopdo (loop) != NULL);
-  struct lms_hwloop_scope { ~lms_hwloop_scope ()
-    { lms_loop_is_hwloop = false; } } hwloop_scope;
 
-  int m, r, k;
-  auto_vec<int> crit;
   if (!lms_bounds (loop, body, seq, arcs, height, &m, &r, &k, &crit))
     {
       lms_dump (";; lvx cms: fn=%s loop %d declined, the recurrence"
 		    " bound did not solve\n", current_function_name (), loop->num);
-      return;
+      return false;
     }
 
   /* THE LIVE-OUT DROP, DECIDED ON THE BOUNDS.
@@ -15862,8 +16143,8 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 	}
     }
 
-  int delta = lms_delta (arcs);
-  int lower = MAX (k, r);
+  delta = lms_delta (arcs);
+  lower = MAX (k, r);
 
   /* How tight the resource bound is at LOWER: for the most-demanded counter,
      DEMAND against LOWER * AVAILABILITY.  When those are equal, achieving
@@ -15871,7 +16152,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      cycle completely full in that resource -- which is a bin-packing question
      and usually infeasible.  Reported because it decides whether an II of
      lower + 1 is a scheduler failure or an unachievable bound.  */
-  struct lvx_sched_resources rdem;
   memset (&rdem, 0, sizeof (rdem));
   for (unsigned i = 0; i < loop->num_nodes; i++)
     {
@@ -15879,9 +16159,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
       FOR_BB_INSNS (body[i], bi)
 	lms_resources_add (&rdem, bi);
     }
-  const char *tight_name = "none";
-  int tight_dem = 0, tight_cap = 0;
-  double tight_frac = 0.0;
 #define LMS_TIGHT(R)						\
   {									\
     unsigned avail = lvx_issue_availability.R;				\
@@ -15900,6 +16177,49 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
   }
   LVX_ISSUE_RESOURCES (LMS_TIGHT)
 #undef LMS_TIGHT
+
+  return true;
+}
+
+static bool
+lms_pipeline_loop_unfold_gain (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &body = c.body;
+  auto &seq = c.seq;
+  auto &k = c.k;
+  auto &lower = c.lower;
+  auto &rdem = c.rdem;
+  auto &uroll = c.uroll;
+  auto &ugain = c.ugain;
+  auto &ucoal = c.ucoal;
+  auto &uwide = c.uwide;
+  auto &ufits = c.ufits;
+  auto &ufitsno = c.ufitsno;
+  auto &ufitsunk = c.ufitsunk;
+  auto &ufwhy_nomem = c.ufwhy_nomem;
+  auto &ufwhy_two = c.ufwhy_two;
+  auto &ufwhy_size = c.ufwhy_size;
+  auto &ufwhy_base = c.ufwhy_base;
+  auto &ufwhy_addr = c.ufwhy_addr;
+  auto &ufwhy_addr_plus = c.ufwhy_addr_plus;
+  auto &ufwhy_base_scaled = c.ufwhy_base_scaled;
+  auto &umins = c.umins;
+  auto &umdels = c.umdels;
+  auto &umwhy = c.umwhy;
+  auto &ulimstep = c.ulimstep;
+  auto &ulimwhy = c.ulimwhy;
+  auto &uroundwhy = c.uroundwhy;
+  auto &ubasereg = c.ubasereg;
+  auto &ubndreg = c.ubndreg;
+  auto &ufbasecode = c.ufbasecode;
+  auto &ufbasecodes = c.ufbasecodes;
+  auto &ufbuild = c.ufbuild;
+  auto &ufbcoll = c.ufbcoll;
+  auto &ufbforeign = c.ufbforeign;
+  auto &ufbwhy = c.ufbwhy;
+  auto &ubind_name = c.ubind_name;
+  auto &ulsu = c.ulsu;
 
   /* WOULD UNROLLING LOWER THE II PER ITERATION?
      MEASUREMENT ONLY: this decides nothing, it sizes the opportunity.
@@ -15960,7 +16280,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      the wider form is legal on the actual pointer.  It is an upper bound on
      the opportunity, which is the honest direction for a figure that exists
      to decide whether to build the transformation.  */
-  int uroll = 1, ugain = 0, ucoal = 0, uwide = 0;
   /* CAN THE COPIES BE FORMED AT ALL?  The first question codegen asks
      that the gain does not: copy j of an unrolled body reads its
      addresses at off + j * step, and that displacement has to fit the
@@ -15969,22 +16288,13 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      fits; UFITSNO the ones where some copy does not; UFITSUNK the
      references with no affine address to judge, which codegen would have
      to leave to a base-register adjustment instead.  */
-  int ufits = 0, ufitsno = 0, ufitsunk = 0;
-  int ufwhy_nomem = 0, ufwhy_two = 0, ufwhy_size = 0, ufwhy_base = 0;
-  int ufwhy_addr = 0, ufwhy_addr_plus = 0, ufwhy_base_scaled = 0;
   /* WHAT THE MATERIALISER WOULD DO.  Asked inside the gain-test block, where
      the memory IVs it needs already exist and where the loop's single block
      and doloop latch still answer -- both stop answering once the pipeline is
      emitted.  apply=false: this counts and changes nothing.  */
-  int umins = 0, umdels = 0;
-  const char *umwhy = "notrun";
   /* Whether the guard's invariant bound could be emitted, and the step it would
      scale by.  Asked here with apply=false, where the loop's blocks and its
      counter still answer.  */
-  int ulimstep = 0;
-  const char *ulimwhy = "notrun";
-  const char *uroundwhy = "notrun";
-  int ubasereg = -1;
   /* A HARD REGISTER FOR THE GUARD'S INVARIANT BOUND, asked of the loop rather
      than inferred from a colouring.  A colouring says the kernel leaves
      registers free; an emitter needs the stronger answer -- WHICH register --
@@ -15999,13 +16309,11 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      allocates like any other.  Captured with the rest: the walk reads the
      loop's blocks, which stop being the loop's blocks once the pipeline is
      emitted.  */
-  const int ubndreg = lms_free_hard_reg (loop, body, Pmode);
+  ubndreg = lms_free_hard_reg (loop, body, Pmode);
   /* WHAT the non-IV bases actually are, by RTL code.  Whether the
      offending sub-expression is a scaled add leaves most of them
      unidentified; the code is already recorded per reference, so naming
      them costs a histogram and not another analysis.  */
-  int ufbasecode[NUM_RTX_CODE];
-  char ufbasecodes[256];
   memset (ufbasecode, 0, sizeof (ufbasecode));
   strcpy (ufbasecodes, "none");
   /* The copies BUILT, not predicted.  UFBUILD is the instruction
@@ -16013,10 +16321,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      collapsed into one, UFBFOREIGN the bases left replicated because something
      other than a rewritten reference reads them, and UFBWHY the first check
      that failed.  */
-  int ufbuild = 0, ufbcoll = 0, ufbforeign = 0;
-  const char *ufbwhy = "notrun";
-  const char *ubind_name = "none";
-  bool ulsu = false;
   {
     unsigned rate = (unsigned) lvx_sched_issue_rate ();
 
@@ -16209,19 +16513,48 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
       }
   }
 
-  auto_vec<int> sigma;
-  int found = 0;
-  const char *last_bad = NULL;
+  return true;
+}
+
+static bool
+lms_pipeline_loop_ladder (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &body = c.body;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &height = c.height;
+  auto &m = c.m;
+  auto &crit = c.crit;
+  auto &delta = c.delta;
+  auto &lower = c.lower;
+  auto &sigma = c.sigma;
+  auto &found = c.found;
+  auto &last_bad = c.last_bad;
+  auto &passes = c.passes;
+  auto &first_ii = c.first_ii;
+  auto &eng = c.eng;
+  auto &prob = c.prob;
+  auto &exitbb = c.exitbb;
+  auto &exitlive = c.exitlive;
+  auto &uguardwhy = c.uguardwhy;
+  auto &uguardn = c.uguardn;
+  auto &uguardok = c.uguardok;
+  auto &est = c.est;
+  auto &found_borrowing = c.found_borrowing;
+  auto &top_ii = c.top_ii;
+  auto &hw = c.hw;
+  auto &loopdo = c.loopdo;
+
 
   /* At each candidate II, spend the SWO budget before moving on.  A budget
      of one is a single greedy construction, so -mcms-swo-budget=1
      reproduces that baseline.  */
-  int passes = 0;
   /* -mlms-ii-bias starts the search above the bound.  It exists to answer a
      question the ordinary search cannot: when two schedulers disagree only
      because one of them had to take a larger II, comparing them needs both to
      be at the SAME larger II.  */
-  int first_ii = MAX (lower + (int) lms_ii_bias, lms_ii_floor);
+  first_ii = MAX (lower + (int) lms_ii_bias, lms_ii_floor);
 
   /* THE LADDER, AND IT IS ALL THE DRIVER DOES.
 
@@ -16233,14 +16566,10 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      holds the per-loop work that must not be redone per interval, which for
      LMS is its path metrics and for SMS will be the node ordering its cost
      argument rests on.  */
-  const struct lms_engine *eng
-    = (lms_which_engine == 2 ? &lms_rcms_engine
-       : lms_which_engine == 1 ? &lms_sms_engine : &lms_cms_engine);
-  struct lms_problem prob;
+  eng = (lms_which_engine == 2 ? &lms_rcms_engine : lms_which_engine == 1 ? &lms_sms_engine : &lms_cms_engine);
 
   /* The loop's first exit block, and which operations' destinations are
      live into it: the test MaxLive applies below, shared with RCMS.  */
-  basic_block exitbb = NULL;
   for (unsigned q = 0; q < loop->num_nodes && exitbb == NULL; q++)
     {
       edge e;
@@ -16254,7 +16583,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 	    break;
 	  }
     }
-  auto_vec<bool> exitlive;
   exitlive.safe_grow_cleared (seq.length ());
   for (unsigned i = 0; i < seq.length (); i++)
     {
@@ -16268,11 +16596,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      graph.  On the original body it is part of the gate; on the
      materialised body it is the emission's precondition, and the two must
      agree.  */
-  const char *uguardwhy = "notrun";
-  int uguardn = 0;
-  const bool uguardok
-    = lms_unfold_guard_feasible_p (seq, exitlive, lms_unfold_did,
-				       &uguardwhy, &uguardn);
+  uguardok = lms_unfold_guard_feasible_p (seq, exitlive, lms_unfold_did, &uguardwhy, &uguardn);
   /* The pool, as lms_lrange_reserved reserves before it knows the
      renaming: fixed registers, call-saved ones never touched, and anything
      live into the header -- less what the body defines, since those are the
@@ -16310,7 +16634,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
   prob.delta = delta;
   prob.lower = lower;
 
-  void *est = eng->prepare (&prob);
+  est = eng->prepare (&prob);
   /* TWICE: the ordinary ladder, then the same ladder with live-through
      borrowing permitted.  A loop that schedules without a loan never takes
      one, which is what keeps the loan from being spent on loops that did
@@ -16328,8 +16652,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      ladder with -- looks equivalent and is not: it only ever lends to a
      loop that NO interval can schedule, so the case the loan exists for,
      an interval one register short, never reaches it.  */
-  bool found_borrowing = false;
-  int top_ii = first_ii + 8;
+  top_ii = first_ii + 8;
   for (int try_ii = first_ii; try_ii <= first_ii + 8 && !found; try_ii++)
     for (int borrow = 0; borrow <= 1 && !found; borrow++)
       {
@@ -16401,18 +16724,16 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      needs the per-resource attribution of a forward walk indexing a cycle
      other than the clock.  The static pressure `tight=' is computed from
      the body's own demand and is independent of any schedule.  */
-  const char *blamed = "retired";
-  int blamed_cost = 0;
 
   /* Whether reorg_loops will put a LOOPDO on this loop.  Reported rather than
      refused: a hardware loop is a HELP to a pipeliner, not an obstacle --
      the loopback branch is implicit, so control speculation past it needs no
      justification and the exit test costs no issue slot.  What it does cost is
      codegen, which has to adjust the trip count for the stages in flight.  */
-  bool hw = lvx_loop_has_doloop_p (loop);
+  hw = lvx_loop_has_doloop_p (loop);
   /* And whether the mapping has ALREADY happened, which is what decides
      whether the doloop_end costs anything.  */
-  rtx_insn *loopdo = lms_find_loopdo (loop);
+  loopdo = lms_find_loopdo (loop);
 
   if (!found)
     {
@@ -16425,8 +16746,67 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 		    last_bad ? last_bad : "");
       if (lms_relaxed_p ())
 	lms_retry_wanted = true;
-      return;
+      return false;
     }
+
+  return true;
+}
+
+static bool
+lms_pipeline_loop_unfold (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &body = c.body;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &dropped_safelen = c.dropped_safelen;
+  auto &r = c.r;
+  auto &k = c.k;
+  auto &uroll = c.uroll;
+  auto &ugain = c.ugain;
+  auto &ubndreg = c.ubndreg;
+  auto &ufbwhy = c.ufbwhy;
+  auto &found = c.found;
+  auto &eng = c.eng;
+  auto &prob = c.prob;
+  auto &exitlive = c.exitlive;
+  auto &uguardwhy = c.uguardwhy;
+  auto &uguardok = c.uguardok;
+  auto &ltunref = c.ltunref;
+  auto &ufii = c.ufii;
+  auto &ufiir = c.ufiir;
+  auto &ufu = c.ufu;
+  auto &ufspan = c.ufspan;
+  auto &ufrspan = c.ufrspan;
+  auto &ufiiwhy = c.ufiiwhy;
+  auto &ufiirwhy = c.ufiirwhy;
+  auto &uladu = c.uladu;
+  auto &uladii = c.uladii;
+  auto &ulad1 = c.ulad1;
+  auto &ulad2 = c.ulad2;
+  auto &ulad4 = c.ulad4;
+  auto &uladwhy = c.uladwhy;
+  auto &ufactor = c.ufactor;
+  auto &uremneed = c.uremneed;
+  auto &ufactorwhy = c.ufactorwhy;
+  auto &uplanok = c.uplanok;
+  auto &uplanwhy = c.uplanwhy;
+  auto &uplanslots = c.uplanslots;
+  auto &uplanblocks = c.uplanblocks;
+  auto &uplanexep = c.uplanexep;
+  auto &uplankun = c.uplankun;
+  auto &uladundec = c.uladundec;
+  auto &ufreeu = c.ufreeu;
+  auto &utripn = c.utripn;
+  auto &utripcode = c.utripcode;
+  auto &utrip = c.utrip;
+  auto &uexits = c.uexits;
+  auto &utripdiv = c.utripdiv;
+  auto &utwas = c.utwas;
+  auto &utnow = c.utnow;
+  auto &utdivwhy = c.utdivwhy;
+  auto &unodes = c.unodes;
+  auto &uguardregs = c.uguardregs;
 
   /* WHAT WOULD UNFOLDING ACTUALLY BUY?  MEASUREMENT ONLY -- it schedules a
      graph it never emits.
@@ -16498,7 +16878,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      Not implemented, only sized.  Doing it means emitting the save and the
      restore, and proving the restore dominates every exit -- a loop with
      an early exit has more than one place to put it.  */
-  int ltunref = 0;
   {
     HARD_REG_SET touched;
 
@@ -16526,47 +16905,33 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
       }
   }
 
-  int ufii = 0, ufiir = 0, ufu = 0;
   /* THE UNFOLDED SCHEDULE'S SPAN, the code-growth half of the question.
      The interval alone says what unfolding BUYS; the span says what it
      COSTS, because modulo variable expansion replicates the kernel once
      per name and a value needs ceil (span / II) of them.  Unfolding moves
      both terms -- II up by about u, span up by the stagger between copies
      -- so the stage count cannot be inferred from either one.  */
-  int ufspan = 0, ufrspan = 0;
   /* WHY a ladder came back empty.  Without this the probe reports a bare
      zero, which is indistinguishable between a hard packing, a pressure
      refusal and a bug in the unfold itself.  */
-  const char *ufiiwhy = NULL, *ufiirwhy = NULL;
   /* THE ASCENDING LADDER.  ULADU is the factor it would choose and ULADII the
      interval reached there; ULAD1/2/4 are the intervals each rung reached, 0
      where a rung was not tried or was refused; ULADWHY says why it stopped
      climbing.  */
-  int uladu = 1, uladii = 0, ulad1 = 0, ulad2 = 0, ulad4 = 0;
-  const char *uladwhy = "notrun";
   /* Whether the chosen schedule can be turned into a plan -- the emitter's
      input, so a refusal here is a refusal to emit.  */
   /* THE FACTOR, declared with the ladder's state and ASSIGNED AS SOON AS THE
      LADDER HAS CHOSEN -- not at the stats line, which runs after emission,
      while the transformation that uses the factor must run before it.  */
-  int ufactor = 1, uremneed = 0;
-  const char *ufactorwhy = "notrun";
-  bool uplanok = false;
-  const char *uplanwhy = "notrun";
-  int uplanslots = 0, uplanblocks = 0, uplanexep = 0, uplankun = 0;
   /* Whether the climb stopped on an interval the solver could not DECIDE, as
      against one it refused.  Only reachable under -mlms-engine=2.  */
-  bool uladundec = false;
   /* Registers the UNFOLDED kernel's colouring leaves free, at the factor the
      ladder chose -- the figure an IV-relative guard's affordability rests on.
      Optimistic (all-ones AVAIL), so read it as an upper bound.  */
-  int ufreeu = -1;
   /* The trip count's SHAPE, which is what decides whether the trip-count
      rewrite can divide it and what the division costs.  Read-only, so it
      runs for every loop.  */
-  HOST_WIDE_INT utripn = -1;
-  int utripcode = 0;
-  const char *utrip = lms_unfold_trip (loop, body, &utripn, &utripcode);
+  utrip = lms_unfold_trip (loop, body, &utripn, &utripcode);
   /* THE LOOP'S EXIT EDGES, counted exactly.  PLEXEP cannot stand in for
      this: it counts non-loopback jump INSTANCES across the iterations in
      flight -- the loopback's own prologue instances among them -- so it
@@ -16575,7 +16940,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      sized by: exactly one means a counted loop whose only way out is its
      own test, and more than one means an EARLY EXIT, which a
      predicate-only unfold cannot take and this one must.  */
-  int uexits = 0;
   for (unsigned i = 0; i < loop->num_nodes; i++)
     {
       edge xe;
@@ -16587,10 +16951,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
     }
   /* A counter exists at loop entry, so the count can be divided whatever
      computed it -- the verdict the shape is only a refinement of.  */
-  const bool utripdiv = (strcmp (utrip, "const") == 0
-			 || strcmp (utrip, "reg") == 0
-			 || strcmp (utrip, "expr") == 0
-			 || strcmp (utrip, "noinit") == 0);
+  utripdiv = (strcmp (utrip, "const") == 0 || strcmp (utrip, "reg") == 0 || strcmp (utrip, "expr") == 0 || strcmp (utrip, "noinit") == 0);
   /* WHAT THE TRIP-COUNT REWRITE WOULD DO, ASKED HERE AND NOT AT THE DUMP.  By
      the dump the PIPELINE HAS BEEN EMITTED and has taken over the source
      body's blocks (plan.blocks_reused), so a walk there no longer finds the
@@ -16602,22 +16963,19 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      The consequence for the emitter is the useful half: THE REWRITE MUST
      RUN BEFORE EMISSION.  It is asked with apply=false, so this is still a
      measurement.  */
-  HOST_WIDE_INT utwas = -1, utnow = -1;
-  const char *utdivwhy = "notrun";
   /* THE BODY'S BLOCK COUNT, CAPTURED HERE FOR THE SAME REASON.  Read at
      the dump it comes back 0 on most loops: by then the pipeline has been
      emitted and the loop structure is gone.  The rule is general -- THE
      STATS LINE RUNS AFTER EMISSION, so anything it prints about the loop
      as a loop has to be captured before, and only values that are still
      meaningful afterwards may be read there.  */
-  const int unodes = (int) loop->num_nodes;
+  unodes = (int) loop->num_nodes;
   /* HOW MANY OF THE GUARD'S u + 1 REGISTERS ARE ACTUALLY AVAILABLE.  Only
      the bound is loop-invariant, but the per-trip difference and the
      per-copy predicates are values too, and post-reload a value needs a
      hard register at the moment it is created -- the pipeliner RENAMES
      values into the pool, it does not conjure registers for new ones.  So
      the guard costs u + 1: three at u = 2, five at u = 4.  */
-  int uguardregs = 0;
   {
     HARD_REG_SET got;
     int want = (uroll > 1 ? uroll + 1 : 0);
@@ -17054,7 +17412,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 			lms_unfold_rem, lms_unfold_r,
 			lms_unfold_limitreg, lbase, lstep, mdels, mins,
 			ntagged);
-	  return;
+	  return false;
 	}
       lms_dump (";; lvx cms: fn=%s loop %d unfold NOT applied:"
 		    " body=%s trip=%s roundup=%s limit=%s\n",
@@ -17066,6 +17424,49 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      ITERATION'S span: nstages = ceil (span / II) is how many iterations are
      in flight, and nstages <= 1 means pipelining buys nothing however tight
      the II.  */
+  return true;
+}
+
+static bool
+lms_pipeline_loop_shape (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &dropped_safelen = c.dropped_safelen;
+  auto &sigma = c.sigma;
+  auto &found = c.found;
+  auto &lo = c.lo;
+  auto &hi = c.hi;
+  auto &hilat = c.hilat;
+  auto &span = c.span;
+  auto &spanlat = c.spanlat;
+  auto &nstages = c.nstages;
+  auto &nstageslat = c.nstageslat;
+  auto &drop_ok = c.drop_ok;
+  auto &emptycyc = c.emptycyc;
+  auto &bs = c.bs;
+  auto &preps = c.preps;
+  auto &mvemax = c.mvemax;
+  auto &mvep2 = c.mvep2;
+  auto &mven = c.mven;
+  auto &mvetop = c.mvetop;
+  auto &mve2nd = c.mve2nd;
+  auto &mveregs = c.mveregs;
+  auto &sp_def = c.sp_def;
+  auto &sp_lat = c.sp_lat;
+  auto &sp_last = c.sp_last;
+  auto &sp_deg = c.sp_deg;
+  auto &sp_nregs = c.sp_nregs;
+  auto &sp_ec = c.sp_ec;
+  auto &mvelcm = c.mvelcm;
+  auto &mvelcm_overflow = c.mvelcm_overflow;
+  auto &bodydef = c.bodydef;
+  auto &spec = c.spec;
+  auto &spec_insns = c.spec_insns;
+  auto &spec_mems = c.spec_mems;
+  auto &staged = c.staged;
+
   /* SPAN is the ACHIEVED schedule's extent, which can exceed M when resources
      forced stretching; M is its dependence-only lower bound.  nstages counts
      iterations in flight, so it is the achieved one that decides.
@@ -17101,7 +17502,9 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 
      SPANLAT is the latency-inclusive figure, kept for the DROP_OK gate
      below.  */
-  int lo = sigma[0], hi = sigma[0], hilat = sigma[0] + lms_latency (seq[0]);
+  lo = sigma[0];
+  hi = sigma[0];
+  hilat = sigma[0] + lms_latency (seq[0]);
   for (unsigned i = 1; i < sigma.length (); i++)
     {
       int done = sigma[i] + lms_latency (seq[i]);
@@ -17112,17 +17515,17 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
       if (hilat < done)
 	hilat = done;
     }
-  int span = hi - lo + 1;
-  int spanlat = hilat - lo;
-  int nstages = (span + found - 1) / found;
+  span = hi - lo + 1;
+  spanlat = hilat - lo;
+  nstages = (span + found - 1) / found;
 
   /* The drop rule, checked rather than assumed: a memory dependence dropped
      at distance SAFELEN is only absent from the schedule if iterations k and
      k + safelen never overlap, which needs safelen >= nstages.  Deliberately
      on the LATENCY-INCLUSIVE span: a correctness gate should not be loosened
      as a side effect of a makespan definition, and spanlat >= span always.  */
-  int nstageslat = (spanlat + found - 1) / found;
-  bool drop_ok = (dropped_safelen == 0 || dropped_safelen >= nstageslat);
+  nstageslat = (spanlat + found - 1) / found;
+  drop_ok = (dropped_safelen == 0 || dropped_safelen >= nstageslat);
 
   /* A schedule the delayed-read WAR drop made too deep for a dropped safelen
      is abandoned here, before emission, and the loop is analysed again
@@ -17134,7 +17537,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 		    current_function_name (), loop->num, found, nstageslat,
 		    dropped_safelen);
       lms_retry_wanted = true;
-      return;
+      return false;
     }
 
   /* Empty modulo cycles.  Bundle formation on LVX is an annotation: asm output
@@ -17145,7 +17548,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      machine it is correct but stalls, and the achieved II is not the scheduled
      one.  Counting them says whether the annotation has to emit explicit nop
      bundles.  */
-  int emptycyc = 0;
   {
     auto_vec<bool> occupied;
     for (int c = 0; c < found; c++)
@@ -17167,11 +17569,10 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 
      SEQ is in chain order from the header, so the loop-back branch is the LAST
      jump in it; an earlier jump is an exit, not the back edge.  */
-  int bs = -1;
   for (unsigned i = 0; i < seq.length (); i++)
     if (JUMP_P (seq[i]))
       bs = (sigma[i] - lo) / found;
-  int preps = bs < 0 ? 0 : MAX (0, nstages - bs - 1);
+  preps = bs < 0 ? 0 : MAX (0, nstages - bs - 1);
 
   /* The modulo expansion degree, per value and for the loop.  A value defined
      by SEQ[i] and read through a reg-RAW arc (i -> u) of distance OMEGA is
@@ -17193,11 +17594,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      degree below the maximum, which is what says whether splitting the longest
      lifetime with one copy would actually help: after one split the degree
      becomes max (MVE2ND, ceil (MVEMAX / 2)).  */
-  int mvemax = 1, mvep2 = 1, mven = 0, mvetop = 0, mve2nd = 0, mveregs = 0;
   /* Per expanded value, what a splitting copy would have to work with.  */
-  auto_vec<int> sp_def, sp_lat, sp_last, sp_deg, sp_nregs, sp_ec;
-  unsigned HOST_WIDE_INT mvelcm = 1;
-  bool mvelcm_overflow = false;
   for (unsigned i = 0; i < seq.length (); i++)
     {
       int last = -1;
@@ -17285,14 +17682,12 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
     }
 
   /* Loads the schedule relies on being promoted to.s/.us.  */
-  auto_bitmap bodydef;
   for (unsigned i = 0; i < seq.length (); i++)
     {
       df_ref def;
       FOR_EACH_INSN_DEF (def, seq[i])
 	bitmap_set_bit (bodydef, DF_REF_REGNO (def));
     }
-  int spec = 0;
   for (unsigned i = 0; i < seq.length (); i++)
     if (lms_speculated_load_p (seq[i], bodydef))
       spec++;
@@ -17303,8 +17698,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      a reanalysis of a promoted body finds every load conflicting with every
      store -- the memory arc count grows by an order of magnitude and the
      recurrence bound with it.  */
-  auto_vec<rtx_insn *> spec_insns;
-  auto_vec<rtx> spec_mems;
   if (lms_force_spec_loads && spec)
     spec = -lms_force_speculative_loads (seq, bodydef, &spec_insns,
 					     &spec_mems);
@@ -17313,9 +17706,39 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      live ranges.  Done here, after the II search has converged and before
      anything measures the result, because it cannot change the II or the
      resource feasibility -- only the stages.  */
-  int staged = 0;
   if (lms_stage_sched)
     staged = lms_stage_schedule (arcs, seq.length (), sigma, found);
+
+  return true;
+}
+
+static bool
+lms_pipeline_loop_pressure (lms_loop_ctx &c)
+{
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &sigma = c.sigma;
+  auto &found = c.found;
+  auto &exitlive = c.exitlive;
+  auto &lo = c.lo;
+  auto &sp_def = c.sp_def;
+  auto &sp_lat = c.sp_lat;
+  auto &sp_last = c.sp_last;
+  auto &sp_deg = c.sp_deg;
+  auto &sp_nregs = c.sp_nregs;
+  auto &sp_ec = c.sp_ec;
+  auto &maxsig = c.maxsig;
+  auto &mvepress = c.mvepress;
+  auto &mvesplit0 = c.mvesplit0;
+  auto &mvesplit = c.mvesplit;
+  auto &mvesplitr = c.mvesplitr;
+  auto &mvesplitx = c.mvesplitx;
+  auto &mvenospl = c.mvenospl;
+  auto &mvewide = c.mvewide;
+  auto &mvewidemax = c.mvewidemax;
+  auto &mvecatdq = c.mvecatdq;
+  auto &mveregsx = c.mveregsx;
+  auto &igec = c.igec;
 
   /* REGISTER PRESSURE of the modulo kernel: MaxLive, in registers.  The name
      count is not a useful measure; what counts is pressure and
@@ -17349,11 +17772,10 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      since it iterates over the body's own instructions.  */
   /* EXITLIVE is computed before the II search, whose pressure rows need the
      same exit-live test.  */
-  int maxsig = sigma.is_empty () ? 0 : sigma[0];
+  maxsig = sigma.is_empty () ? 0 : sigma[0];
   for (unsigned i = 1; i < sigma.length (); i++)
     maxsig = MAX (maxsig, sigma[i]);
 
-  int mvepress = 0;
   {
     for (int c = 0; c < found; c++)
       {
@@ -17413,8 +17835,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      MVESPLIT applies the window; MVESPLITR additionally requires a free issue
      slot in the copy's modulo cycle, which is the whole premise of doing this
      in spare resources.  MVENOSPL counts values whose window is empty.  */
-  int mvesplit0 = 1, mvesplit = 1, mvesplitr = 1, mvesplitx = 1, mvenospl = 0;
-  int mvewide = 0, mvewidemax = 1, mvecatdq = 0, mveregsx = 0;
   {
     /* Modulo-cycle occupancy of the TINY counter, which is what a register
        move takes: availability 4, covering ALU0/ALU1/AUX0/AUX1.  */
@@ -17607,10 +18027,51 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
       }
   }
 
-  int ignodes = 0, igedges = 0, igmaxsq = 0, igspill = 0, igperiod = 0;
-  int igkunroll = 1, igec = 0;
   for (unsigned v = 0; v < sp_ec.length (); v++)
     igec += sp_ec[v];
+  return true;
+}
+
+static bool
+lms_pipeline_loop_colour (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &prop = c.prop;
+  auto &sigma = c.sigma;
+  auto &found = c.found;
+  auto &lo = c.lo;
+  auto &nstages = c.nstages;
+  auto &spec_insns = c.spec_insns;
+  auto &spec_mems = c.spec_mems;
+  auto &ignodes = c.ignodes;
+  auto &igedges = c.igedges;
+  auto &igmaxsq = c.igmaxsq;
+  auto &igspill = c.igspill;
+  auto &igperiod = c.igperiod;
+  auto &igkunroll = c.igkunroll;
+  auto &igmaxreg = c.igmaxreg;
+  auto &igassigned = c.igassigned;
+  auto &igpinned = c.igpinned;
+  auto &igpinfail = c.igpinfail;
+  auto &igfreeregs = c.igfreeregs;
+  auto &q_def = c.q_def;
+  auto &q_last = c.q_last;
+  auto &q_deg = c.q_deg;
+  auto &q_nr = c.q_nr;
+  auto &q_ec = c.q_ec;
+  auto &q_own = c.q_own;
+  auto &q_regno = c.q_regno;
+  auto &q_uf = c.q_uf;
+  auto &av = c.av;
+  auto &an = c.an;
+  auto &ar = c.ar;
+  auto &plkun = c.plkun;
+  auto &plclaimed = c.plclaimed;
+  auto &negotiated = c.negotiated;
+  auto &emittable = c.emittable;
+
   /* The report asks for the ASSIGNMENT, not only the feasibility answer.
      IGMAXREG is the highest register it needed and IGASSIGNED how many of
      the IGNODES names got one -- the two numbers that say whether the
@@ -17635,7 +18096,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
       lms_dump ("\n");
     }
 
-  int igmaxreg = -1, igassigned = 0, igpinned = 0, igpinfail = 0;
   /* REGISTERS OF THE POOL THE KERNEL'S COLOURING LEFT UNASSIGNED.  The
      question this answers is whether an unfold could afford ONE more value
      live through the loop -- the invariant bound an IV-relative guard needs,
@@ -17643,13 +18103,10 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      entirely.  Pressure is what refuses unfolded kernels, so a construction
      costing a register lands on exactly the binding constraint and the
      headroom has to be counted rather than assumed.  */
-  int igfreeregs = -1;
   /* HOISTED OUT OF THE BLOCK THEY WERE COMPUTED IN, because codegen needs the
      assignment and not just its summary: the rename map is a function of
      (AV, AN, AR) and of the value table, and a count of how many nodes got a
      register says nothing about which.  */
-  auto_vec<int> q_def, q_last, q_deg, q_nr, q_ec, q_own, q_regno, q_uf;
-  auto_vec<int> av, an, ar;
   {
     /* Re-collect with the original regno and the USE_FIRST flag, which the
        assignment needs and the feasibility test does not.  */
@@ -17735,9 +18192,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      schedule runs over nstages + kunroll instances and ITER_SLOT sits at
      (kunroll - 1) * II, so a wrong kunroll is a wrong plan rather than a
      slightly-off one.  */
-  struct lms_plan pl;
-  auto_vec<lms_slot> plslots;
-  auto_vec<lms_node> plnodes;
   /* THE PLAN'S KUNROLL MUST BE THE RENAMING'S.
 
      Codegen renames from the LIVE RANGE assignment, whose kunroll is its own.
@@ -17764,10 +18218,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      predicting affordable.  What comes out is the kunroll AND the claim flag
      the emission will use, so the codegen block does not decide the retry --
      it is told.  */
-  int plkun = 1;
-  int plclaimed = 0;
-  bool negotiated = false;
-  bool emittable = true;
   {
     auto_vec<lms_lrange_part *> klr;
     HARD_REG_SET kresv;
@@ -17913,8 +18363,29 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 	set_mem_addr_space (spec_mems[z], ADDR_SPACE_GENERIC);
       for (unsigned z = 0; z < spec_insns.length (); z++)
 	df_insn_rescan (spec_insns[z]);
-      return;
+      return false;
     }
+  return true;
+}
+
+static bool
+lms_pipeline_loop_plan (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &sigma = c.sigma;
+  auto &found = c.found;
+  auto &nstages = c.nstages;
+  auto &pl = c.pl;
+  auto &plslots = c.plslots;
+  auto &plnodes = c.plnodes;
+  auto &plkun = c.plkun;
+  auto &slundef = c.slundef;
+  auto &slorder = c.slorder;
+  auto &slpaths = c.slpaths;
+  auto &slok = c.slok;
+
   lms_build_plan (seq, sigma, found, plkun,
 		      nstages, loop->num_nodes, &pl, &plslots, &plnodes);
 
@@ -17950,9 +18421,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      same path wrote, and a pipeline can be correctly counted, correctly
      coloured and still deliver an undefined operand -- a wrong answer rather
      than a crash.  */
-  int slundef = 0, slorder = 0, slpaths = 0;
-  bool slok = lms_verify_slots (seq, arcs, plslots, plnodes,
-				    &slundef, &slorder, &slpaths);
+  slok = lms_verify_slots (seq, arcs, plslots, plnodes, &slundef, &slorder, &slpaths);
   /* The slot table itself, so an abutment in the circular-arc model can be
      checked against the BLOCK each of its two slots lands in: the
      read-before-write exemption that lets two arcs abut is only valid
@@ -17978,6 +18447,74 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 		pl.kernel, pl.epilogue, pl.epilogue_sym, pl.exit_slots,
 		pl.exit_epilogues, pl.steady_bad);
 
+  return true;
+}
+
+static bool
+lms_pipeline_loop_rename (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &body = c.body;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &lrdropped = c.lrdropped;
+  auto &prop = c.prop;
+  auto &sigma = c.sigma;
+  auto &found = c.found;
+  auto &lo = c.lo;
+  auto &q_def = c.q_def;
+  auto &q_last = c.q_last;
+  auto &q_nr = c.q_nr;
+  auto &q_ec = c.q_ec;
+  auto &q_own = c.q_own;
+  auto &q_regno = c.q_regno;
+  auto &q_uf = c.q_uf;
+  auto &av = c.av;
+  auto &an = c.an;
+  auto &ar = c.ar;
+  auto &plslots = c.plslots;
+  auto &rnsubst = c.rnsubst;
+  auto &rnfail = c.rnfail;
+  auto &rnok = c.rnok;
+  auto &tnclass = c.tnclass;
+  auto &tnmerged = c.tnmerged;
+  auto &tbiggest = c.tbiggest;
+  auto &torphan = c.torphan;
+  auto &cgliveout_renamed = c.cgliveout_renamed;
+  auto &cgambig_classes = c.cgambig_classes;
+  auto &liveout = c.liveout;
+  auto &cmaxreg = c.cmaxreg;
+  auto &cassigned = c.cassigned;
+  auto &cnodes = c.cnodes;
+  auto &cedges = c.cedges;
+  auto &ckunroll = c.ckunroll;
+  auto &cgpasses = c.cgpasses;
+  auto &cgpinned = c.cgpinned;
+  auto &cgsurv = c.cgsurv;
+  auto &cgperiod = c.cgperiod;
+  auto &cglife = c.cglife;
+  auto &cgnames = c.cgnames;
+  auto &cgocc = c.cgocc;
+  auto &cgconf = c.cgconf;
+  auto &cgunseen = c.cgunseen;
+  auto &cgambig = c.cgambig;
+  auto &cgunass = c.cgunass;
+  auto &cgmisal = c.cgmisal;
+  auto &cgnondiv = c.cgnondiv;
+  auto &cgresv2 = c.cgresv2;
+  auto &cgclash2 = c.cgclash2;
+  auto &cgi2c = c.cgi2c;
+  auto &cgcregno = c.cgcregno;
+  auto &cgav = c.cgav;
+  auto &cgan = c.cgan;
+  auto &cgar = c.cgar;
+  auto &adshort = c.adshort;
+  auto &adpair = c.adpair;
+  auto &ada = c.ada;
+  auto &adb = c.adb;
+  auto &adc = c.adc;
+  auto &adok = c.adok;
+
   /* THE RENAME UNIT IS THE CLASS, NOT THE VALUE.
 
      A tied operand makes two values one register, so they cannot be given
@@ -17989,13 +18526,9 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 
      The value-level colouring above keeps its own figures; this second
      colouring is the class-level one.  */
-  int rnsubst = 0, rnfail = 0;
-  bool rnok = false;
-  int tnclass = 0, tnmerged = 0, tbiggest = 0, torphan = 0;
   /* The registers live on an edge LEAVING the loop.  A class holding one of
      them cannot be renamed, because nothing rewrites the reader.  */
-  int cgliveout_renamed = 0, cgambig_classes = 0;
-  bitmap liveout = BITMAP_ALLOC (NULL);
+  liveout = BITMAP_ALLOC (NULL);
   {
     edge e;
     edge_iterator ei;
@@ -18006,17 +18539,9 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 	  bitmap_ior_into (liveout, df_get_live_in (e->dest));
   }
 
-  int cmaxreg = -1, cassigned = 0, cnodes = 0, cedges = 0, ckunroll = 1;
-  int cgpasses = 0, cgpinned = 0;
-  HARD_REG_SET cgsurv;
-  auto_vec<int> cgperiod, cglife, cgnames;
-  bool cgocc = false;
-  int cgconf = 0, cgunseen = 0, cgambig = 0, cgunass = 0, cgmisal = 0;
-  int cgnondiv = 0, cgresv2 = 0, cgclash2 = 0;
   CLEAR_HARD_REG_SET (cgsurv);
   /* The class assignment outlives the block that computes it: codegen renames
      from it, so it cannot be scoped to the measurement.  */
-  auto_vec<int> cgi2c, cgcregno, cgav, cgan, cgar;
   {
     auto_vec<int> tparent;
     lms_tie_classes (seq, arcs, q_own, q_regno, av, an, ar, tparent,
@@ -18484,10 +19009,7 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      for a conflicting pair the condition is 0 <= sigma (j) - sigma (i) < II,
      which is the pair of arcs the graph would have carried had it kept
      them.  */
-  int adshort = 0, adpair = 0, ada = -1, adb = -1, adc = -1;
-  bool adok = lms_verify_antidep (seq, sigma, found, &cgsurv, cgperiod,
-				      cglife, cgnames, &adshort, &adpair,
-				      &ada, &adb, &adc);
+  adok = lms_verify_antidep (seq, sigma, found, &cgsurv, cgperiod, cglife, cgnames, &adshort, &adpair, &ada, &adb, &adc);
   lms_dump (";; lvx cms: fn=%s loop %d antidep %s short=%d pairs=%d"
 		" first=%d/%d/%d\n", current_function_name (), loop->num,
 		adok ? "ok" : "BAD", adshort, adpair, ada, adb, adc);
@@ -18499,6 +19021,37 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 		current_function_name (), loop->num, cgocc ? "ok" : "BAD",
 		cgconf, cgunseen, cgambig, cgunass, cgmisal, cgnondiv,
 		cgclash2);
+
+  return true;
+}
+
+static bool
+lms_pipeline_loop_emit (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &body = c.body;
+  auto &seq = c.seq;
+  auto &dropped_safelen = c.dropped_safelen;
+  auto &losplit_applied = c.losplit_applied;
+  auto &prop = c.prop;
+  auto &sigma = c.sigma;
+  auto &found = c.found;
+  auto &loopdo = c.loopdo;
+  auto &lo = c.lo;
+  auto &nstages = c.nstages;
+  auto &nstageslat = c.nstageslat;
+  auto &drop_ok = c.drop_ok;
+  auto &pl = c.pl;
+  auto &plslots = c.plslots;
+  auto &plnodes = c.plnodes;
+  auto &plkun = c.plkun;
+  auto &plclaimed = c.plclaimed;
+  auto &rnok = c.rnok;
+  auto &liveout = c.liveout;
+  auto &cgocc = c.cgocc;
+  auto &adok = c.adok;
+  auto &xlcap = c.xlcap;
+  auto &dem = c.dem;
 
   /* THE RESOURCE DEMAND, TAKEN BEFORE ANY EMISSION.
 
@@ -18512,10 +19065,8 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      body, which is also what its consumer wants.  */
   /* And the per-branch exit liveness, at the same point and for the same
      reason.  */
-  auto_vec<HARD_REG_SET> xlcap;
   lms_capture_exit_live (seq, xlcap);
 
-  struct lvx_sched_resources dem;
   memset (&dem, 0, sizeof (dem));
   {
     basic_block *dbody = get_loop_body (loop);
@@ -19367,9 +19918,55 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 	}
     }
 
+  return true;
+}
+
+static bool
+lms_pipeline_loop_stats (lms_loop_ctx &c)
+{
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &height = c.height;
+  auto &sigma = c.sigma;
+  auto &found = c.found;
+  auto &span = c.span;
+  auto &igspill = c.igspill;
+  auto &dem = c.dem;
+  auto &nlin = c.nlin;
+  auto &nseq = c.nseq;
+  auto &linnodes = c.linnodes;
+  auto &linedges = c.linedges;
+  auto &linsq = c.linsq;
+  auto &linspill = c.linspill;
+  auto &splitok = c.splitok;
+  auto &spillok = c.spillok;
+  auto &cand = c.cand;
+  auto &nsplit = c.nsplit;
+  auto &spl_after = c.spl_after;
+  auto &spl_nodes = c.spl_nodes;
+  auto &spl_before = c.spl_before;
+  auto &nspill = c.nspill;
+  auto &sp_after = c.sp_after;
+  auto &sp_why = c.sp_why;
+  auto &winempty = c.winempty;
+  auto &winfirst = c.winfirst;
+  auto &winmake = c.winmake;
+  auto &mcrl = c.mcrl;
+  auto &mcrlbad = c.mcrlbad;
+  auto &mcrldep = c.mcrldep;
+  auto &mcrlmake = c.mcrlmake;
+  auto &mcrl2 = c.mcrl2;
+  auto &mcrlmake2 = c.mcrlmake2;
+  auto &mcrlnn = c.mcrlnn;
+  auto &mcrlne = c.mcrlne;
+  auto &mcrllife = c.mcrllife;
+  auto &mcrllife2 = c.mcrllife2;
+  auto &mcrlsigma = c.mcrlsigma;
+  auto &pfxops = c.pfxops;
+  auto &pfxshared = c.pfxshared;
+
   /* LINEAGES over the omega = 0 subgraph, and the interference graph they give
      instead of the one over individual values.  */
-  int nlin = 0, nseq = 0, linnodes = 0, linedges = 0, linsq = 0, linspill = 0;
   {
     auto_vec<bool> defines;
     defines.safe_grow_cleared (seq.length ());
@@ -19438,8 +20035,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      register, latency 1); SPILLOK those a store/reload could (two extra
      instructions, and the reload's latency, which under -mlms-load-latency is
      the uncached figure).  */
-  int splitok = 0, spillok = 0, cand = 0, nsplit = 0, spl_after = -1;
-  int spl_nodes = 0, spl_before = -1, nspill = 0, sp_after = -1, sp_why = 0;
   {
     /* DEM is computed above, before emission; after emission it could not
        be taken.  */
@@ -19496,17 +20091,12 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      usually does, so the thing worth asserting here is that the window is
      non-empty at this II -- Estart (i) <= Lstart (i) everywhere, within the
      graph's own makespan bound.  */
-  int winempty = 0, winfirst = -1, winmake = 0;
   /* MCRL at this II, with the makespan feedback.  Two solves: one in the
      dependence-only window, one in the window the achieved SPAN widens to.
      MCRLBAD counts dates outside the window -- which must be zero, the window
      arcs being part of the network -- and MCRLDEP counts violated dependences,
      which must be zero by complementary slackness.  Both are assertions
      written as counters so a failure is reported rather than silent.  */
-  int mcrl = -1, mcrlbad = -1, mcrldep = -1, mcrlmake = 0;
-  int mcrl2 = -1, mcrlmake2 = 0;
-  unsigned mcrlnn = 0, mcrlne = 0;
-  HOST_WIDE_INT mcrllife = -1, mcrllife2 = -1, mcrlsigma = -1;
   {
     auto_vec<int> ts, sl, nodates;
     lms_path_metrics (seq, arcs, height, ts, sl);
@@ -19580,7 +20170,6 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
      one-per-op charge would have taken.  Rebuilt from the final sigma with
      the same lms_resources_add the verify uses, so it is what the
      resource model actually credited and not an estimate of it.  */
-  int pfxops = 0, pfxshared = 0;
   if (found > 0 && sigma.length () == seq.length ())
     {
       auto_vec<struct lvx_sched_resources> prow;
@@ -19604,6 +20193,157 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
 	  pfxops += (int) prow[r].prefix_extra;
 	}
     }
+
+  return true;
+}
+
+static bool
+lms_pipeline_loop_report (lms_loop_ctx &c)
+{
+  auto &loop = c.loop;
+  auto &body = c.body;
+  auto &seq = c.seq;
+  auto &arcs = c.arcs;
+  auto &dropped_safelen = c.dropped_safelen;
+  auto &m = c.m;
+  auto &r = c.r;
+  auto &k = c.k;
+  auto &crit = c.crit;
+  auto &delta = c.delta;
+  auto &lower = c.lower;
+  auto &rdem = c.rdem;
+  auto &tight_name = c.tight_name;
+  auto &tight_dem = c.tight_dem;
+  auto &tight_cap = c.tight_cap;
+  auto &uroll = c.uroll;
+  auto &ugain = c.ugain;
+  auto &ucoal = c.ucoal;
+  auto &uwide = c.uwide;
+  auto &ufits = c.ufits;
+  auto &ufitsno = c.ufitsno;
+  auto &ufitsunk = c.ufitsunk;
+  auto &ufwhy_nomem = c.ufwhy_nomem;
+  auto &ufwhy_two = c.ufwhy_two;
+  auto &ufwhy_size = c.ufwhy_size;
+  auto &ufwhy_base = c.ufwhy_base;
+  auto &ufwhy_addr = c.ufwhy_addr;
+  auto &ufwhy_addr_plus = c.ufwhy_addr_plus;
+  auto &ufwhy_base_scaled = c.ufwhy_base_scaled;
+  auto &umins = c.umins;
+  auto &umdels = c.umdels;
+  auto &umwhy = c.umwhy;
+  auto &ulimstep = c.ulimstep;
+  auto &ulimwhy = c.ulimwhy;
+  auto &uroundwhy = c.uroundwhy;
+  auto &ubasereg = c.ubasereg;
+  auto &ubndreg = c.ubndreg;
+  auto &ufbasecodes = c.ufbasecodes;
+  auto &ufbuild = c.ufbuild;
+  auto &ufbcoll = c.ufbcoll;
+  auto &ufbforeign = c.ufbforeign;
+  auto &ufbwhy = c.ufbwhy;
+  auto &ubind_name = c.ubind_name;
+  auto &found = c.found;
+  auto &passes = c.passes;
+  auto &blamed = c.blamed;
+  auto &blamed_cost = c.blamed_cost;
+  auto &hw = c.hw;
+  auto &loopdo = c.loopdo;
+  auto &ltunref = c.ltunref;
+  auto &uladu = c.uladu;
+  auto &uladii = c.uladii;
+  auto &ulad1 = c.ulad1;
+  auto &ulad2 = c.ulad2;
+  auto &ulad4 = c.ulad4;
+  auto &uladwhy = c.uladwhy;
+  auto &ufactor = c.ufactor;
+  auto &uremneed = c.uremneed;
+  auto &ufactorwhy = c.ufactorwhy;
+  auto &uplanok = c.uplanok;
+  auto &uplanwhy = c.uplanwhy;
+  auto &uplanslots = c.uplanslots;
+  auto &uplanblocks = c.uplanblocks;
+  auto &uplanexep = c.uplanexep;
+  auto &utripn = c.utripn;
+  auto &utripcode = c.utripcode;
+  auto &utrip = c.utrip;
+  auto &uexits = c.uexits;
+  auto &utripdiv = c.utripdiv;
+  auto &utwas = c.utwas;
+  auto &utnow = c.utnow;
+  auto &utdivwhy = c.utdivwhy;
+  auto &unodes = c.unodes;
+  auto &uguardregs = c.uguardregs;
+  auto &span = c.span;
+  auto &spanlat = c.spanlat;
+  auto &nstages = c.nstages;
+  auto &drop_ok = c.drop_ok;
+  auto &emptycyc = c.emptycyc;
+  auto &bs = c.bs;
+  auto &preps = c.preps;
+  auto &mvemax = c.mvemax;
+  auto &mvep2 = c.mvep2;
+  auto &mven = c.mven;
+  auto &mvetop = c.mvetop;
+  auto &mve2nd = c.mve2nd;
+  auto &mveregs = c.mveregs;
+  auto &mvelcm = c.mvelcm;
+  auto &mvelcm_overflow = c.mvelcm_overflow;
+  auto &spec = c.spec;
+  auto &staged = c.staged;
+  auto &mvepress = c.mvepress;
+  auto &mvesplit0 = c.mvesplit0;
+  auto &mvesplit = c.mvesplit;
+  auto &mvesplitr = c.mvesplitr;
+  auto &mvesplitx = c.mvesplitx;
+  auto &mvenospl = c.mvenospl;
+  auto &mvewide = c.mvewide;
+  auto &mvewidemax = c.mvewidemax;
+  auto &mvecatdq = c.mvecatdq;
+  auto &mveregsx = c.mveregsx;
+  auto &ignodes = c.ignodes;
+  auto &igedges = c.igedges;
+  auto &igmaxsq = c.igmaxsq;
+  auto &igspill = c.igspill;
+  auto &igperiod = c.igperiod;
+  auto &igkunroll = c.igkunroll;
+  auto &igec = c.igec;
+  auto &igmaxreg = c.igmaxreg;
+  auto &igassigned = c.igassigned;
+  auto &igpinned = c.igpinned;
+  auto &igpinfail = c.igpinfail;
+  auto &igfreeregs = c.igfreeregs;
+  auto &pl = c.pl;
+  auto &nlin = c.nlin;
+  auto &nseq = c.nseq;
+  auto &linnodes = c.linnodes;
+  auto &linedges = c.linedges;
+  auto &linsq = c.linsq;
+  auto &linspill = c.linspill;
+  auto &splitok = c.splitok;
+  auto &spillok = c.spillok;
+  auto &cand = c.cand;
+  auto &nsplit = c.nsplit;
+  auto &spl_after = c.spl_after;
+  auto &spl_before = c.spl_before;
+  auto &nspill = c.nspill;
+  auto &sp_after = c.sp_after;
+  auto &sp_why = c.sp_why;
+  auto &winempty = c.winempty;
+  auto &winmake = c.winmake;
+  auto &mcrl = c.mcrl;
+  auto &mcrlbad = c.mcrlbad;
+  auto &mcrldep = c.mcrldep;
+  auto &mcrlmake = c.mcrlmake;
+  auto &mcrl2 = c.mcrl2;
+  auto &mcrlmake2 = c.mcrlmake2;
+  auto &mcrlnn = c.mcrlnn;
+  auto &mcrlne = c.mcrlne;
+  auto &mcrllife = c.mcrllife;
+  auto &mcrllife2 = c.mcrllife2;
+  auto &mcrlsigma = c.mcrlsigma;
+  auto &pfxops = c.pfxops;
+  auto &pfxshared = c.pfxshared;
 
   /* THE FACTOR THE EMITTER WOULD ACTUALLY USE, with every eligibility
      condition in ONE place rather than spread between the gain test (is there
@@ -19900,6 +20640,52 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
       }
       lms_dump ("\n");
     }
+  return true;
+}
+
+static void
+lms_pipeline_loop (class loop *loop, basic_block *body)
+{
+  /* BISECTING A WRONG ANSWER DOWN TO ONE LOOP.  Scoping LMS to one
+     translation unit is as fine as the flags go, and a function with
+     several pipelined loops then gives one verdict for all of them.
+     Numbered by loop->num, which is what every dump line already prints,
+     so a dump and a bisect arm name the same loop.  */
+  if (lms_only_loop != 0 && loop->num != (int) lms_only_loop)
+    {
+      lms_dump (";; lvx cms: fn=%s loop %d skipped by -mlms-only-loop\n",
+		    current_function_name (), loop->num);
+      return;
+    }
+  lms_loop_ctx c;
+
+  c.loop = loop;
+  c.body = body;
+  if (!lms_pipeline_loop_graph (c))
+    return;
+  if (!lms_pipeline_loop_bounds (c))
+    return;
+  if (!lms_pipeline_loop_unfold_gain (c))
+    return;
+  if (!lms_pipeline_loop_ladder (c))
+    return;
+  if (!lms_pipeline_loop_unfold (c))
+    return;
+  if (!lms_pipeline_loop_shape (c))
+    return;
+  if (!lms_pipeline_loop_pressure (c))
+    return;
+  if (!lms_pipeline_loop_colour (c))
+    return;
+  if (!lms_pipeline_loop_plan (c))
+    return;
+  if (!lms_pipeline_loop_rename (c))
+    return;
+  if (!lms_pipeline_loop_emit (c))
+    return;
+  if (!lms_pipeline_loop_stats (c))
+    return;
+  lms_pipeline_loop_report (c);
 }
 
 /* Run the convergent scheduler over SMS's OWN dependence graph, so the two
