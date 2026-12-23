@@ -2988,6 +2988,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		  }
 
 		int ugbad = 0;
+		const char *dwhy = NULL;
 		if (kun != plkun)
 		  /* The kernel was built for a different number of
 		     copies than the names rotate through.  */
@@ -3023,6 +3024,11 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 				  current_function_name (), loop->num, ugbad);
 		    iwhy = "the unfold's guard has no live instance of the base";
 		  }
+		else if (lms_unfold_did
+			 && !lms_emit_pipeline_dry (&site, seq, plslots,
+						    plnodes, cglr, cgavail,
+						    cghwres, &dwhy))
+		  iwhy = dwhy;
 		else
 		  {
 		    /* Every check has passed: now the CFG may be touched.  */

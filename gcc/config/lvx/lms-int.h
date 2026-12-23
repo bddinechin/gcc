@@ -1141,6 +1141,17 @@ lms_slot_order (const auto_vec<rtx_insn *> &seq,
 		    auto_vec<int> &order, bool *any_rw,
 		    const auto_vec<lms_node> &nodes);
 
+/* lms_emit_pipeline's pre-walk refusals, asked of the plan before
+   lms_make_nodes: false and *WHY when the unfold's guards would refuse.  */
+bool
+lms_emit_pipeline_dry (const struct lms_site *site,
+			   const auto_vec<rtx_insn *> &seq,
+			   const auto_vec<lms_slot> &slots,
+			   const auto_vec<lms_node> &nodes,
+			   const auto_vec<lms_lrange_part *> &lr,
+			   unsigned HOST_WIDE_INT avail, int hwres,
+			   const char **why);
+
 bool
 lms_emit_pipeline (const struct lms_site *site,
 		       const auto_vec<rtx_insn *> &seq,

@@ -1857,6 +1857,9 @@ struct lms_emit_ctx
   const char **why;
   struct lms_hwkernel *hk;
   int hwres;
+  /* A dry run (lms_emit_pipeline_dry): the decisions before the walk,
+     asked before lms_make_nodes has built the blocks.  */
+  bool dry = false;
 
   lms_emit_ctx (const struct lms_site *site_,
 		const auto_vec<rtx_insn *> &seq_,
@@ -1956,7 +1959,7 @@ lms_emit_pipeline_pre (lms_emit_ctx &ctx)
     memset (hk, 0, sizeof (*hk));
   *nemit_out = 0;
   *why = "skeleton does not match the plan";
-  if (blocks.length () != nnode || nnode == 0)
+  if ((!ctx.dry && blocks.length () != nnode) || nnode == 0)
     return false;
 
   /* THE LOOPBACK IS THE LATCH'S JUMP, not the last jump in body order.
@@ -2316,10 +2319,12 @@ lms_emit_pipeline_pre (lms_emit_ctx &ctx)
 			" count, the counter's own r%d serves under the"
 			" constant trip\n", ct_creg);
 	}
-      edge ke = kfirst > 0 ? find_edge (blocks[kfirst - 1], blocks[kfirst])
-			   : NULL;
-      if ((hwreg < 0 && !ct_nohw) || ke == NULL
-	  || !(ke->flags & EDGE_FALLTHRU))
+      /* The skeleton does not exist yet in a dry run; make_nodes lays the
+	 last prologue node out before the kernel, so this is the backstop.  */
+      edge ke = (kfirst > 0 && !ctx.dry
+		 ? find_edge (blocks[kfirst - 1], blocks[kfirst]) : NULL);
+      if ((hwreg < 0 && !ct_nohw)
+	  || (!ctx.dry && (ke == NULL || !(ke->flags & EDGE_FALLTHRU))))
 	{
 	  lms_dump (";; lvx cms:   hwkern declined: %s, the kernel stays"
 			" counted\n",
@@ -4598,6 +4603,50 @@ lms_emit_pipeline_finish (lms_emit_ctx &ctx)
   *nemit_out = nemit;
   *why = NULL;
   return true;
+}
+
+/* THE EMISSION'S OWN REFUSALS, ASKED BEFORE THE CFG IS TOUCHED.  The
+   hardware loop's demotions and the unfold guard's needs are decided by
+   lms_emit_pipeline_pre and lms_emit_pipeline_guards from the plan, the
+   live ranges and the free registers -- nothing there needs the blocks
+   lms_make_nodes builds, except the kernel's fall-through, which this
+   skips.  Run on the plan alone they answer the question early, and a
+   `no' from the guards is an ordinary refusal: asked after make_nodes, as
+   it was, the caller's rollback left the partial prologue and a LOOPDO
+   naming a deleted label (an out-of-line init_array failed to link on
+   "the unfold's guard needs the exit-free copy, and hwkern was declined").
+
+   Only the guards' answer is returned.  If the pre phase itself refuses
+   here, the real run is left to say so: its checks read the loop's
+   original CFG now and the rebuilt one then, and a refusal that might be
+   an artefact of the difference is not one to act on.  Dumps are muted,
+   so the probe lines are the real run's.  */
+
+bool
+lms_emit_pipeline_dry (const struct lms_site *site,
+			   const auto_vec<rtx_insn *> &seq,
+			   const auto_vec<lms_slot> &slots,
+			   const auto_vec<lms_node> &nodes,
+			   const auto_vec<lms_lrange_part *> &lr,
+			   unsigned HOST_WIDE_INT avail, int hwres,
+			   const char **why)
+{
+  auto_vec<basic_block> noblocks;
+  int nemit = 0;
+  FILE *save = dump_file;
+  bool ok = true;
+
+  *why = NULL;
+  dump_file = NULL;
+  {
+    lms_emit_ctx c (site, seq, slots, nodes, noblocks, lr, avail, &nemit,
+		    why, NULL, hwres);
+    c.dry = true;
+    if (lms_emit_pipeline_pre (c))
+      ok = lms_emit_pipeline_guards (c);
+  }
+  dump_file = save;
+  return ok;
 }
 
 bool

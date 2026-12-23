@@ -3663,6 +3663,16 @@ lms_free_hard_reg (class loop *loop, basic_block *body, machine_mode mode,
      register, because there are no pseudos left to create.  */
   if (also_taken != NULL)
     taken |= *also_taken;
+  /* A CALLEE-SAVED REGISTER THE PROLOGUE DID NOT SAVE IS NOT FREE, though
+     nothing in the loop touches it: the caller's value is in it.  This
+     runs after the prologue was built from df_regs_ever_live_p, so the
+     rule is lms_reserved_regs': usable if the function already has it live
+     or the ABI lets a call clobber it.  The unfold took r14 for its bound
+     in an out-of-line init_array, and main's value of r14 across the call
+     was gone.  */
+  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+    if (!df_regs_ever_live_p (r) && !crtl->abi->clobbers_full_reg_p (r))
+      SET_HARD_REG_BIT (taken, r);
   for (unsigned b = 0; b < loop->num_nodes; b++)
     {
       bitmap_iterator bi;
