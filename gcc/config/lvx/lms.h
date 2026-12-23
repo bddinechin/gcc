@@ -112,7 +112,8 @@ enum lms_arc_kind
   LVX_ARC_CTRL_ORDER,	/* one branch precedes the next in the iteration */
   LVX_ARC_CTRL_STORE,	/* a branch precedes a store or volatile reference */
   LVX_ARC_CTRL_LIVEOUT,	/* a branch precedes a def live out on its exit edge */
-  LVX_ARC_CTRL_BACKEDGE	/* the last branch precedes the first, omega = 1 */
+  LVX_ARC_CTRL_BACKEDGE,	/* the last branch precedes the first, omega = 1 */
+  LVX_ARC_REG_RELAX	/* a relaxed read within LMS_MAX_OVERLAP of its induction */
 };
 
 struct lms_arc

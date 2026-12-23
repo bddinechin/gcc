@@ -10694,12 +10694,12 @@ lvx_option_override (void)
      `-mlms-assume-ivdep' drops genuine cross-iteration memory dependences on
      an assumption nothing verifies -- it changes the recurrence bound of
      most loops that have one, so it would miscompile broadly rather than in
-     some corner.  `-mlms-inductive-relaxation' drops arcs that are legal
-     only once codegen performs the displacement adjustment of PaCT 1997
-     (`fixRelaxed'), which does not exist yet.
+     some corner.  (`-mlms-inductive-relaxation' stood here too until the
+     emission learnt PaCT 1997's displacement adjustment,
+     lms_relax_fix_insn; it is an ordinary option now.)
 
-     Both are harmless only while the probe emits nothing.  With code
-     generation each becomes a flag that silently produces wrong programs,
+     It is harmless only while the probe emits nothing.  With code
+     generation it becomes a flag that silently produces wrong programs,
      so they are tied to the probe -- an error a user cannot miss rather
      than a miscompile they cannot see.  An error, not a silent disable: a
      sweep that forgot `-mlms-probe' would otherwise quietly measure a
@@ -10716,10 +10716,6 @@ lvx_option_override (void)
     error ("%<-mlms-assume-ivdep%> drops real cross-iteration memory "
 	   "dependences and is for measurement only; it requires "
 	   "%<-mlms-probe%>");
-  if (lms_inductive_relaxation && !lms_probe)
-    error ("%<-mlms-inductive-relaxation%> needs a displacement adjustment in "
-	   "code generation that does not exist yet, and is for measurement "
-	   "only; it requires %<-mlms-probe%>");
 
   /* AND THEY ARE INCOMPATIBLE WITH EMISSION, which `requires -mlms-probe'
      does not say: -mlms-codegen and -mlms-pipeline are used ALONGSIDE
@@ -10810,11 +10806,6 @@ lvx_option_override (void)
 	   "needs %<-mlms-force-speculative-loads%>; disabling it leaves the "
 	   "prologue reading past the end of the object");
 
-  if (lms_inductive_relaxation && (lms_codegen || lms_pipeline))
-    error ("%<-mlms-inductive-relaxation%> drops dependences that only the "
-	   "displacement adjustment of PaCT 1997 section 4 makes sound, and "
-	   "that adjustment is not implemented; it is for measurement only "
-	   "and is incompatible with %<-mlms-codegen%>");
 
 
 #if 0 // If 1 then gcc/gcc/testsuite/gcc.dg/ipa/iinline-attr.c fails.

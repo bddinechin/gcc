@@ -99,7 +99,8 @@ along with GCC; see the file COPYING3.  If not see
 
 const char *const lms_arc_kind_name[] = {
   "reg-raw", "reg-war", "reg-waw", "mem-intra", "mem-cross",
-  "ctrl-order", "ctrl-store", "ctrl-liveout", "ctrl-backedge"
+  "ctrl-order", "ctrl-store", "ctrl-liveout", "ctrl-backedge",
+  "reg-relax"
 };
 
 /* LMS AND CMS, AND WHY THERE ARE TWO PREFIXES BELOW.
@@ -401,22 +402,100 @@ lms_unspec_reason (rtx_insn *insn, bitmap bodydef)
   return "speculatable";
 }
 
-/* The upper bound on software-pipeline overlap that inductive relaxation is
-   allowed to assume, the `o' of the PaCT 1997 paper cited at
-   lms_find_simple_inductions.  It bounds how far a displacement may be
-   adjusted, so it must not exceed what codegen can actually produce.  */
-#define LMS_MAX_OVERLAP 8
+/* THE RELAXED READS OF THE LOOP BEING PIPELINED.  Reset per loop by
+   lms_pipeline_loop, appended by every graph build: the ladder and the tie
+   variant analyse other bodies beside the one that is emitted, and keying
+   on the insn keeps their entries apart.  */
+static auto_vec<lms_relax_use> lms_relax_tab;
 
-/* Signed 10 bits: the displacement an LVX base+displacement operand holds
-   without an IMMX extension syllable (format signed10, widened to signed37 by
-.X and to signed64 by.Y -- see lvx_r_s10_s37_s64_operand).  Relaxation must
-   not push a displacement out of the field it already occupies, or it changes
-   the instruction's encoding and its cost.  */
-
-static inline bool
-lms_disp_fits_p (HOST_WIDE_INT d)
+void
+lms_relax_reset (void)
 {
-  return d >= -512 && d < 512;
+  lms_relax_tab.truncate (0);
+}
+
+const lms_relax_use *
+lms_relax_lookup (const rtx_insn *insn, int slot)
+{
+  for (unsigned k = 0; k < lms_relax_tab.length (); k++)
+    if (lms_relax_tab[k].insn == insn && lms_relax_tab[k].slot == slot)
+      return &lms_relax_tab[k];
+  return NULL;
+}
+
+bool
+lms_relax_any (void)
+{
+  return !lms_relax_tab.is_empty ();
+}
+
+static void
+lms_relax_note (rtx_insn *insn, int slot, unsigned regno,
+		    HOST_WIDE_INT delta, rtx_insn *bump, int omega)
+{
+  lms_relax_use u = { insn, slot, regno, delta, bump, omega };
+
+  if (!lms_relax_lookup (insn, slot))
+    lms_relax_tab.safe_push (u);
+}
+
+/* The one memory reference of PAT, or NULL if it has none or several.  */
+
+static rtx *
+lms_single_mem_loc (rtx *pat)
+{
+  subrtx_ptr_iterator::array_type array;
+  rtx *loc = NULL;
+
+  FOR_EACH_SUBRTX_PTR (iter, array, pat, NONCONST)
+    if (MEM_P (**iter))
+      {
+	if (loc != NULL)
+	  return NULL;
+	loc = *iter;
+      }
+  return loc;
+}
+
+/* Does INSN still recognise, as the same instruction of the same length,
+   with its memory reference's displacement moved by ADJ?  Asked of a scratch
+   copy, so that no cache attached to INSN itself sees the change.  The
+   reservation was fixed when the loop was scheduled, so a displacement that
+   needs an extension syllable, or a different pattern, is not one the
+   emission may write.  This is the field's own predicate answering, which a
+   range written here could only restate -- and restate wrongly for the
+   operands whose predicate is narrower than an ordinary load's.  */
+
+static bool
+lms_disp_adjust_recog_p (rtx_insn *insn, HOST_WIDE_INT adj)
+{
+  int code0, len0, code1, len1;
+  rtx_insn *t;
+  rtx *mloc;
+  HOST_WIDE_INT disp;
+  rtx base;
+
+  start_sequence ();
+  t = emit_insn (copy_rtx (PATTERN (insn)));
+  code0 = recog_memoized (t);
+  len0 = code0 >= 0 ? get_attr_length (t) : -1;
+  end_sequence ();
+  if (code0 < 0)
+    return false;
+
+  start_sequence ();
+  t = emit_insn (copy_rtx (PATTERN (insn)));
+  mloc = lms_single_mem_loc (&PATTERN (t));
+  code1 = len1 = -1;
+  if (mloc)
+    {
+      base = lvx_split_plus_const (XEXP (*mloc, 0), &disp);
+      XEXP (*mloc, 0) = plus_constant (Pmode, base, disp + adj);
+      code1 = recog_memoized (t);
+      len1 = code1 >= 0 ? get_attr_length (t) : -1;
+    }
+  end_sequence ();
+  return code1 == code0 && len1 == len0;
 }
 
 /* A SIMPLE INDUCTION, after Dupont de Dinechin, "A Unified Software Pipeline
@@ -500,7 +579,11 @@ lms_find_simple_inductions (const auto_vec<rtx_insn *> &seq,
       /* A subtraction reaches here as an addition of a negative constant,
 	 which is how the RTL spells it.  */
       HOST_WIDE_INT d = INTVAL (XEXP (SET_SRC (pat), 1));
-      if (d == 0 || !lms_disp_fits_p (d))
+      /* Whether the step can be absorbed is the displacement's question,
+	 asked per use; here only that LMS_MAX_OVERLAP steps do not
+	 overflow.  */
+      if (d == 0 || d > HOST_WIDE_INT_MAX / (LMS_MAX_OVERLAP + 1)
+	  || d < -(HOST_WIDE_INT_MAX / (LMS_MAX_OVERLAP + 1)))
 	continue;
 
       delta[r] = d;
@@ -511,7 +594,10 @@ lms_find_simple_inductions (const auto_vec<rtx_insn *> &seq,
 /* True if INSN uses REGNO as the base of a base+displacement memory operand
    whose displacement can still absorb an adjustment of up to
    LMS_MAX_OVERLAP steps of DELTA -- the paper's `displacement +- o.delta
-   still fits in the operand'.  Such a use is RELAXED: it may read any instance
+   still fits in the operand', asked of the operand's own predicate by
+   lms_disp_adjust_recog_p.  Only the two extremes are tried: the
+   displacement field is an interval, so every adjustment between them
+   fits as well.  Such a use is RELAXED: it may read any instance
    of the induction, so it needs no dependence on the one definition.  */
 
 static bool
@@ -551,8 +637,8 @@ lms_relaxed_base_use_p (rtx_insn *insn, unsigned regno,
     return false;
 
   HOST_WIDE_INT reach = LMS_MAX_OVERLAP * (delta > 0 ? delta : -delta);
-  return (lms_disp_fits_p (disp + reach)
-	  && lms_disp_fits_p (disp - reach));
+  return (lms_disp_adjust_recog_p (insn, reach)
+	  && lms_disp_adjust_recog_p (insn, -reach));
 }
 
 /* Collect a description of every memory reference in SEQ, LOOP's body in chain
@@ -2196,6 +2282,61 @@ lms_build_graph (class loop *loop, basic_block *body,
   auto_bitmap inductions;
   lms_find_simple_inductions (seq, ivdelta, inductions);
 
+  /* WHICH INDUCTIONS ARE RELAXED: those whose every read, other than its own
+     bump's, is a relaxable base.  Then nothing but the bump reads the value
+     in order, its live range is one period long -- defined by the bump,
+     read by the next one -- and it gets a single register updated in place.
+     That register holds the latest value the bump wrote at every date, in
+     the kernel and in every drain, and nothing else is coloured onto it,
+     which is the whole of what the emission's displacement adjustment
+     needs.  An induction with one ordinary read besides would be expanded
+     for it, and a relaxed read would then have to find which of its names
+     is current, and when; that is not attempted.
+
+     The unfold's dynamic guard reads its base as an ordinary instance
+     (lms_unfold_guard_base), so that register is not relaxed.  */
+  auto_vec<int> relaxbump;
+  relaxbump.safe_grow_cleared (FIRST_PSEUDO_REGISTER);
+  for (unsigned r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+    relaxbump[r] = -1;
+  if (lms_inductive_relaxation)
+    {
+      bitmap_iterator bi;
+      unsigned r;
+
+      EXECUTE_IF_SET_IN_BITMAP (inductions, 0, r, bi)
+	{
+	  int bump = -1;
+	  bool ok = !(lms_unfold_did && lms_unfold_rem == 2
+		      && (int) r == lms_unfold_basereg);
+
+	  for (unsigned i = 0; i < n && bump < 0; i++)
+	    if (NONDEBUG_INSN_P (seq[i]) && lvx_insn_defs_regno_p (seq[i], r))
+	      bump = (int) i;
+	  for (unsigned i = 0; i < n && ok && bump >= 0; i++)
+	    {
+	      df_ref ref;
+
+	      if (!NONDEBUG_INSN_P (seq[i]) || (int) i == bump)
+		continue;
+	      FOR_EACH_INSN_USE (ref, seq[i])
+		if (DF_REF_REGNO (ref) == r
+		    && (!lms_relaxed_base_use_p (seq[i], r, ivdelta[r])
+			/* A read issued while the bump is in flight would
+			   see the old value on an exposed pipeline and the
+			   new one on an interlocked one; at latency 1 there
+			   is no such cycle, and the emission's rule -- a
+			   read sees every bump issued before it -- holds
+			   either way.  */
+			|| lvx_arc_latency (seq[bump], seq[i],
+					    REG_DEP_TRUE) != 1))
+		  ok = false;
+	    }
+	  if (ok && bump >= 0)
+	    relaxbump[r] = bump;
+	}
+    }
+
   /* The intra-iteration arcs, kept to compute the dependence height.  */
   height.safe_grow_cleared (n);
 
@@ -2354,15 +2495,28 @@ lms_build_graph (class loop *loop, basic_block *body,
 
 	  /* INDUCTIVE RELAXATION.  A base+displacement operand based on a
 	     simple induction may read any instance of it, the displacement
-	     absorbing the difference, so it needs no dependence on the one
-	     definition.  Dropping the arc is only sound if codegen then adjusts
-	     that displacement, which is why this is behind a flag and not on by
-	     default.  */
-	  if (lms_inductive_relaxation
-	      && regno < FIRST_PSEUDO_REGISTER
-	      && bitmap_bit_p (inductions, regno)
-	      && lms_relaxed_base_use_p (seq[q], regno, ivdelta[regno]))
+	     absorbing the difference (lms_relax_fix_insn, at emission), so it
+	     needs no flow arc from the one definition.  */
+	  if (regno < FIRST_PSEUDO_REGISTER
+	      && relaxbump[regno] == p && (int) q != p)
 	    {
+	      /* NOT DROPPED BUT BOUNDED.  The read may see any instance of
+		 the induction within LMS_MAX_OVERLAP of the one it read: the
+		 one whose bump, of iteration k - w - o, has landed (P -> Q
+		 at distance w + o), and not the one of iteration
+		 k - w + o + 1 (Q -> P, which that bump must not land
+		 before).  Both are far looser than the flow arc and rarely
+		 bind; they are what makes every adjustment the emission
+		 writes one lms_relaxed_base_use_p has already recognised.  */
+	      int lat = lvx_arc_latency (seq[p], seq[q], REG_DEP_TRUE);
+	      int uslot = lms_reg_index (PATTERN (seq[q]), DF_REF_LOC (use));
+
+	      lms_push_arc (arcs, (unsigned) p, q, lat, w + LMS_MAX_OVERLAP,
+				LVX_ARC_REG_RELAX);
+	      lms_push_arc (arcs, q, (unsigned) p, 1 - lat,
+				LMS_MAX_OVERLAP + 1 - w, LVX_ARC_REG_RELAX);
+	      lms_relax_note (seq[q], uslot, regno, ivdelta[regno], seq[p],
+				  (int) w);
 	      nrelaxed++;
 	      continue;
 	    }
@@ -2425,6 +2579,11 @@ lms_build_graph (class loop *loop, basic_block *body,
 	  }
 
 	  if (lvx_insn_defs_regno_p (seq[q], regno))
+	    continue;
+	  /* A relaxed read keeps no value alive: it reads whatever the
+	     induction's one register holds when it issues.  */
+	  if (lms_relax_lookup (seq[q], lms_reg_index (PATTERN (seq[q]),
+							   DF_REF_LOC (use))))
 	    continue;
 
 	  /* THE KILLING DEFINITION, AND PAST IT WHILE ITS ARC IS DROPPED.  An

@@ -2988,7 +2988,8 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		  }
 
 		int ugbad = 0;
-		const char *dwhy = NULL;
+		const char *dwhy = NULL, *rwhy = NULL;
+		int nrelaxq = 0, nmovedq = 0;
 		if (kun != plkun)
 		  /* The kernel was built for a different number of
 		     copies than the names rotate through.  */
@@ -3024,6 +3025,9 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 				  current_function_name (), loop->num, ugbad);
 		    iwhy = "the unfold's guard has no live instance of the base";
 		  }
+		else if (!lms_relax_precheck (seq, plslots, plnodes, cglr,
+					      &nrelaxq, &nmovedq, &rwhy))
+		  iwhy = rwhy;
 		else if (lms_unfold_did
 			 && !lms_emit_pipeline_dry (&site, seq, plslots,
 						    plnodes, cglr, cgavail,
@@ -3039,6 +3043,12 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 				  current_function_name (), loop->num,
 				  built ? "built" : nwhy, cgblocks.length (),
 				  plnodes.length ());
+		    if (built && nrelaxq > 0)
+		      lms_dump (";; lvx cms: fn=%s loop %d RELAXED %d read"
+				    " instance(s) of an induction, %d"
+				    " displacement(s) moved\n",
+				    current_function_name (), loop->num,
+				    nrelaxq, nmovedq);
 		    if (!built)
 		      iwhy = nwhy;
 		    else
@@ -3921,6 +3931,8 @@ lms_pipeline_loop (class loop *loop, basic_block *body)
     }
   lms_loop_ctx c;
 
+  /* The relaxed reads are recorded per loop by every graph build.  */
+  lms_relax_reset ();
   c.loop = loop;
   c.body = body;
   if (!lms_pipeline_loop_graph (c))

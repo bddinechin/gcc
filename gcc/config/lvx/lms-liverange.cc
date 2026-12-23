@@ -1733,6 +1733,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
 	  if (r >= FIRST_PSEUDO_REGISTER)
 	    continue;
+	  e.relaxed = (lms_relax_lookup (seq[i], e.slot) != NULL);
 	  /* A propagated operand belongs to the SOURCE's range, and reads the
 	     previous instance of it where the copy it replaced was loop-carried.
 	     The renaming then substitutes from that range with no special case at
@@ -2631,7 +2632,7 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
   for (unsigned k = 0; k < lr.length (); k++)
     {
       lms_lrange_part *g = lr[k];
-      bool first = true;
+      bool first = true, anyrelaxed = false;
 
       g->first_date = g->last_date = 0;
       if (g->effects.is_empty ())
@@ -2641,7 +2642,9 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	  unsigned i = g->effects[e].insn;
 	  int d;
 
-	  if (i >= sigma.length ())
+	  if (g->effects[e].relaxed)
+	    anyrelaxed = true;
+	  if (i >= sigma.length () || g->effects[e].relaxed)
 	    continue;
 	  d = sigma[i] + (g->effects[e].delayed ? ii : 0);
 	  if (first)
@@ -2654,6 +2657,17 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	      g->first_date = MIN (g->first_date, d);
 	      g->last_date = MAX (g->last_date, d);
 	    }
+	}
+      /* A PART OF RELAXED READS ONLY has no date: a relaxed read before the
+	 bump in the body opens a use-headed part of its own, and the zeros
+	 it would otherwise keep would pull the live range's span back to
+	 cycle 0 when the parts are joined below.  Empty interval, so the
+	 MIN and MAX of the union ignore it.  */
+      if (first && anyrelaxed)
+	{
+	  g->first_date = INT_MAX;
+	  g->last_date = INT_MIN;
+	  continue;
 	}
       /* The heading definition is the start of the span whatever the effect
 	 order says: a delayed read dated a period later must not become the
@@ -2789,7 +2803,7 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 		unsigned i = lr[q]->effects[e].insn;
 		int d;
 
-		if (i >= sigma.length ())
+		if (i >= sigma.length () || lr[q]->effects[e].relaxed)
 		  continue;
 		d = sigma[i] + (lr[q]->effects[e].delayed ? ii : 0);
 		if (d != lr[root]->last_date)
@@ -2802,6 +2816,13 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	  }
 	lr[k]->self_boundary_ok = ok && any;
 	lr[k]->self_boundary = false;
+	lr[k]->relaxed_iv = false;
+	for (unsigned q = 0; q < lr.length (); q++)
+	  if (!lr[q]->effects.is_empty ()
+	      && lms_lrange_root (lr, (int) q) == root)
+	    for (unsigned e = 0; e < lr[q]->effects.length (); e++)
+	      if (lr[q]->effects[e].relaxed)
+		lr[k]->relaxed_iv = true;
       }
 
       if (!lr[root]->renamed)
@@ -4526,8 +4547,8 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 instance when the option says so and the shape allows it; a pattern
 	 early clobber (ECP) keeps it, since the destination is then written
 	 before the sources are read.  */
-      g->self_boundary = (lms_relax_self_claim && ec && !ec_ecp_dbg
-			  && g->self_boundary_ok);
+      g->self_boundary = ((lms_relax_self_claim || g->relaxed_iv)
+			  && ec && !ec_ecp_dbg && g->self_boundary_ok);
       life = g->last_date - g->first_date
 	     + (ec && !g->self_boundary ? 1 : 0);
       if (g->self_boundary && dump_file && lms_probe)

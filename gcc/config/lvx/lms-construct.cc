@@ -2888,6 +2888,211 @@ lms_emit_pipeline_refusals (lms_emit_ctx &ctx)
   return true;
 }
 
+/* Floor division, for dates that may precede iteration 0's.  */
+
+static int
+lms_floordiv (int a, int b)
+{
+  return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
+
+/* INDUCTIVE RELAXATION AT EMISSION: HOW FAR A RELAXED READ IS FROM THE
+   INSTANCE IT SEES.
+
+   The induction is a single register updated in place by its bump (see
+   lms_build_graph), so at the read's date it holds the value of the latest
+   bump issued before that date on the path the read is emitted on.  Bump
+   instance J leaves v0 + (J + 1) * DELTA in it, J = -1 standing for the
+   entry value.  The read of iteration K wanted the bump of iteration
+   K - OMEGA, so its displacement must move by (K - OMEGA - J) * DELTA.
+
+   Which bumps have issued is a question about the path.  In a prologue or
+   kernel node the instances run in date order, so every bump dated before
+   the read has.  In a drain, the prologue and kernel ran up to the exit's
+   date and then only the drain's own slots: the bumps dated at or before
+   the exit, and those of the drain dated before the read.
+
+   *STEPS gets K - OMEGA - J.  False when the bump or the interval cannot be
+   found, which the precheck turns into a refusal.  */
+
+static bool
+lms_relax_steps (const auto_vec<rtx_insn *> &seq,
+		     const auto_vec<lms_slot> &slots,
+		     const auto_vec<lms_node> &nodes, unsigned q,
+		     const lms_relax_use *u, int *steps)
+{
+  int bidx = -1, d0 = -1, d1 = -1;
+
+  for (unsigned z = 0; z < seq.length () && bidx < 0; z++)
+    if (seq[z] == u->bump)
+      bidx = (int) z;
+  for (unsigned z = 0; z < slots.length () && bidx >= 0; z++)
+    if (slots[z].insn == bidx && slots[z].iter == 0)
+      d0 = slots[z].date;
+    else if (slots[z].insn == bidx && slots[z].iter == 1)
+      d1 = slots[z].date;
+  if (bidx < 0 || d0 < 0 || d1 <= d0)
+    return false;
+
+  int ii = d1 - d0, t = slots[q].date, nd = slots[q].node;
+  int j = lms_floordiv (t - 1 - d0, ii);
+
+  if (nodes[nd].kind == LMS_NODE_EPILOGUE)
+    {
+      j = MIN (j, lms_floordiv (nodes[nd].exit_date - d0, ii));
+      for (unsigned z = 0; z < slots.length (); z++)
+	if (slots[z].node == nd && slots[z].insn == bidx
+	    && slots[z].date < t && slots[z].iter > j)
+	  j = slots[z].iter;
+    }
+  j = MAX (j, -1);
+  *steps = slots[q].iter - u->omega - j;
+  return true;
+}
+
+/* The relaxed read of slot Q's insn, if it has one.  The base of its one
+   memory reference is the only operand that can be relaxed.  */
+
+static const lms_relax_use *
+lms_relax_of (rtx_insn *insn)
+{
+  rtx *mloc;
+  HOST_WIDE_INT disp;
+  rtx base;
+
+  if (!lms_relax_any () || !NONDEBUG_INSN_P (insn))
+    return NULL;
+  mloc = NULL;
+  {
+    subrtx_ptr_iterator::array_type array;
+    FOR_EACH_SUBRTX_PTR (iter, array, &PATTERN (insn), NONCONST)
+      if (MEM_P (**iter))
+	{
+	  mloc = *iter;
+	  break;
+	}
+  }
+  if (!mloc)
+    return NULL;
+  base = lvx_split_plus_const (XEXP (*mloc, 0), &disp);
+  if (!REG_P (base))
+    return NULL;
+  /* The base REG's own location, which is what the operand index walks
+     to: the address itself, or the first operand of its PLUS.  */
+  rtx *bloc = (REG_P (XEXP (*mloc, 0)) ? &XEXP (*mloc, 0)
+	       : GET_CODE (XEXP (*mloc, 0)) == PLUS
+		 && REG_P (XEXP (XEXP (*mloc, 0), 0))
+	       ? &XEXP (XEXP (*mloc, 0), 0) : NULL);
+  if (!bloc)
+    return NULL;
+  return lms_relax_lookup (insn, lms_reg_index (PATTERN (insn), bloc));
+}
+
+/* Apply the adjustment to C, the renamed copy emitted for slot Q.  The
+   register is already right -- the induction has one name and the renaming
+   wrote it -- so only the displacement moves.  */
+
+bool
+lms_relax_fix_insn (const auto_vec<rtx_insn *> &seq,
+			const auto_vec<lms_slot> &slots,
+			const auto_vec<lms_node> &nodes, unsigned q,
+			rtx_insn *c, const char **why)
+{
+  const lms_relax_use *u = lms_relax_of (seq[slots[q].insn]);
+  int steps;
+  rtx *mloc = NULL;
+  HOST_WIDE_INT disp;
+  rtx base;
+
+  if (!u)
+    return true;
+  *why = "a relaxed read's instance cannot be found";
+  if (!lms_relax_steps (seq, slots, nodes, q, u, &steps))
+    return false;
+  /* The bounding arcs promise this; lms_relax_precheck asked it of the
+     plan before the CFG was touched, so reaching it is a disagreement.  */
+  *why = "a relaxed read is farther than LMS_MAX_OVERLAP from its instance";
+  if (steps > LMS_MAX_OVERLAP || steps < -LMS_MAX_OVERLAP)
+    return false;
+  if (steps == 0)
+    return true;
+  {
+    subrtx_ptr_iterator::array_type array;
+    FOR_EACH_SUBRTX_PTR (iter, array, &PATTERN (c), NONCONST)
+      if (MEM_P (**iter))
+	{
+	  mloc = *iter;
+	  break;
+	}
+  }
+  *why = "the relaxed read's displacement does not recognise";
+  if (!mloc)
+    return false;
+  base = lvx_split_plus_const (XEXP (*mloc, 0), &disp);
+  return validate_change (c, &XEXP (*mloc, 0),
+			  plus_constant (Pmode, base,
+					 disp + (HOST_WIDE_INT) steps
+						* u->delta),
+			  0);
+}
+
+/* ASKED OF THE PLAN BEFORE make_nodes: every relaxed read finds its
+   instance within LMS_MAX_OVERLAP, and the induction it reads came out of
+   the colouring with one name.  *NRELAX_OUT counts the relaxed instances
+   in the plan, *NMOVED_OUT those whose displacement the emission moves.  The second is what the emission's rule
+   rests on, and the colouring is free to expand a range however short, so
+   it is checked rather than assumed.  */
+
+bool
+lms_relax_precheck (const auto_vec<rtx_insn *> &seq,
+			const auto_vec<lms_slot> &slots,
+			const auto_vec<lms_node> &nodes,
+			const auto_vec<lms_lrange_part *> &lr,
+			int *nrelax_out, int *nmoved_out, const char **why)
+{
+  int nrelax = 0, nmoved = 0;
+
+  *nrelax_out = *nmoved_out = 0;
+  if (!lms_relax_any ())
+    return true;
+  for (unsigned i = 0; i < seq.length (); i++)
+    {
+      const lms_relax_use *u = lms_relax_of (seq[i]);
+      bool dly = false;
+      lms_lrange_part *g;
+
+      if (!u)
+	continue;
+      g = lms_lrange_of (lr, i, u->slot, &dly, NULL);
+      *why = "a relaxed induction has more than one name";
+      if (!g || g->p2unroll != 1)
+	return false;
+    }
+  for (unsigned q = 0; q < slots.length (); q++)
+    {
+      const lms_relax_use *u;
+      int steps;
+
+      if (slots[q].insn < 0 || (unsigned) slots[q].insn >= seq.length ())
+	continue;
+      u = lms_relax_of (seq[slots[q].insn]);
+      if (!u)
+	continue;
+      *why = "a relaxed read's instance cannot be found";
+      if (!lms_relax_steps (seq, slots, nodes, q, u, &steps))
+	return false;
+      *why = "a relaxed read is farther than LMS_MAX_OVERLAP from its"
+	     " instance";
+      if (steps > LMS_MAX_OVERLAP || steps < -LMS_MAX_OVERLAP)
+	return false;
+      nrelax++;
+      nmoved += (steps != 0);
+    }
+  *nrelax_out = nrelax;
+  *nmoved_out = nmoved;
+  return true;
+}
+
 /* THE BASE A GUARDED INSTANCE CAN READ, for the unfold's dynamic guard.
 
    The guard wants base(k), the induction value at the start of the slot's
@@ -3640,6 +3845,8 @@ lms_emit_pipeline_walk (lms_emit_ctx &ctx)
 	  *why = "the renamed copy does not recognise";
 	  return false;
 	}
+      if (!lms_relax_fix_insn (seq, slots, nodes, q, c, why))
+	return false;
       if (ugd)
 	{
 	  /* Wrapped AFTER the renaming, which addresses registers by their
@@ -4411,6 +4618,8 @@ lms_emit_pipeline_hwloop (lms_emit_ctx &ctx)
 	    *why = "the renamed copy does not recognise";
 	    if (!lms_rename_lr_insn_p (seq[i], c, i, slots[q].iter, lr,
 					   &n, true))
+	      return false;
+	    if (!lms_relax_fix_insn (seq, slots, nodes, q, c, why))
 	      return false;
 	    lms_dump (" bb%d:%u/%d@%d", cur->index, i, slots[q].iter,
 			  slots[q].date);

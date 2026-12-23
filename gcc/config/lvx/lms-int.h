@@ -634,7 +634,42 @@ struct lms_effect
   bool is_def;			/* a write (it may also head the range) */
   bool delayed;			/* reads the previous instance */
   int offset;			/* registers from the live range's REGNO */
+  /* A RELAXED READ (inductive relaxation): it reads whichever instance of
+     the induction the register holds, so it is not part of the range's
+     span and constrains neither its dates nor its expansion.  It stays an
+     effect so that the operand still has its one range.  */
+  bool relaxed;
 };
+
+/* THE OVERLAP INDUCTIVE RELAXATION MAY ASSUME, the `o' of PaCT 1997 section
+   4: how many instances of a simple induction a relaxed read may be away
+   from the one it originally read.  It is a promise in both directions.
+   The graph keeps every relaxed read within it by two bounding arcs
+   (LVX_ARC_REG_RELAX), and lms_relaxed_base_use_p admits a read only if its
+   displacement still recognises after moving by this many steps either way
+   -- so the emission's adjustment always fits, and never has to refuse.  */
+#define LMS_MAX_OVERLAP 8
+
+/* A relaxed read: operand SLOT of INSN, the base of its one memory
+   reference, reading induction REGNO, which BUMP advances by DELTA.  OMEGA
+   is the distance of the read from the bump it originally read: 1 when it
+   precedes the bump in the body, so reads the previous iteration's value.
+   Recorded per loop by the graph builder, keyed on the insn itself so that
+   the bodies analysed beside the emitted one (the ladder's, the tie
+   variant's) can share the table without disturbing it.  */
+struct lms_relax_use
+{
+  rtx_insn *insn;
+  int slot;
+  unsigned regno;
+  HOST_WIDE_INT delta;
+  rtx_insn *bump;
+  int omega;
+};
+
+extern void lms_relax_reset (void);
+extern const lms_relax_use *lms_relax_lookup (const rtx_insn *insn, int slot);
+extern bool lms_relax_any (void);
 
 /* A PART OF A LIVE RANGE, NOT A LIVE RANGE.
 
@@ -684,6 +719,10 @@ struct lms_lrange_part
      colouring DID share it (SELF_BOUNDARY, stored for the verifier).  */
   bool self_boundary_ok;
   bool self_boundary;
+  /* The range is a relaxed induction's: one of its parts holds a relaxed
+     read.  Its one register is what inductive relaxation rests on, so the
+     self-boundary is taken for it whatever -mlms-relax-self-claim says.  */
+  bool relaxed_iv;
   bool capped;			/* p2unroll was forced to 1 by LMS_MAX_KUNROLL,
 			   not derived from LIFE. */
   /* WHY `noname' was set, because the bit alone is not actionable: three
@@ -710,6 +749,16 @@ extern bool lms_unfold_guard_base (const auto_vec<rtx_insn *> &,
 				       const auto_vec<lms_lrange_part *> &,
 				       unsigned, lms_lrange_part *, int, int *,
 				       HOST_WIDE_INT *);
+/* lms-construct.cc: inductive relaxation at emission.  */
+extern bool lms_relax_fix_insn (const auto_vec<rtx_insn *> &,
+				    const auto_vec<lms_slot> &,
+				    const auto_vec<lms_node> &, unsigned,
+				    rtx_insn *, const char **);
+extern bool lms_relax_precheck (const auto_vec<rtx_insn *> &,
+				    const auto_vec<lms_slot> &,
+				    const auto_vec<lms_node> &,
+				    const auto_vec<lms_lrange_part *> &,
+				    int *, int *, const char **);
 extern bool lms_unfold_guard_precheck (const auto_vec<rtx_insn *> &,
 					   const auto_vec<lms_slot> &,
 					   const auto_vec<lms_node> &,

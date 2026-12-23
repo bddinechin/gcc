@@ -147,7 +147,7 @@ Target RejectNegative Joined UInteger Var(lms_cms_swo_budget) Init(4) Optimizati
 
 mlms-inductive-relaxation
 Target Var(lms_inductive_relaxation) Init(0) Optimization
-Drop scheduling arcs from a simple induction's definition to its uses as a base+displacement base, as if code generation adjusted the displacements; measurement only, since it does not, and rejected without -mlms-probe.
+Inductive relaxation (PaCT 1997, section 4): a simple induction read only as the base of base+displacement accesses keeps one register updated in place, and each read's displacement absorbs how far the value it sees is from the one it read; the reads stay within LMS_MAX_OVERLAP steps.
 
 mlms-stride-test
 Target Var(lms_stride_test) Init(1) Optimization
