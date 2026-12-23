@@ -2007,22 +2007,17 @@ lms_accept_p (const auto_vec<rtx_insn *> &seq,
 				     lms_sigma_min (sigma),
 				     favail, fborrowable, &fnn, &fst, &fmx,
 				     &fkun, &fpin, &fpinf, &fwide,
-				     /* THE CLAIM, SO ACCEPTANCE PREDICTS THE
-					ALLOCATION IT IS PREDICTING.  This
-					slot is claim_def_cycle.  At zero,
-					acceptance would decide feasibility
-					on the EXACT interval [def + !ec,
-					last] while codegen recolours with
-					`plclaimed' and allocates on [def,
-					last] -- one cycle per range more
-					permissive than the thing it is
-					meant to predict.  The floor is the
-					minimum the negotiation can settle
-					on, so it is the honest value to
-					assume before the negotiation has
-					run.  */
-				     lms_acceptance_claim
-				     ? (int) lms_claim_floor : 0,
+				     /* THE CLAIM AT ACCEPTANCE IS THE ONE THE
+					NEGOTIATION STARTS FROM, which is no
+					claim: the exact interval
+					[def + !ec, last].  Codegen settles
+					on the same one for all but the
+					ranges that claim against a jump's
+					read, so acceptance predicts the
+					allocation it is meant to predict
+					without assuming a cycle per range
+					that codegen will not take.  */
+				     0,
 				     &fstuck, 0, NULL,
 				     &fborrowed, &fnborrow))
 	{

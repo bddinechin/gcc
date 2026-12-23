@@ -318,13 +318,9 @@ mlms-only-fn=
 Target RejectNegative Joined Var(lms_only_fn) Optimization
 -mlms-only-fn=NAMES	Pipeline only loops in the functions whose name contains one of NAMES, a comma-separated list of substrings, to bisect which function a wrong answer comes from; empty considers them all.  A list rather than one pattern because a fault can need two functions pipelined at once, and their names need not share a prefix.  Measurement only.
 
-mlms-claim-floor=
-Target RejectNegative Joined UInteger Var(lms_claim_floor) Init(0) Optimization
--mlms-claim-floor=N	Lowest claim_def_cycle the negotiation tries, running upward to 2 and accepting an attempt only if it both linearises and survives the rename dry-run.  0 claims nothing, so intervals are the exact [def + !earlyclobber, last] and two live ranges may share a register across a same-cycle WAR -- legal inside a bundle, where every source is read before any result is written, and expressed by emitting the reader first, which lms_slot_order does for every reader but the jump of that node.  1 claims the definition cycle for every range, [def, last], which removes the hazard by making the sharing impossible.  2 claims for every range except those carrying a tie, since a tied range cannot take a second name and claiming for one can cost a loop its whole pipeline at `recog'.  So 1 is the most conservative and 2 the middle.  Default 0 since the narrow claim exists: a definition sharing its cycle with a jump's read claims it whatever the floor says, which is the only case the sequential stream cannot express, so the blanket claim buys nothing.  It cost one kernel copy on 211 of 2331 pipelined loops, 7 per cent of the instructions the pipeliner emits, at an identical schedule and identical register pressure.
-
 mlms-relax-self-claim
 Target Var(lms_relax_self_claim) Init(1) Optimization
-Let a live range share the claim cycle of its inclusive interval (-mlms-claim-floor) with its own next instance.  A value defined at phase p and read by the next iteration at the same phase has a last date exactly II after its definition; the inclusive claim counts that cycle for both instances and asks for a second name, where the original loop uses one register because the read precedes the write in the bundle.  With this, such a range -- its last date exactly one period after its definition, every effect there a delayed read by an instruction that is not the block's jump, and no early-clobber destination -- gets its life counted as II and one name.  Two different values still never share a claim cycle, and the jump exclusion keeps out the one case the sequential stream cannot express.  On by default; -mno-lms-relax-self-claim restores the inclusive claim's extra name, except for a relaxed induction (-mlms-inductive-relaxation), which needs its one register.
+Let a live range share the claim cycle of its interval with its own next instance.  A value defined at phase p and read by the next iteration at the same phase has a last date exactly II after its definition; the inclusive claim counts that cycle for both instances and asks for a second name, where the original loop uses one register because the read precedes the write in the bundle.  With this, such a range -- its last date exactly one period after its definition, every effect there a delayed read by an instruction that is not the block's jump, and no early-clobber destination -- gets its life counted as II and one name.  Two different values still never share a claim cycle, and the jump exclusion keeps out the one case the sequential stream cannot express.  On by default; -mno-lms-relax-self-claim restores the claim's extra name, except for a relaxed induction (-mlms-inductive-relaxation), which needs its one register.
 
 
 mlms-exit-live-span
@@ -491,9 +487,6 @@ Target Alias(mlms-usefirst-unpinned) Undocumented
 mcms-only-fn=
 Target RejectNegative Joined Alias(mlms-only-fn=) Undocumented
 
-mcms-claim-floor=
-Target RejectNegative Joined Alias(mlms-claim-floor=) Undocumented
-
 mcms-exit-live-span
 Target Alias(mlms-exit-live-span) Undocumented
 
@@ -608,7 +601,3 @@ Target RejectNegative Joined UInteger Var(lms_borrow_slots) Init(16) Optimizatio
 mlms-held-interfere
 Target Var(lms_held_interfere) Init(0) Optimization
 Ask at acceptance whether two held live ranges share a register, so the interval ladder absorbs it instead of the loop being refused after emission is planned.  A held range is excluded from the colouring's interference graph and its register kept out of AVAIL instead, which protects renamed ranges from it and nothing else: two held ranges are invisible to each other, and their overlap is tuple containment rather than register equality, a narrow range at a register belonging to a wider one.  Sequentially they do not conflict; pipelining makes their instances concurrent.  This is a check moving earlier, not a dependence moving later: the graph is untouched, so RecMII is computed from the same arc set and no earlier decision is invalidated, which is what makes it sound where reinstating a dropped anti-dependence is not.  Narrow: only the held count gates, and only a conflict between two different ranges; the self-overlap case needs `life <= II' for a range that cannot be expanded, and forcing that through the ladder lands as `no gain'.  Off by default: acceptance builds its live ranges without the copy propagation and exit-liveness the codegen ones carry, so it may refuse an interval codegen would have accepted.
-
-mlms-acceptance-claim
-Target Var(lms_acceptance_claim) Init(0) Optimization
-Pass the claim floor at the acceptance colouring, so it predicts the allocation it is meant to predict.  Without it acceptance decides feasibility on the exact interval [def + !earlyclobber, last] while codegen recolours with the negotiated claim and allocates on [def, last] -- one cycle per range more permissive than the allocation it predicts, so acceptance admits intervals codegen can still refuse.  The floor is the minimum the negotiation can settle on and therefore the honest assumption before it has run.  Off by default, as a measurement arm rather than a fix: the optimism is not confined to the held-against-held check of -mlms-held-interfere -- the register pressure acceptance tests and every interval it admits are computed on the narrow interval too -- so turning this on moves the whole acceptance path at once, and the corpus effect is what decides whether it is right.

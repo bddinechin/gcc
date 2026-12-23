@@ -2834,9 +2834,9 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
      jump's read is the only one that makes a cycle unorderable -- which is
      the whole content of the inclusive claim.  Collected here, where the
      dates are, as the set of such cycles; a definition landing on one of them
-     claims it, every other definition keeps the exact interval.  This is the
-     narrow form of -mlms-claim-floor=1, which claims for every range at every
-     cycle.
+     claims it, every other definition keeps the exact interval.  This is the narrow
+     claim; the negotiation's attempt 1 is the blanket one, which claims for
+     every range at every cycle and is reached only when this fails.
 
      Conservative in one direction still: the exemption is per node, so a jump
      reading in a different node from the definition is ordered anyway, and

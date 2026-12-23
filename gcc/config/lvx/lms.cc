@@ -1044,12 +1044,11 @@ lms_pipeline_loop_pressure (lms_loop_ctx &ctx)
 	    if (lastu < 0)
 	      continue;
 	    /* THE COLOURING'S INTERVAL.  It occupies [def + 1 - ec, last],
-	       closed, and from claim level 1 -- the default -- ec is 1 for
-	       every range: [def, last], length last - def + 1, which is what is
-	       counted here so that MaxLive is what the colouring has to fit.
-	       Under -mlms-claim-floor=0 the earlyclobber destinations still claim
-	       their cycle and are not distinguished here.  */
-	    int e = lms_claim_floor >= 1 ? 1 : 0;
+	       closed, and ec is 1 only for an early-clobber destination or a
+	       definition claiming its cycle against a jump's read -- neither
+	       distinguished here, so this counts the exact interval, which is
+	       what the negotiation settles on for all but a few ranges.  */
+	    int e = 0;
 	    if (lastu - sigma[i] <= 0)
 	      continue;
 	    int l = lastu - sigma[i] + e;
@@ -1509,7 +1508,19 @@ lms_pipeline_loop_colour (lms_loop_ctx &ctx)
        whole pipeline at emission.  A model that cannot be emitted is not a
        model, and the plan it needs is a throwaway walk -- which is what makes
        asking affordable.  */
-    for (int attempt = (int) lms_claim_floor; attempt < 3; attempt++)
+    /* FROM THE EXACT INTERVAL UPWARD.  Attempt 0 claims nothing, so an
+       interval is [def + !earlyclobber, last] and two ranges may share a
+       register across a same-cycle WAR -- which a bundle permits and the
+       emission expresses by putting the reader first, except against the
+       jump of that node, the case lms_reaching_uses marks as CLAIM_JUMP and
+       which claims whatever this attempt says.  Attempt 1 claims the
+       definition cycle for every range, removing the sharing altogether;
+       attempt 2 claims for every range except one carrying a tie, a tied
+       range being unable to take the second name the claim asks for.  So 1
+       is the most conservative and 2 the middle, and 2 is reached only after
+       1 has been refused, which keeps the ladder monotone in what it
+       accepts.  */
+    for (int attempt = 0; attempt < 3; attempt++)
       {
 	int claim = attempt;
 	int knn = 0, kst = 0, kmx = -1, kkun = 1;
