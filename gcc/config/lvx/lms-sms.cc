@@ -49,8 +49,8 @@ along with GCC; see the file COPYING3.  If not see
 
    WHAT IS DELIBERATELY NOT PORTED.  Everything that is pre-RA, SSA or
    Hexagon-specific: the PHI machinery, registerPressureFilter (we have the
-   colouring in lvx_lms_accept_p instead), the register-pressure detector,
-   orderDependence and fixupRegisterOverlaps (lvx_lms_slot_order solves that
+   colouring in lms_accept_p instead), the register-pressure detector,
+   orderDependence and fixupRegisterOverlaps (lms_slot_order solves that
    later and on renamed registers), and the code generator.  LLVM's
    ResourceManager is replaced by the LVX modulo reservation table.
 
@@ -58,7 +58,7 @@ along with GCC; see the file COPYING3.  If not see
    circuit carries distance one, so a circuit at distance two is
    over-constrained by a factor of two.  Here each node set's recurrence
    bound is the exact period of its induced subgraph, from the parametric
-   solver lvx-plc.cc -- which is the same machinery that computes RecMII for
+   solver lms-plc.cc -- which is the same machinery that computes RecMII for
    the loop.  -mlms-sms-recmii=llvm restores LLVM's number, so a divergence
    can be isolated.  */
 
@@ -116,8 +116,8 @@ along with GCC; see the file COPYING3.  If not see
 #include "selftest.h"
 #include "function-abi.h"
 #include "regrename.h"
-#include "config/lvx/lvx-plc.h"
-#include "config/lvx/lvx-network.h"
+#include "config/lvx/lms-plc.h"
+#include "config/lvx/lms-network.h"
 #include "reload.h"
 #include "rtl-iter.h"
 #include "sched-int.h"
@@ -134,12 +134,12 @@ along with GCC; see the file COPYING3.  If not see
 #include "target-def.h"
 #include "targhooks.h"
 #include "config/lvx/lvx-issue-table.inc"
-#include "config/lvx/lvx-lms.h"
+#include "config/lvx/lms.h"
 /* THE NODE SET, which is LLVM's NodeSet and the paper's "set" of the
    two-level ordering: a recurrence and whatever joins it to the sets already
    taken, or -- for the nodes in no recurrence -- a connected component.  */
 
-struct lvx_sms_set
+struct lms_sms_set
 {
   auto_vec<unsigned> nodes;	/* in insertion order, as LLVM's SetVector */
   int recmii;			/* the set's recurrence bound */
@@ -151,11 +151,11 @@ struct lvx_sms_set
 /* The engine's per-loop state: everything the ordering needs, computed once
    however many initiation intervals are tried.  That is the paper's own cost
    argument -- "the nodes are ordered only once, even if the scheduling step
-   has to do several trials" -- and why lvx_lms_engine has two phases.  */
+   has to do several trials" -- and why lms_engine has two phases.  */
 
-struct lvx_sms_state
+struct lms_sms_state
 {
-  const struct lvx_lms_problem *p;
+  const struct lms_problem *p;
   unsigned n;
   int mii;			/* the node functions are computed at MII */
 
@@ -171,7 +171,7 @@ struct lvx_sms_state
   /* The adjacency Johnson's algorithm walks, as CSR.  */
   auto_vec<unsigned> adj_start, adj_list;
 
-  auto_vec<lvx_sms_set *> sets;
+  auto_vec<lms_sms_set *> sets;
   auto_vec<unsigned> order;	/* the answer prepare exists to produce */
   bool ok;			/* false if the loop defeated the ordering */
 };
@@ -183,7 +183,7 @@ struct lvx_sms_state
    that SMS can handle only include one branch instruction at the end"
    (section 4.1).  LVX's graph is not that graph.  It is a POST-REGISTER-
    ALLOCATION graph of a body that may hold several branches, so
-   lvx_lms_build_graph adds ctrl-order, ctrl-store, ctrl-liveout and
+   lms_build_graph adds ctrl-order, ctrl-store, ctrl-liveout and
    ctrl-backedge arcs, and a branch is a hub joined to much of the body.
 
    Feeding those to the ordering is what breaks it.  The two-level order
@@ -195,16 +195,16 @@ struct lvx_sms_state
    given up far above the recurrence bound.
 
    So the ORDERING reads the paper's graph -- the register and memory
-   dependences -- and the PLACEMENT and lvx_lms_verify read all of it.  That
+   dependences -- and the PLACEMENT and lms_verify read all of it.  That
    is not a relaxation: a control arc still constrains where a node may go
    and is still checked before the schedule is accepted.  It only stops a
    control arc from deciding what is ordered next, which is a question about
    the program's data flow.  */
 
 static inline bool
-lvx_sms_data_arc_p (const lvx_lms_arc &a)
+lms_sms_data_arc_p (const lms_arc &a)
 {
-  if (lvx_sms_ctrl_order)
+  if (lms_sms_ctrl_order)
     return true;
   return (a.kind == LVX_ARC_REG_RAW || a.kind == LVX_ARC_REG_WAR
 	  || a.kind == LVX_ARC_REG_WAW || a.kind == LVX_ARC_MEM_INTRA
@@ -218,9 +218,9 @@ lvx_sms_data_arc_p (const lvx_lms_arc &a)
    is left out for the reason above.  */
 
 static inline bool
-lvx_sms_ignore_for_funcs (const lvx_lms_arc &a)
+lms_sms_ignore_for_funcs (const lms_arc &a)
 {
-  return (!lvx_sms_data_arc_p (a) || a.omega != 0
+  return (!lms_sms_data_arc_p (a) || a.omega != 0
 	  || a.kind == LVX_ARC_REG_WAR);
 }
 
@@ -229,23 +229,23 @@ lvx_sms_ignore_for_funcs (const lvx_lms_arc &a)
    go.  */
 
 static inline bool
-lvx_sms_ignore_for_order (const lvx_lms_arc &a)
+lms_sms_ignore_for_order (const lms_arc &a)
 {
-  return !lvx_sms_data_arc_p (a);
+  return !lms_sms_data_arc_p (a);
 }
 
 /* A TOPOLOGICAL ORDER OF THE OMEGA = 0 SUBGRAPH.
 
    It has one: an intra-iteration cycle would be a dependence cycle inside one
-   iteration, which lvx_lms_bounds reports as an infeasible circuit before any
+   iteration, which lms_bounds reports as an infeasible circuit before any
    engine is asked.  Kahn's algorithm, and if a cycle does appear the state is
    marked not-ok and the engine declines rather than looping.  */
 
 static bool
-lvx_sms_topo_order (struct lvx_sms_state *st)
+lms_sms_topo_order (struct lms_sms_state *st)
 {
   unsigned n = st->n;
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
   auto_vec<int> indeg;
 
   indeg.safe_grow_cleared (n);
@@ -295,7 +295,7 @@ lvx_sms_topo_order (struct lvx_sms_state *st)
    must be stable across the ladder, or a difference between one interval and
    the next would be a different algorithm rather than a different placement.
 
-   A NOTE ON WHAT IS NOT DONE.  lvx_lms_dates_in_window would give exact
+   A NOTE ON WHAT IS NOT DONE.  lms_dates_in_window would give exact
    Estart and Lstart from the parametric solver, over the whole bi-valued
    graph and with no edge dropped -- strictly better bounds than these.  They
    are not used here because the ORDER is defined by these functions, and the
@@ -303,10 +303,10 @@ lvx_sms_topo_order (struct lvx_sms_state *st)
    a lever to measure, not a correction to make silently.  */
 
 static void
-lvx_sms_node_functions (struct lvx_sms_state *st)
+lms_sms_node_functions (struct lms_sms_state *st)
 {
   unsigned n = st->n;
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
   const auto_vec<rtx_insn *> &seq = *st->p->seq;
   int mii = st->mii;
 
@@ -332,7 +332,7 @@ lvx_sms_node_functions (struct lvx_sms_state *st)
 
 	    if (theta == 0 && arcs[a].omega == 0)
 	      zld = MAX (zld, st->zldepth[v] + 1);
-	    if (lvx_sms_ignore_for_funcs (arcs[a]))
+	    if (lms_sms_ignore_for_funcs (arcs[a]))
 	      continue;
 	    asap = MAX (asap, st->asap[v] + theta - (int) arcs[a].omega * mii);
 	    dep = MAX (dep, st->depth[v] + theta);
@@ -356,7 +356,7 @@ lvx_sms_node_functions (struct lvx_sms_state *st)
 
 	    if (theta == 0 && arcs[a].omega == 0)
 	      zlh = MAX (zlh, st->zlheight[v] + 1);
-	    if (lvx_sms_ignore_for_funcs (arcs[a]))
+	    if (lms_sms_ignore_for_funcs (arcs[a]))
 	      continue;
 	    alap = MIN (alap, st->alap[v] - theta + (int) arcs[a].omega * mii);
 	    hgt = MAX (hgt, st->height[v] + theta);
@@ -369,9 +369,9 @@ lvx_sms_node_functions (struct lvx_sms_state *st)
   for (unsigned i = 0; i < n; i++)
     st->mov[i] = st->alap[i] - st->asap[i];
 
-  if (dump_file && lvx_lms_probe && lvx_sms_trace)
+  if (dump_file && lms_probe && lms_sms_trace)
     for (unsigned i = 0; i < n; i++)
-      lvx_lms_dump (";; lvx sms: node %u insn %d ASAP=%d ALAP=%d MOV=%d"
+      lms_dump (";; lvx sms: node %u insn %d ASAP=%d ALAP=%d MOV=%d"
 		    " D=%d H=%d ZLD=%d ZLH=%d\n", i, INSN_UID (seq[i]),
 		    st->asap[i], st->alap[i], st->mov[i], st->depth[i],
 		    st->height[i], st->zldepth[i], st->zlheight[i]);
@@ -396,11 +396,11 @@ lvx_sms_node_functions (struct lvx_sms_state *st)
    single back-arc" restriction GCC's ddg.cc makes, and it is what keeps the
    enumeration to the circuits an ordering can use.  */
 
-#define LVX_SMS_MAX_PATHS 5
+#define LMS_SMS_MAX_PATHS 5
 
-struct lvx_sms_circuits
+struct lms_sms_circuits
 {
-  struct lvx_sms_state *st;
+  struct lms_sms_state *st;
   auto_vec<bool> blocked;
   auto_vec<unsigned> stack;
   /* B[v] as a flat bitmap: blist[v * n + w].  */
@@ -409,7 +409,7 @@ struct lvx_sms_circuits
 };
 
 static void
-lvx_sms_unblock (struct lvx_sms_circuits *c, unsigned u)
+lms_sms_unblock (struct lms_sms_circuits *c, unsigned u)
 {
   unsigned n = c->st->n;
 
@@ -419,15 +419,15 @@ lvx_sms_unblock (struct lvx_sms_circuits *c, unsigned u)
       {
 	c->blist[u * n + w] = false;
 	if (c->blocked[w])
-	  lvx_sms_unblock (c, w);
+	  lms_sms_unblock (c, w);
       }
 }
 
 static bool
-lvx_sms_circuit (struct lvx_sms_circuits *c, unsigned v, unsigned s,
+lms_sms_circuit (struct lms_sms_circuits *c, unsigned v, unsigned s,
 		 bool has_backedge)
 {
-  struct lvx_sms_state *st = c->st;
+  struct lms_sms_state *st = c->st;
   unsigned n = st->n;
   bool f = false;
 
@@ -438,7 +438,7 @@ lvx_sms_circuit (struct lvx_sms_circuits *c, unsigned v, unsigned s,
     {
       unsigned w = st->adj_list[k];
 
-      if (c->npaths > LVX_SMS_MAX_PATHS)
+      if (c->npaths > LMS_SMS_MAX_PATHS)
 	break;
       if (w < s)
 	continue;
@@ -446,7 +446,7 @@ lvx_sms_circuit (struct lvx_sms_circuits *c, unsigned v, unsigned s,
 	{
 	  if (!has_backedge)
 	    {
-	      lvx_sms_set *ns = new lvx_sms_set;
+	      lms_sms_set *ns = new lms_sms_set;
 
 	      for (unsigned q = 0; q < c->stack.length (); q++)
 		ns->nodes.safe_push (c->stack[q]);
@@ -461,14 +461,14 @@ lvx_sms_circuit (struct lvx_sms_circuits *c, unsigned v, unsigned s,
 	  break;
 	}
       if (!c->blocked[w]
-	  && lvx_sms_circuit (c, w, s,
+	  && lms_sms_circuit (c, w, s,
 			      st->topopos[w] < st->topopos[v]
 			      ? true : has_backedge))
 	f = true;
     }
 
   if (f)
-    lvx_sms_unblock (c, v);
+    lms_sms_unblock (c, v);
   else
     for (unsigned k = st->adj_start[v]; k < st->adj_start[v + 1]; k++)
       {
@@ -484,11 +484,11 @@ lvx_sms_circuit (struct lvx_sms_circuits *c, unsigned v, unsigned s,
 }
 
 static void
-lvx_sms_find_circuits (struct lvx_sms_state *st)
+lms_sms_find_circuits (struct lms_sms_state *st)
 {
   unsigned n = st->n;
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
-  struct lvx_sms_circuits c;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
+  struct lms_sms_circuits c;
 
   /* The adjacency, as CSR.  */
   st->adj_start.safe_grow_cleared (n + 1);
@@ -501,7 +501,7 @@ lvx_sms_find_circuits (struct lvx_sms_state *st)
 	    continue;
 	  for (unsigned a = 0; a < arcs.length (); a++)
 	    if (arcs[a].src == i && arcs[a].dst == j
-		&& lvx_sms_data_arc_p (arcs[a])
+		&& lms_sms_data_arc_p (arcs[a])
 		&& arcs[a].kind != LVX_ARC_REG_WAR)
 	      {
 		st->adj_list.safe_push (j);
@@ -525,7 +525,7 @@ lvx_sms_find_circuits (struct lvx_sms_state *st)
 	}
       c.stack.truncate (0);
       c.npaths = 0;
-      lvx_sms_circuit (&c, i, i, false);
+      lms_sms_circuit (&c, i, i, false);
     }
 }
 
@@ -535,23 +535,23 @@ lvx_sms_find_circuits (struct lvx_sms_state *st)
    LLVM's calculateRecMII takes the circuit's total latency and divides by a
    distance it assumes to be one, so a circuit carrying distance two is
    over-constrained by a factor of two.  The exact answer is the PERIOD of the
-   subgraph the set induces, which is what lvx-plc.cc computes parametrically
+   subgraph the set induces, which is what lms-plc.cc computes parametrically
    for the loop as a whole -- the same solver, on fewer nodes.
 
    -mlms-sms-recmii=llvm restores LLVM's number, so that a divergence between
    the two implementations can be attributed rather than guessed at.  */
 
 static int
-lvx_sms_set_recmii (struct lvx_sms_state *st, lvx_sms_set *ns)
+lms_sms_set_recmii (struct lms_sms_state *st, lms_sms_set *ns)
 {
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
   unsigned m = ns->nodes.length ();
   auto_vec<int> idx;
 
   if (m == 0)
     return 0;
 
-  if (lvx_sms_recmii_llvm)
+  if (lms_sms_recmii_llvm)
     {
       /* LLVM: the latency around the circuit, distance assumed one.  */
       HOST_WIDE_INT delay = 0;
@@ -573,7 +573,7 @@ lvx_sms_set_recmii (struct lvx_sms_state *st, lvx_sms_set *ns)
   for (unsigned q = 0; q < m; q++)
     idx[ns->nodes[q]] = (int) q;
 
-  lvx_plc plc;
+  lms_plc plc;
   for (unsigned q = 0; q <= m; q++)
     plc.add_node ();
   for (unsigned q = 0; q < m; q++)
@@ -582,7 +582,7 @@ lvx_sms_set_recmii (struct lvx_sms_state *st, lvx_sms_set *ns)
     if (idx[arcs[a].src] >= 0 && idx[arcs[a].dst] >= 0)
       plc.add_arc (idx[arcs[a].src] + 1, idx[arcs[a].dst] + 1,
 		   arcs[a].theta, arcs[a].omega);
-  if (plc.solve (1) != LVX_PLC_SOLVED)
+  if (plc.solve (1) != LMS_PLC_SOLVED)
     return 0;
   return (int) plc.period ();
 }
@@ -590,7 +590,7 @@ lvx_sms_set_recmii (struct lvx_sms_state *st, lvx_sms_set *ns)
 /* Set membership, kept simple: the sets are few and small.  */
 
 static bool
-lvx_sms_in_set (const lvx_sms_set *s, unsigned u)
+lms_sms_in_set (const lms_sms_set *s, unsigned u)
 {
   for (unsigned q = 0; q < s->nodes.length (); q++)
     if (s->nodes[q] == u)
@@ -599,9 +599,9 @@ lvx_sms_in_set (const lvx_sms_set *s, unsigned u)
 }
 
 static void
-lvx_sms_add (lvx_sms_set *s, unsigned u)
+lms_sms_add (lms_sms_set *s, unsigned u)
 {
-  if (!lvx_sms_in_set (s, u))
+  if (!lms_sms_in_set (s, u))
     s->nodes.safe_push (u);
 }
 
@@ -610,14 +610,14 @@ lvx_sms_add (lvx_sms_set *s, unsigned u)
    re-order what an earlier one has already placed in the list.  */
 
 static void
-lvx_sms_remove_duplicates (struct lvx_sms_state *st)
+lms_sms_remove_duplicates (struct lms_sms_state *st)
 {
   for (unsigned i = 0; i < st->sets.length (); i++)
     for (unsigned j = i + 1; j < st->sets.length (); j++)
       {
-	lvx_sms_set *s = st->sets[j];
+	lms_sms_set *s = st->sets[j];
 	for (unsigned q = 0; q < s->nodes.length ();)
-	  if (lvx_sms_in_set (st->sets[i], s->nodes[q]))
+	  if (lms_sms_in_set (st->sets[i], s->nodes[q]))
 	    s->nodes.ordered_remove (q);
 	  else
 	    q++;
@@ -635,7 +635,7 @@ lvx_sms_remove_duplicates (struct lvx_sms_state *st)
 /* computeNodeSetInfo: the three keys the sets are ordered by.  */
 
 static void
-lvx_sms_set_info (struct lvx_sms_state *st, lvx_sms_set *s)
+lms_sms_set_info (struct lms_sms_state *st, lms_sms_set *s)
 {
   s->maxmov = 0;
   s->maxdepth = 0;
@@ -650,10 +650,10 @@ lvx_sms_set_info (struct lvx_sms_state *st, lvx_sms_set *s)
    larger recurrence bound, then smaller mobility, then greater depth.  */
 
 static int
-lvx_sms_set_cmp (const void *a, const void *b)
+lms_sms_set_cmp (const void *a, const void *b)
 {
-  const lvx_sms_set *x = *(const lvx_sms_set *const *) a;
-  const lvx_sms_set *y = *(const lvx_sms_set *const *) b;
+  const lms_sms_set *x = *(const lms_sms_set *const *) a;
+  const lms_sms_set *y = *(const lms_sms_set *const *) b;
 
   if (x->recmii != y->recmii)
     return y->recmii - x->recmii;
@@ -671,15 +671,15 @@ lvx_sms_set_cmp (const void *a, const void *b)
    the dependences the node functions skipped.  */
 
 static bool
-lvx_sms_pred_l (struct lvx_sms_state *st, const auto_vec<unsigned> &o,
-		auto_vec<unsigned> &preds, const lvx_sms_set *limit)
+lms_sms_pred_l (struct lms_sms_state *st, const auto_vec<unsigned> &o,
+		auto_vec<unsigned> &preds, const lms_sms_set *limit)
 {
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
 
   preds.truncate (0);
   for (unsigned q = 0; q < o.length (); q++)
     for (unsigned a = 0; a < arcs.length (); a++)
-      if (arcs[a].dst == o[q] && !lvx_sms_ignore_for_funcs (arcs[a]))
+      if (arcs[a].dst == o[q] && !lms_sms_ignore_for_funcs (arcs[a]))
 	{
 	  unsigned v = arcs[a].src;
 	  bool have = false;
@@ -687,7 +687,7 @@ lvx_sms_pred_l (struct lvx_sms_state *st, const auto_vec<unsigned> &o,
 	  for (unsigned k = 0; k < o.length (); k++)
 	    if (o[k] == v)
 	      have = true;
-	  if (have || (limit && !lvx_sms_in_set (limit, v)))
+	  if (have || (limit && !lms_sms_in_set (limit, v)))
 	    continue;
 	  for (unsigned k = 0; k < preds.length (); k++)
 	    if (preds[k] == v)
@@ -699,15 +699,15 @@ lvx_sms_pred_l (struct lvx_sms_state *st, const auto_vec<unsigned> &o,
 }
 
 static bool
-lvx_sms_succ_l (struct lvx_sms_state *st, const auto_vec<unsigned> &o,
-		auto_vec<unsigned> &succs, const lvx_sms_set *limit)
+lms_sms_succ_l (struct lms_sms_state *st, const auto_vec<unsigned> &o,
+		auto_vec<unsigned> &succs, const lms_sms_set *limit)
 {
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
 
   succs.truncate (0);
   for (unsigned q = 0; q < o.length (); q++)
     for (unsigned a = 0; a < arcs.length (); a++)
-      if (arcs[a].src == o[q] && !lvx_sms_ignore_for_funcs (arcs[a]))
+      if (arcs[a].src == o[q] && !lms_sms_ignore_for_funcs (arcs[a]))
 	{
 	  unsigned v = arcs[a].dst;
 	  bool have = false;
@@ -715,7 +715,7 @@ lvx_sms_succ_l (struct lvx_sms_state *st, const auto_vec<unsigned> &o,
 	  for (unsigned k = 0; k < o.length (); k++)
 	    if (o[k] == v)
 	      have = true;
-	  if (have || (limit && !lvx_sms_in_set (limit, v)))
+	  if (have || (limit && !lms_sms_in_set (limit, v)))
 	    continue;
 	  for (unsigned k = 0; k < succs.length (); k++)
 	    if (succs[k] == v)
@@ -732,10 +732,10 @@ lvx_sms_succ_l (struct lvx_sms_state *st, const auto_vec<unsigned> &o,
    sweep starts from nodes whose outside neighbours are already placed.  */
 
 static bool
-lvx_sms_subset (const auto_vec<unsigned> &small, const lvx_sms_set *big)
+lms_sms_subset (const auto_vec<unsigned> &small, const lms_sms_set *big)
 {
   for (unsigned q = 0; q < small.length (); q++)
-    if (!lvx_sms_in_set (big, small[q]))
+    if (!lms_sms_in_set (big, small[q]))
       return false;
   return true;
 }
@@ -743,21 +743,21 @@ lvx_sms_subset (const auto_vec<unsigned> &small, const lvx_sms_set *big)
 /* addConnectedNodes: the connected component of U within what is left.  */
 
 static void
-lvx_sms_add_connected (struct lvx_sms_state *st, unsigned u, lvx_sms_set *ns,
+lms_sms_add_connected (struct lms_sms_state *st, unsigned u, lms_sms_set *ns,
 		       auto_vec<bool> &added)
 {
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
 
-  lvx_sms_add (ns, u);
+  lms_sms_add (ns, u);
   added[u] = true;
   for (unsigned a = 0; a < arcs.length (); a++)
     {
-      if (!lvx_sms_data_arc_p (arcs[a]))
+      if (!lms_sms_data_arc_p (arcs[a]))
 	continue;
       if (arcs[a].src == u && !added[arcs[a].dst])
-	lvx_sms_add_connected (st, arcs[a].dst, ns, added);
+	lms_sms_add_connected (st, arcs[a].dst, ns, added);
       if (arcs[a].dst == u && !added[arcs[a].src])
-	lvx_sms_add_connected (st, arcs[a].src, ns, added);
+	lms_sms_add_connected (st, arcs[a].src, ns, added);
     }
 }
 
@@ -767,11 +767,11 @@ lvx_sms_add_connected (struct lvx_sms_state *st, unsigned u, lvx_sms_set *ns,
    the nodes in any previous set and the recurrence of this set".  */
 
 static bool
-lvx_sms_path (struct lvx_sms_state *st, unsigned cur, auto_vec<unsigned> &path,
+lms_sms_path (struct lms_sms_state *st, unsigned cur, auto_vec<unsigned> &path,
 	      const auto_vec<unsigned> &dest, const auto_vec<unsigned> &exclude,
 	      auto_vec<bool> &visited)
 {
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
   bool found = false;
 
   for (unsigned q = 0; q < exclude.length (); q++)
@@ -790,12 +790,12 @@ lvx_sms_path (struct lvx_sms_state *st, unsigned cur, auto_vec<unsigned> &path,
   visited[cur] = true;
 
   for (unsigned a = 0; a < arcs.length (); a++)
-    if (arcs[a].src == cur && !lvx_sms_ignore_for_order (arcs[a]))
-      found |= lvx_sms_path (st, arcs[a].dst, path, dest, exclude, visited);
+    if (arcs[a].src == cur && !lms_sms_ignore_for_order (arcs[a]))
+      found |= lms_sms_path (st, arcs[a].dst, path, dest, exclude, visited);
   for (unsigned a = 0; a < arcs.length (); a++)
     if (arcs[a].dst == cur && arcs[a].kind == LVX_ARC_REG_WAR
 	&& arcs[a].omega == 0)
-      found |= lvx_sms_path (st, arcs[a].src, path, dest, exclude, visited);
+      found |= lms_sms_path (st, arcs[a].src, path, dest, exclude, visited);
 
   if (found)
     {
@@ -815,7 +815,7 @@ lvx_sms_path (struct lvx_sms_state *st, unsigned cur, auto_vec<unsigned> &path,
    grouped by connected component.  */
 
 static void
-lvx_sms_group_remaining (struct lvx_sms_state *st)
+lms_sms_group_remaining (struct lms_sms_state *st)
 {
   unsigned n = st->n;
   auto_vec<unsigned> added, n1, path;
@@ -826,32 +826,32 @@ lvx_sms_group_remaining (struct lvx_sms_state *st)
 
   for (unsigned i = 0; i < st->sets.length (); i++)
     {
-      lvx_sms_set *s = st->sets[i];
+      lms_sms_set *s = st->sets[i];
 
-      if (lvx_sms_succ_l (st, s->nodes, n1, NULL))
+      if (lms_sms_succ_l (st, s->nodes, n1, NULL))
 	{
 	  path.truncate (0);
 	  for (unsigned q = 0; q < n1.length (); q++)
 	    {
 	      for (unsigned k = 0; k < n; k++)
 		visited[k] = false;
-	      lvx_sms_path (st, n1[q], path, added, s->nodes, visited);
+	      lms_sms_path (st, n1[q], path, added, s->nodes, visited);
 	    }
 	  for (unsigned q = 0; q < path.length (); q++)
-	    lvx_sms_add (s, path[q]);
+	    lms_sms_add (s, path[q]);
 	}
 
-      if (lvx_sms_succ_l (st, added, n1, NULL))
+      if (lms_sms_succ_l (st, added, n1, NULL))
 	{
 	  path.truncate (0);
 	  for (unsigned q = 0; q < n1.length (); q++)
 	    {
 	      for (unsigned k = 0; k < n; k++)
 		visited[k] = false;
-	      lvx_sms_path (st, n1[q], path, s->nodes, added, visited);
+	      lms_sms_path (st, n1[q], path, s->nodes, added, visited);
 	    }
 	  for (unsigned q = 0; q < path.length (); q++)
-	    lvx_sms_add (s, path[q]);
+	    lms_sms_add (s, path[q]);
 	}
 
       for (unsigned q = 0; q < s->nodes.length (); q++)
@@ -866,13 +866,13 @@ lvx_sms_group_remaining (struct lvx_sms_state *st)
   for (unsigned i = 0; i < n; i++)
     if (!inadded[i])
       {
-	lvx_sms_set *ns = new lvx_sms_set;
+	lms_sms_set *ns = new lms_sms_set;
 
 	ns->rec = false;
 	ns->recmii = 0;
 	ns->maxmov = 0;
 	ns->maxdepth = 0;
-	lvx_sms_add_connected (st, i, ns, inadded);
+	lms_sms_add_connected (st, i, ns, inadded);
 	st->sets.safe_push (ns);
       }
 }
@@ -888,25 +888,25 @@ lvx_sms_group_remaining (struct lvx_sms_state *st)
    empties the direction flips and is reseeded from the other side.  */
 
 static void
-lvx_sms_compute_order (struct lvx_sms_state *st)
+lms_sms_compute_order (struct lms_sms_state *st)
 {
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
   auto_vec<unsigned> r, nn;
 
   for (unsigned i = 0; i < st->sets.length (); i++)
     {
-      lvx_sms_set *s = st->sets[i];
+      lms_sms_set *s = st->sets[i];
       bool topdown;
 
       r.truncate (0);
-      if (lvx_sms_pred_l (st, st->order, nn, NULL) && lvx_sms_subset (nn, s))
+      if (lms_sms_pred_l (st, st->order, nn, NULL) && lms_sms_subset (nn, s))
 	{
 	  for (unsigned q = 0; q < nn.length (); q++)
 	    r.safe_push (nn[q]);
 	  topdown = false;
 	}
-      else if (lvx_sms_succ_l (st, st->order, nn, NULL)
-	       && lvx_sms_subset (nn, s))
+      else if (lms_sms_succ_l (st, st->order, nn, NULL)
+	       && lms_sms_subset (nn, s))
 	{
 	  for (unsigned q = 0; q < nn.length (); q++)
 	    r.safe_push (nn[q]);
@@ -963,8 +963,8 @@ lvx_sms_compute_order (struct lvx_sms_state *st)
 		  unsigned v;
 
 		  if (topdown
-		      ? (arcs[a].src == best && !lvx_sms_ignore_for_order (arcs[a]))
-		      : (arcs[a].dst == best && !lvx_sms_ignore_for_order (arcs[a])))
+		      ? (arcs[a].src == best && !lms_sms_ignore_for_order (arcs[a]))
+		      : (arcs[a].dst == best && !lms_sms_ignore_for_order (arcs[a])))
 		    v = topdown ? arcs[a].dst : arcs[a].src;
 		  else if (arcs[a].kind == LVX_ARC_REG_WAR
 			   && (topdown ? arcs[a].dst == best
@@ -973,7 +973,7 @@ lvx_sms_compute_order (struct lvx_sms_state *st)
 		  else
 		    continue;
 
-		  if (!lvx_sms_in_set (s, v))
+		  if (!lms_sms_in_set (s, v))
 		    continue;
 		  bool have = false;
 		  for (unsigned k = 0; k < st->order.length (); k++)
@@ -992,11 +992,11 @@ lvx_sms_compute_order (struct lvx_sms_state *st)
 	  topdown = !topdown;
 	  if (topdown)
 	    {
-	      if (lvx_sms_succ_l (st, st->order, nn, s))
+	      if (lms_sms_succ_l (st, st->order, nn, s))
 		for (unsigned q = 0; q < nn.length (); q++)
 		  r.safe_push (nn[q]);
 	    }
-	  else if (lvx_sms_pred_l (st, st->order, nn, s))
+	  else if (lms_sms_pred_l (st, st->order, nn, s))
 	    for (unsigned q = 0; q < nn.length (); q++)
 	      r.safe_push (nn[q]);
 	}
@@ -1010,9 +1010,9 @@ lvx_sms_compute_order (struct lvx_sms_state *st)
    to compromise between its two sides.  Returns the number of violations.  */
 
 static int
-lvx_sms_check_order (struct lvx_sms_state *st)
+lms_sms_check_order (struct lms_sms_state *st)
 {
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
   unsigned n = st->n;
   auto_vec<int> pos;
   int bad = 0;
@@ -1030,7 +1030,7 @@ lvx_sms_check_order (struct lvx_sms_state *st)
 
       for (unsigned a = 0; a < arcs.length (); a++)
 	{
-	  if (!lvx_sms_data_arc_p (arcs[a]))
+	  if (!lms_sms_data_arc_p (arcs[a]))
 	    continue;
 	  if (arcs[a].dst == u && pos[arcs[a].src] >= 0
 	      && pos[arcs[a].src] < (int) k)
@@ -1044,7 +1044,7 @@ lvx_sms_check_order (struct lvx_sms_state *st)
 
       bool in_circuit = false;
       for (unsigned i = 0; i < st->sets.length (); i++)
-	if (st->sets[i]->rec && lvx_sms_in_set (st->sets[i], u))
+	if (st->sets[i]->rec && lms_sms_in_set (st->sets[i], u))
 	  in_circuit = true;
       if (!in_circuit)
 	bad++;
@@ -1067,11 +1067,11 @@ lvx_sms_check_order (struct lvx_sms_state *st)
    for one node per recurrence and for none at all on an acyclic body.
 
    The reservation is the LVX modulo table: one lvx_sched_resources per
-   residue, charged through lvx_lms_resources_add, which carries the GUARD and
+   residue, charged through lms_resources_add, which carries the GUARD and
    MASK prefixes and the doloop_end's decrement and branch.  LLVM's
    ResourceManager plays this part there.  */
 
-struct lvx_sms_place
+struct lms_sms_place
 {
   auto_vec<int> date;		/* absolute cycle, or INT_MIN */
   auto_vec<bool> done;
@@ -1080,7 +1080,7 @@ struct lvx_sms_place
 };
 
 static bool
-lvx_sms_insert (struct lvx_sms_place *pl, const auto_vec<rtx_insn *> &seq,
+lms_sms_insert (struct lms_sms_place *pl, const auto_vec<rtx_insn *> &seq,
 		unsigned u, int start, int end)
 {
   int step = start <= end ? 1 : -1;
@@ -1091,9 +1091,9 @@ lvx_sms_insert (struct lvx_sms_place *pl, const auto_vec<rtx_insn *> &seq,
       int r = ((c % pl->ii) + pl->ii) % pl->ii;
 
       /* C is already a single-iteration date, the prefix sharing key.  */
-      if (!lvx_lms_slot_fits_p (&pl->mrt[r], seq[u], c))
+      if (!lms_slot_fits_p (&pl->mrt[r], seq[u], c))
 	continue;
-      lvx_lms_resources_add (&pl->mrt[r], seq[u], c);
+      lms_resources_add (&pl->mrt[r], seq[u], c);
       pl->date[u] = c;
       pl->done[u] = true;
       return true;
@@ -1104,11 +1104,11 @@ lvx_sms_insert (struct lvx_sms_place *pl, const auto_vec<rtx_insn *> &seq,
 /* computeStart: the window the already-placed neighbours leave.  */
 
 static void
-lvx_sms_compute_start (struct lvx_sms_state *st, struct lvx_sms_place *pl,
+lms_sms_compute_start (struct lms_sms_state *st, struct lms_sms_place *pl,
 		       unsigned u, int *early, int *late,
 		       bool *only_carried_preds)
 {
-  const auto_vec<lvx_lms_arc> &arcs = *st->p->arcs;
+  const auto_vec<lms_arc> &arcs = *st->p->arcs;
   bool any_pred = false, carried_only = true;
 
   *early = INT_MIN;
@@ -1145,12 +1145,12 @@ lvx_sms_compute_start (struct lvx_sms_state *st, struct lvx_sms_place *pl,
 /* One construction at one initiation interval.  */
 
 static bool
-lvx_sms_place_at_ii (struct lvx_sms_state *st, int ii, auto_vec<int> &sigma,
+lms_sms_place_at_ii (struct lms_sms_state *st, int ii, auto_vec<int> &sigma,
 		     const char **why)
 {
   const auto_vec<rtx_insn *> &seq = *st->p->seq;
   unsigned n = st->n;
-  struct lvx_sms_place pl;
+  struct lms_sms_place pl;
   struct lvx_sched_resources empty;
 
   memset (&empty, 0, sizeof (empty));
@@ -1169,12 +1169,12 @@ lvx_sms_place_at_ii (struct lvx_sms_state *st, int ii, auto_vec<int> &sigma,
       bool carried;
       bool ok;
 
-      lvx_sms_compute_start (st, &pl, u, &early, &late, &carried);
+      lms_sms_compute_start (st, &pl, u, &early, &late, &carried);
 
       if (early != INT_MIN && late != INT_MAX && early > late)
 	{
-	  if (dump_file && lvx_lms_probe && lvx_sms_trace)
-	    lvx_lms_dump (";; lvx sms:     ii=%d node %u (insn %d) empty:"
+	  if (dump_file && lms_probe && lms_sms_trace)
+	    lms_dump (";; lvx sms:     ii=%d node %u (insn %d) empty:"
 			  " early=%d late=%d\n", ii, u, INSN_UID (seq[u]),
 			  early, late);
 	  *why = "sms window is empty";
@@ -1182,9 +1182,9 @@ lvx_sms_place_at_ii (struct lvx_sms_state *st, int ii, auto_vec<int> &sigma,
 	}
 
       if (early != INT_MIN && late == INT_MAX)
-	ok = lvx_sms_insert (&pl, seq, u, early, early + ii - 1);
+	ok = lms_sms_insert (&pl, seq, u, early, early + ii - 1);
       else if (early == INT_MIN && late != INT_MAX)
-	ok = lvx_sms_insert (&pl, seq, u, late, late - ii + 1);
+	ok = lms_sms_insert (&pl, seq, u, late, late - ii + 1);
       else if (early != INT_MIN && late != INT_MAX)
 	{
 	  late = MIN (late, early + ii - 1);
@@ -1193,11 +1193,11 @@ lvx_sms_place_at_ii (struct lvx_sms_state *st, int ii, auto_vec<int> &sigma,
 	     nothing about where the node wants to go, and empirically the
 	     late end is where it fits.  Its other reason, a PHI, has no
 	     counterpart after register allocation.  */
-	  ok = carried ? lvx_sms_insert (&pl, seq, u, late, early)
-		       : lvx_sms_insert (&pl, seq, u, early, late);
+	  ok = carried ? lms_sms_insert (&pl, seq, u, late, early)
+		       : lms_sms_insert (&pl, seq, u, early, late);
 	}
       else
-	ok = lvx_sms_insert (&pl, seq, u, st->asap[u], st->asap[u] + ii - 1);
+	ok = lms_sms_insert (&pl, seq, u, st->asap[u], st->asap[u] + ii - 1);
 
       if (!ok)
 	{
@@ -1221,66 +1221,66 @@ lvx_sms_place_at_ii (struct lvx_sms_state *st, int ii, auto_vec<int> &sigma,
 /* The engine.  */
 
 static void *
-lvx_sms_prepare (const struct lvx_lms_problem *p)
+lms_sms_prepare (const struct lms_problem *p)
 {
-  struct lvx_sms_state *st = new lvx_sms_state;
+  struct lms_sms_state *st = new lms_sms_state;
 
   st->p = p;
   st->n = p->seq->length ();
   st->mii = MAX (1, p->lower);
   st->ok = false;
 
-  if (st->n == 0 || !lvx_sms_topo_order (st))
+  if (st->n == 0 || !lms_sms_topo_order (st))
     return st;
 
-  lvx_sms_node_functions (st);
-  lvx_sms_find_circuits (st);
-  lvx_sms_remove_duplicates (st);
+  lms_sms_node_functions (st);
+  lms_sms_find_circuits (st);
+  lms_sms_remove_duplicates (st);
   for (unsigned i = 0; i < st->sets.length (); i++)
-    st->sets[i]->recmii = lvx_sms_set_recmii (st, st->sets[i]);
+    st->sets[i]->recmii = lms_sms_set_recmii (st, st->sets[i]);
   for (unsigned i = 0; i < st->sets.length (); i++)
-    lvx_sms_set_info (st, st->sets[i]);
-  st->sets.qsort (lvx_sms_set_cmp);
-  lvx_sms_group_remaining (st);
+    lms_sms_set_info (st, st->sets[i]);
+  st->sets.qsort (lms_sms_set_cmp);
+  lms_sms_group_remaining (st);
   for (unsigned i = 0; i < st->sets.length (); i++)
-    lvx_sms_set_info (st, st->sets[i]);
+    lms_sms_set_info (st, st->sets[i]);
 
-  lvx_sms_compute_order (st);
+  lms_sms_compute_order (st);
   st->ok = st->order.length () == st->n;
 
-  if (dump_file && lvx_lms_probe)
+  if (dump_file && lms_probe)
     {
-      int bad = st->ok ? lvx_sms_check_order (st) : -1;
+      int bad = st->ok ? lms_sms_check_order (st) : -1;
 
-      lvx_lms_dump (";; lvx sms: fn=%s order n=%u sets=%u mii=%d"
+      lms_dump (";; lvx sms: fn=%s order n=%u sets=%u mii=%d"
 		    " ordered=%u badorder=%d\n", current_function_name (),
 		    st->n, st->sets.length (), st->mii, st->order.length (),
 		    bad);
-      if (lvx_sms_trace)
+      if (lms_sms_trace)
 	{
 	  for (unsigned i = 0; i < st->sets.length (); i++)
 	    {
-	      lvx_lms_dump (";; lvx sms:   set %u rec=%d recmii=%d maxmov=%d"
+	      lms_dump (";; lvx sms:   set %u rec=%d recmii=%d maxmov=%d"
 			    " maxdepth=%d:", i, (int) st->sets[i]->rec,
 			    st->sets[i]->recmii, st->sets[i]->maxmov,
 			    st->sets[i]->maxdepth);
 	      for (unsigned q = 0; q < st->sets[i]->nodes.length (); q++)
-		lvx_lms_dump (" %u", st->sets[i]->nodes[q]);
-	      lvx_lms_dump ("\n");
+		lms_dump (" %u", st->sets[i]->nodes[q]);
+	      lms_dump ("\n");
 	    }
-	  lvx_lms_dump (";; lvx sms:   order:");
+	  lms_dump (";; lvx sms:   order:");
 	  for (unsigned q = 0; q < st->order.length (); q++)
-	    lvx_lms_dump (" %u", st->order[q]);
-	  lvx_lms_dump ("\n");
+	    lms_dump (" %u", st->order[q]);
+	  lms_dump ("\n");
 	}
     }
   return st;
 }
 
 static void
-lvx_sms_finish (void *state)
+lms_sms_finish (void *state)
 {
-  struct lvx_sms_state *st = (struct lvx_sms_state *) state;
+  struct lms_sms_state *st = (struct lms_sms_state *) state;
 
   for (unsigned i = 0; i < st->sets.length (); i++)
     delete st->sets[i];
@@ -1288,11 +1288,11 @@ lvx_sms_finish (void *state)
 }
 
 static bool
-lvx_sms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
+lms_sms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
 			const char **why, int *passes)
 {
-  struct lvx_sms_state *st = (struct lvx_sms_state *) state;
-  const struct lvx_lms_problem *p = st->p;
+  struct lms_sms_state *st = (struct lms_sms_state *) state;
+  const struct lms_problem *p = st->p;
   auto_vec<int> blame, culprit;
 
   if (!st->ok)
@@ -1302,10 +1302,10 @@ lvx_sms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
     }
 
   (*passes)++;
-  if (!lvx_sms_place_at_ii (st, ii, sigma, why))
+  if (!lms_sms_place_at_ii (st, ii, sigma, why))
     {
-      if (dump_file && lvx_lms_probe && lvx_sms_trace)
-	lvx_lms_dump (";; lvx sms:   ii=%d refused: %s\n", ii, *why);
+      if (dump_file && lms_probe && lms_sms_trace)
+	lms_dump (";; lvx sms:   ii=%d refused: %s\n", ii, *why);
       return false;
     }
 
@@ -1315,14 +1315,14 @@ lvx_sms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
      refusal simply means this interval is not the one.  */
   blame.safe_grow_cleared (st->n);
   culprit.safe_grow_cleared (st->n);
-  *why = lvx_lms_accept_p (*p->seq, *p->arcs, ii, sigma, p->livein,
+  *why = lms_accept_p (*p->seq, *p->arcs, ii, sigma, p->livein,
 			   &blame, &culprit);
-  if (dump_file && lvx_lms_probe && lvx_sms_trace)
-    lvx_lms_dump (";; lvx sms:   ii=%d placed, acceptance: %s\n", ii,
+  if (dump_file && lms_probe && lms_sms_trace)
+    lms_dump (";; lvx sms:   ii=%d placed, acceptance: %s\n", ii,
 		  *why ? *why : "taken");
   return *why == NULL;
 }
 
-const struct lvx_lms_engine lvx_sms_engine = {
-  "sms", lvx_sms_prepare, lvx_sms_schedule_at_ii, lvx_sms_finish
+const struct lms_engine lms_sms_engine = {
+  "sms", lms_sms_prepare, lms_sms_schedule_at_ii, lms_sms_finish
 };

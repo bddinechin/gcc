@@ -25,19 +25,19 @@ along with GCC; see the file COPYING3.  If not see
 #include "backend.h"
 #include "vec.h"
 #include "selftest.h"
-#include "config/lvx/lvx-plc.h"
+#include "config/lvx/lms-plc.h"
 
 /* Smallest integer not below A / B, for B > 0.  */
 
 static HOST_WIDE_INT
-lvx_plc_ceil_div (HOST_WIDE_INT a, HOST_WIDE_INT b)
+lms_plc_ceil_div (HOST_WIDE_INT a, HOST_WIDE_INT b)
 {
   gcc_checking_assert (b > 0);
   return a >= 0 ? (a + b - 1) / b : -((-a) / b);
 }
 
 unsigned
-lvx_plc::add_node (void)
+lms_plc::add_node (void)
 {
   node nd;
   nd.edge = -1;
@@ -52,7 +52,7 @@ lvx_plc::add_node (void)
 }
 
 unsigned
-lvx_plc::add_arc (unsigned tail, unsigned head, HOST_WIDE_INT theta,
+lms_plc::add_arc (unsigned tail, unsigned head, HOST_WIDE_INT theta,
 		  HOST_WIDE_INT omega)
 {
   gcc_checking_assert (tail < m_nodes.length () && head < m_nodes.length ());
@@ -73,7 +73,7 @@ lvx_plc::add_arc (unsigned tail, unsigned head, HOST_WIDE_INT theta,
 }
 
 void
-lvx_plc::enqueue_out_arcs (unsigned n)
+lms_plc::enqueue_out_arcs (unsigned n)
 {
   for (int a = m_out_head[n]; a >= 0; a = m_out_next[a])
     if (!m_queued[a])
@@ -98,7 +98,7 @@ lvx_plc::enqueue_out_arcs (unsigned n)
    reach it along zero-distance arcs.  */
 
 bool
-lvx_plc::build_initial_tree (void)
+lms_plc::build_initial_tree (void)
 {
   unsigned n = m_nodes.length ();
   unsigned i;
@@ -174,8 +174,8 @@ lvx_plc::build_initial_tree (void)
    ancestor of the tail, and moving its subtree under the tail would thread the
    tree into itself.  */
 
-enum lvx_plc::circuit_kind
-lvx_plc::check_circuit (unsigned arc_id)
+enum lms_plc::circuit_kind
+lms_plc::check_circuit (unsigned arc_id)
 {
   const arc &q = m_arcs[arc_id];
   HOST_WIDE_INT alpha = q.theta, beta = q.omega;
@@ -204,7 +204,7 @@ lvx_plc::check_circuit (unsigned arc_id)
   if (beta <= 0)
     return CIRCUIT_NO_DISTANCE;
 
-  HOST_WIDE_INT raised = lvx_plc_ceil_div (alpha, beta);
+  HOST_WIDE_INT raised = lms_plc_ceil_div (alpha, beta);
   if (raised > m_lambda)
     m_lambda = raised;
   return CIRCUIT_PERIOD_RAISED;
@@ -216,7 +216,7 @@ lvx_plc::check_circuit (unsigned arc_id)
    uniform because the path is not reversed.  */
 
 void
-lvx_plc::reparent (unsigned arc_id)
+lms_plc::reparent (unsigned arc_id)
 {
   const arc &q = m_arcs[arc_id];
   unsigned k = q.tail, l = q.head;
@@ -254,17 +254,17 @@ lvx_plc::reparent (unsigned arc_id)
   m_nodes[l].edge = (int) arc_id;
 }
 
-enum lvx_plc_result
-lvx_plc::solve (HOST_WIDE_INT lambda_lower_bound)
+enum lms_plc_result
+lms_plc::solve (HOST_WIDE_INT lambda_lower_bound)
 {
   unsigned a, e;
 
   m_lambda = lambda_lower_bound > 0 ? lambda_lower_bound : 1;
   m_circuit.truncate (0);
   if (m_nodes.is_empty ())
-    return LVX_PLC_SOLVED;
+    return LMS_PLC_SOLVED;
   if (!build_initial_tree ())
-    return LVX_PLC_UNREACHABLE;
+    return LMS_PLC_UNREACHABLE;
 
   m_queued.truncate (0);
   m_queued.safe_grow_cleared (m_arcs.length ());
@@ -285,7 +285,7 @@ lvx_plc::solve (HOST_WIDE_INT lambda_lower_bound)
   while (!m_worklist.is_empty ())
     {
       if (++steps > limit)
-	return LVX_PLC_ITERATION_LIMIT;
+	return LMS_PLC_ITERATION_LIMIT;
 
       unsigned arc_id = m_worklist.pop ();
       m_queued[arc_id] = false;
@@ -295,7 +295,7 @@ lvx_plc::solve (HOST_WIDE_INT lambda_lower_bound)
       switch (check_circuit (arc_id))
 	{
 	case CIRCUIT_NO_DISTANCE:
-	  return LVX_PLC_INFEASIBLE_CIRCUIT;
+	  return LMS_PLC_INFEASIBLE_CIRCUIT;
 
 	case CIRCUIT_PERIOD_RAISED:
 	  /* The potentials stay valid as functions of the period -- they are
@@ -316,7 +316,7 @@ lvx_plc::solve (HOST_WIDE_INT lambda_lower_bound)
 
       reparent (arc_id);
     }
-  return LVX_PLC_SOLVED;
+  return LMS_PLC_SOLVED;
 }
 
 #if CHECKING_P
@@ -330,9 +330,9 @@ namespace selftest {
    is the larger ceiling, 2.  */
 
 static void
-lvx_plc_test_lcpc96_figure1 (void)
+lms_plc_test_lcpc96_figure1 (void)
 {
-  lvx_plc g;
+  lms_plc g;
   for (unsigned i = 0; i != 4; i++)
     g.add_node ();
   g.add_arc (0, 1, 0, 0);
@@ -341,7 +341,7 @@ lvx_plc_test_lcpc96_figure1 (void)
   g.add_arc (2, 3, 2, 0);
   unsigned rec = g.add_arc (3, 1, 1, 2);
 
-  ASSERT_EQ (LVX_PLC_SOLVED, g.solve ());
+  ASSERT_EQ (LMS_PLC_SOLVED, g.solve ());
   ASSERT_EQ (2, g.period ());
   ASSERT_EQ (0, g.date (0));
   ASSERT_EQ (0, g.date (1));
@@ -357,9 +357,9 @@ lvx_plc_test_lcpc96_figure1 (void)
    potentials are the plain longest path.  */
 
 static void
-lvx_plc_test_no_recurrence (void)
+lms_plc_test_no_recurrence (void)
 {
-  lvx_plc g;
+  lms_plc g;
   for (unsigned i = 0; i != 4; i++)
     g.add_node ();
   g.add_arc (0, 1, 1, 0);
@@ -367,7 +367,7 @@ lvx_plc_test_no_recurrence (void)
   g.add_arc (1, 3, 1, 0);
   g.add_arc (2, 3, 3, 0);
 
-  ASSERT_EQ (LVX_PLC_SOLVED, g.solve (7));
+  ASSERT_EQ (LMS_PLC_SOLVED, g.solve (7));
   ASSERT_EQ (7, g.period ());
   /* 1 + 2 + 3, not the shorter 1 + 1.  */
   ASSERT_EQ (6, g.date (3));
@@ -378,24 +378,24 @@ lvx_plc_test_no_recurrence (void)
    by one operation, at distance one, sets the period to its own latency.  */
 
 static void
-lvx_plc_test_self_loop (void)
+lms_plc_test_self_loop (void)
 {
-  lvx_plc g;
+  lms_plc g;
   for (unsigned i = 0; i != 2; i++)
     g.add_node ();
   g.add_arc (0, 1, 0, 0);
   g.add_arc (1, 1, 5, 1);
 
-  ASSERT_EQ (LVX_PLC_SOLVED, g.solve ());
+  ASSERT_EQ (LMS_PLC_SOLVED, g.solve ());
   ASSERT_EQ (5, g.period ());
 }
 
 /* The period is the maximum over circuits, not the first one found.  */
 
 static void
-lvx_plc_test_maximum_over_circuits (void)
+lms_plc_test_maximum_over_circuits (void)
 {
-  lvx_plc g;
+  lms_plc g;
   for (unsigned i = 0; i != 5; i++)
     g.add_node ();
   g.add_arc (0, 1, 0, 0);
@@ -405,22 +405,22 @@ lvx_plc_test_maximum_over_circuits (void)
   g.add_arc (3, 4, 7, 0);
   g.add_arc (4, 3, 2, 2);	/* ceil (9/2) = 5 */
 
-  ASSERT_EQ (LVX_PLC_SOLVED, g.solve ());
+  ASSERT_EQ (LMS_PLC_SOLVED, g.solve ());
   ASSERT_EQ (5, g.period ());
 }
 
 /* Raising the period never lowers it below a resource bound handed in.  */
 
 static void
-lvx_plc_test_respects_lower_bound (void)
+lms_plc_test_respects_lower_bound (void)
 {
-  lvx_plc g;
+  lms_plc g;
   for (unsigned i = 0; i != 2; i++)
     g.add_node ();
   g.add_arc (0, 1, 0, 0);
   g.add_arc (1, 1, 3, 1);
 
-  ASSERT_EQ (LVX_PLC_SOLVED, g.solve (11));
+  ASSERT_EQ (LMS_PLC_SOLVED, g.solve (11));
   /* max (RecMII 3, ResMII 11).  */
   ASSERT_EQ (11, g.period ());
 }
@@ -429,16 +429,16 @@ lvx_plc_test_respects_lower_bound (void)
    period -- it is a dependence cycle within one iteration.  */
 
 static void
-lvx_plc_test_positive_circuit_without_distance (void)
+lms_plc_test_positive_circuit_without_distance (void)
 {
-  lvx_plc g;
+  lms_plc g;
   for (unsigned i = 0; i != 3; i++)
     g.add_node ();
   g.add_arc (0, 1, 0, 0);
   g.add_arc (1, 2, 1, 0);
   g.add_arc (2, 1, 1, 0);
 
-  ASSERT_EQ (LVX_PLC_INFEASIBLE_CIRCUIT, g.solve ());
+  ASSERT_EQ (LMS_PLC_INFEASIBLE_CIRCUIT, g.solve ());
 }
 
 /* The root must reach every node along zero-distance arcs, which a dependence
@@ -446,16 +446,16 @@ lvx_plc_test_positive_circuit_without_distance (void)
    means nothing.  */
 
 static void
-lvx_plc_test_unreachable_node (void)
+lms_plc_test_unreachable_node (void)
 {
-  lvx_plc g;
+  lms_plc g;
   for (unsigned i = 0; i != 3; i++)
     g.add_node ();
   g.add_arc (0, 1, 1, 0);
   /* Node 2 is reachable only across an iteration boundary.  */
   g.add_arc (1, 2, 1, 1);
 
-  ASSERT_EQ (LVX_PLC_UNREACHABLE, g.solve ());
+  ASSERT_EQ (LMS_PLC_UNREACHABLE, g.solve ());
 }
 
 /* The potentials are affine in the period, and the NU component is the negated
@@ -463,16 +463,16 @@ lvx_plc_test_unreachable_node (void)
    period without re-solving.  */
 
 static void
-lvx_plc_test_potentials_are_affine (void)
+lms_plc_test_potentials_are_affine (void)
 {
-  lvx_plc g;
+  lms_plc g;
   for (unsigned i = 0; i != 3; i++)
     g.add_node ();
   g.add_arc (0, 1, 0, 0);
   g.add_arc (1, 2, 4, 0);
   g.add_arc (2, 1, 0, 1);	/* forces lambda >= 4 */
 
-  ASSERT_EQ (LVX_PLC_SOLVED, g.solve ());
+  ASSERT_EQ (LMS_PLC_SOLVED, g.solve ());
   ASSERT_EQ (4, g.period ());
   lvx_affine_period p2 = g.potential (2);
   ASSERT_EQ (g.date (2), p2.at (g.period ()));
@@ -481,16 +481,16 @@ lvx_plc_test_potentials_are_affine (void)
 /* Run all of the above.  */
 
 void
-lvx_plc_cc_tests (void)
+lms_plc_cc_tests (void)
 {
-  lvx_plc_test_lcpc96_figure1 ();
-  lvx_plc_test_no_recurrence ();
-  lvx_plc_test_self_loop ();
-  lvx_plc_test_maximum_over_circuits ();
-  lvx_plc_test_respects_lower_bound ();
-  lvx_plc_test_positive_circuit_without_distance ();
-  lvx_plc_test_unreachable_node ();
-  lvx_plc_test_potentials_are_affine ();
+  lms_plc_test_lcpc96_figure1 ();
+  lms_plc_test_no_recurrence ();
+  lms_plc_test_self_loop ();
+  lms_plc_test_maximum_over_circuits ();
+  lms_plc_test_respects_lower_bound ();
+  lms_plc_test_positive_circuit_without_distance ();
+  lms_plc_test_unreachable_node ();
+  lms_plc_test_potentials_are_affine ();
 }
 
 } /* namespace selftest */

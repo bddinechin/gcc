@@ -29,18 +29,18 @@ along with GCC; see the file COPYING3.  If not see
    rule that is about the PROGRAM belongs in LMS and arrives as an arc or an
    acceptance refusal, so no engine has to know it exists.  */
 
-#ifndef GCC_LVX_LMS_H
-#define GCC_LVX_LMS_H
+#ifndef GCC_LMS_H
+#define GCC_LMS_H
 
 /* ONE PREFIX A CYCLE HOLDS, AND HOW MANY OPS ARE UNDER IT.
    The GUARD, MASKS and MASKM prefixes are BCU syllables that several ops in
    one bundle share when their condition (or mask register and lanetodo) is
    the same, so a cycle's BCU cost from prefixes is the number of DISTINCT
    prefixes among its ops, not the number of prefixed ops.  WHEN is the op's
-   date in the single-iteration frame -- see lvx_lms_resources_add_prefix for
+   date in the single-iteration frame -- see lms_resources_add_prefix for
    why two instances of one prefix are one prefix only in one cycle of one
    iteration.  KEY is NULL_RTX for an empty entry.  */
-struct lvx_lms_prefix
+struct lms_prefix
 {
   rtx key;
   int when;
@@ -53,11 +53,11 @@ struct lvx_lms_prefix
    more is already infeasible; the table only has to be large enough that the
    rolling MRT's transient overflows stay exact.  Beyond it a prefix is
    charged without being remembered (prefix_extra), which is conservative.  */
-#define LVX_LMS_NPREFIX 8
+#define LMS_NPREFIX 8
 
 /* The WHEN that says "do not share": a demand summed over a whole body has
    no cycle for a prefix to be shared within.  */
-#define LVX_LMS_NO_DATE INT_MIN
+#define LMS_NO_DATE INT_MIN
 
 struct lvx_sched_resources
 {
@@ -77,8 +77,8 @@ struct lvx_sched_resources
   /* The prefixes this row holds, so that an op under one already present
      costs no BCU; and the prefixed ops charged without an entry -- the
      table was full, or the add had no date.  Only LMS fills these
-     (lvx_lms_resources_add); lvx_sched_resources_add leaves them zero.  */
-  struct lvx_lms_prefix prefix[LVX_LMS_NPREFIX];
+     (lms_resources_add); lvx_sched_resources_add leaves them zero.  */
+  struct lms_prefix prefix[LMS_NPREFIX];
   unsigned prefix_extra;
 };
 
@@ -102,7 +102,7 @@ struct lvx_sched_resources
    what the compiler could not prove, and is then worth attacking.  The order
    is the order the builder creates them in.  */
 
-enum lvx_lms_arc_kind
+enum lms_arc_kind
 {
   LVX_ARC_REG_RAW,	/* register true dependence; the only latency-bearing kind */
   LVX_ARC_REG_WAR,	/* register anti, kept only where renaming cannot remove it */
@@ -115,13 +115,13 @@ enum lvx_lms_arc_kind
   LVX_ARC_CTRL_BACKEDGE	/* the last branch precedes the first, omega = 1 */
 };
 
-struct lvx_lms_arc
+struct lms_arc
 {
   unsigned src;
   unsigned dst;
   HOST_WIDE_INT theta;
   HOST_WIDE_INT omega;
-  enum lvx_lms_arc_kind kind;
+  enum lms_arc_kind kind;
   /* For a REG_RAW arc: WHICH operand of the consumer reads the value, as an
      index into a deterministic sub-rtx walk of its pattern.  -1 otherwise.
 
@@ -177,21 +177,21 @@ struct lvx_mem_iv
 /* The framework, as an engine sees it.  */
 
 extern const char *
-lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
-		  const auto_vec<lvx_lms_arc> &arcs,
+lms_accept_p (const auto_vec<rtx_insn *> &seq,
+		  const auto_vec<lms_arc> &arcs,
 		  int ii, const auto_vec<int> &sigma, bitmap livein,
 		  auto_vec<int> *blame, auto_vec<int> *culprit);
 
 extern bool
-lvx_lms_bounds (class loop *loop, basic_block *body,
+lms_bounds (class loop *loop, basic_block *body,
 		const auto_vec<rtx_insn *> &seq,
-		const auto_vec<lvx_lms_arc> &arcs,
+		const auto_vec<lms_arc> &arcs,
 		const auto_vec<int> &height, int *pm, int *pr, int *pk,
 		auto_vec<int> *crit = NULL);
 
 extern int
-lvx_lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
-			 const auto_vec<lvx_lms_arc> &arcs,
+lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
+			 const auto_vec<lms_arc> &arcs,
 			 const auto_vec<int> &dates,
 			 const auto_vec<int> &tosink,
 			 int ii, int *first_out, int *makespan_out,
@@ -200,14 +200,14 @@ lvx_lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
 			 int makespan_floor = 0);
 
 extern void ATTRIBUTE_PRINTF_1
-lvx_lms_dump (const char *fmt, ...);
+lms_dump (const char *fmt, ...);
 
 extern int
-lvx_lms_latency (rtx_insn *insn);
+lms_latency (rtx_insn *insn);
 
-extern enum lvx_network_result
-lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
-		    const auto_vec<lvx_lms_arc> &arcs,
+extern enum lms_network_result
+lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
+		    const auto_vec<lms_arc> &arcs,
 		    const auto_vec<int> &estart,
 		    const auto_vec<int> &lstart,
 		    int ii, auto_vec<int> &dates,
@@ -215,22 +215,22 @@ lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
 		    unsigned *ne_out, bool *binding_out = NULL);
 
 extern unsigned
-lvx_lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
+lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
 		   const auto_vec<int> &mrow, const auto_vec<int> &mwhen,
 		   rtx_insn *insn, unsigned i, int row, int when);
 
 extern unsigned
-lvx_lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt);
+lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt);
 
 /* The acyclic makespan: max over i of ASAP (i) + p_i, the LATENCY-INCLUSIVE
    figure ALAP is taken against.  Not a schedule length and not a stage count
-   -- those come from lvx_lms_sigma_span.  */
+   -- those come from lms_sigma_span.  */
 extern int
-lvx_lms_makespan (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap);
+lms_makespan (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap);
 
 extern void
-lvx_lms_path_metrics (const auto_vec<rtx_insn *> &seq,
-		      const auto_vec<lvx_lms_arc> &arcs,
+lms_path_metrics (const auto_vec<rtx_insn *> &seq,
+		      const auto_vec<lms_arc> &arcs,
 		      const auto_vec<int> &asap,
 		      auto_vec<int> &tosink, auto_vec<int> &slack);
 
@@ -238,22 +238,22 @@ lvx_lms_path_metrics (const auto_vec<rtx_insn *> &seq,
    its GUARD/MASKS/MASKM prefix is shared with the row's other ops; the
    default shares nothing.  */
 extern void
-lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
-		       int when = LVX_LMS_NO_DATE);
+lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
+		       int when = LMS_NO_DATE);
 
 extern void
-lvx_lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn,
-		       int when = LVX_LMS_NO_DATE);
+lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn,
+		       int when = LMS_NO_DATE);
 
 extern int
-lvx_lms_sigma_span (const auto_vec<int> &sigma);
+lms_sigma_span (const auto_vec<int> &sigma);
 
 extern bool
-lvx_lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
-		     int when = LVX_LMS_NO_DATE);
+lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
+		     int when = LMS_NO_DATE);
 
-extern const char *lvx_lms_verify (const auto_vec<rtx_insn *> &,
-				   const auto_vec<lvx_lms_arc> &, int,
+extern const char *lms_verify (const auto_vec<rtx_insn *> &,
+				   const auto_vec<lms_arc> &, int,
 				   const auto_vec<int> &,
 				   auto_vec<int> * = NULL);
 
@@ -265,10 +265,10 @@ extern const char *lvx_lms_verify (const auto_vec<rtx_insn *> &,
    registers live into the header, and the unwinding budget Delta.  An
    engine's own knobs are its own options, read where it reads them.  */
 
-struct lvx_lms_problem
+struct lms_problem
 {
   const auto_vec<rtx_insn *> *seq;
-  const auto_vec<lvx_lms_arc> *arcs;
+  const auto_vec<lms_arc> *arcs;
   const auto_vec<int> *height;
   const auto_vec<int> *crit;
   bitmap livein;
@@ -295,16 +295,16 @@ struct lvx_lms_problem
    per candidate interval, FINISH releases it.
 
    SCHEDULE_AT_II returns true with SIGMA filled, having already satisfied
-   lvx_lms_accept_p; on failure it leaves WHY naming the last obstacle.  Any
+   lms_accept_p; on failure it leaves WHY naming the last obstacle.  Any
    search of its own -- CMS's Squeaky Wheel passes and its two MCRL arms, an
    integer program's branch and bound -- happens inside it, so that two
    engines asked for the same II differ in one thing only.  PASSES accumulates
    whatever the engine wants to report as work done.  */
 
-struct lvx_lms_engine
+struct lms_engine
 {
   const char *name;
-  void *(*prepare) (const struct lvx_lms_problem *);
+  void *(*prepare) (const struct lms_problem *);
   bool (*schedule_at_ii) (void *state, int ii, auto_vec<int> &sigma,
 			  const char **why, int *passes);
   void (*finish) (void *state);
@@ -312,13 +312,13 @@ struct lvx_lms_engine
 
 /* The engines.  */
 
-extern const struct lvx_lms_engine lvx_cms_engine;
-extern const struct lvx_lms_engine lvx_sms_engine;
-extern const struct lvx_lms_engine lvx_rcms_engine;
+extern const struct lms_engine lms_cms_engine;
+extern const struct lms_engine lms_sms_engine;
+extern const struct lms_engine lms_rcms_engine;
 
 extern bool
-lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
-		   const auto_vec<lvx_lms_arc> &arcs,
+lms_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
+		   const auto_vec<lms_arc> &arcs,
 		   const auto_vec<int> &height,
 		   int ii, int delta, auto_vec<int> &sigma,
 		   int budget, int *passes, const char **last_bad,
@@ -388,7 +388,7 @@ lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn);
    as a memory reference.  Lives in lvx.cc because only that file sees
    lvx_frame_info.  */
 extern rtx
-lvx_lms_borrow_slot_mem (int k);
+lms_borrow_slot_mem (int k);
 
 extern unsigned
 lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources);
@@ -407,49 +407,49 @@ extern rtx
 lvx_split_plus_const (rtx x, HOST_WIDE_INT *c);
 
 extern void
-lvx_lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
+lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
 		     bool dly, int p2);
 
 extern void
-lvx_lms_group_tag (rtx_insn *after, int node, int date, int key);
+lms_group_tag (rtx_insn *after, int node, int date, int key);
 /* The (node, date) tag of an emitted insn, 0 when untagged -- what
-   lvx_lms_own_blocks turns into bundles, read back by the counted-exit
+   lms_own_blocks turns into bundles, read back by the counted-exit
    placement.  */
 extern int
-lvx_lms_group_of_uid (int uid);
+lms_group_of_uid (int uid);
 /* Every insn the pipeliner emitted, and whether a block holds one -- what
    keeps the inner-loop renamer out of pipelined code.  */
 extern void
-lvx_lms_mark_pipelined (rtx_insn *insn);
+lms_mark_pipelined (rtx_insn *insn);
 extern bool
-lvx_lms_pipelined_bb_p (basic_block bb);
+lms_pipelined_bb_p (basic_block bb);
 
 /* THE BUNDLE CARRIER, as the reorg drives it: mark the owned blocks and
    put TImode on each bundle's first insn; check the plan against those
    bundles; copy the plan's dates into the annotation table; free it all.  */
 extern bool
-lvx_lms_own_blocks (void);
+lms_own_blocks (void);
 extern void
-lvx_lms_verify_bundles (void);
+lms_verify_bundles (void);
 extern void
-lvx_lms_seed_dates (short *cycle, int max_uid);
+lms_seed_dates (short *cycle, int max_uid);
 extern void
-lvx_lms_bundles_free (void);
+lms_bundles_free (void);
 
 /* The framework, as the back end sees it.  */
 
-extern void lvx_lms_probe_ddg (struct ddg *, int);
+extern void lms_probe_ddg (struct ddg *, int);
 
 extern void
-lvx_lms_dump_cfg (const char *when);
+lms_dump_cfg (const char *when);
 
 extern int
-lvx_lms_load_latency_delta (rtx_insn *insn);
+lms_load_latency_delta (rtx_insn *insn);
 
 extern void
-lvx_lms_pipeline_loops (void);
+lms_pipeline_loops (void);
 
 extern void
-lvx_lms_restore_preheaders (void);
+lms_restore_preheaders (void);
 
-#endif /* GCC_LVX_LMS_H */
+#endif /* GCC_LMS_H */

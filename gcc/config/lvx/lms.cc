@@ -22,11 +22,11 @@ along with GCC; see the file COPYING3.  If not see
    resource-free relaxations (Estart/Lstart and the minimum cumulative
    register lifetime), the resource model, acceptance, live ranges, register
    allocation and renaming, and the construction and emission of the software
-   pipeline.  The engines -- LMS in lvx-cms.cc, and SMS and an integer program
+   pipeline.  The engines -- LMS in lms-cms.cc, and SMS and an integer program
    intended to follow -- decide DATES at a given initiation interval and
    nothing else.
 
-   The interface in both directions is lvx-lms.h, and it is deliberately
+   The interface in both directions is lms.h, and it is deliberately
    small: a rule that is about the PROGRAM belongs here and reaches an engine
    as an arc or as an acceptance refusal, so that no engine has to know it
    exists.
@@ -88,8 +88,8 @@ along with GCC; see the file COPYING3.  If not see
 #include "selftest.h"
 #include "function-abi.h"
 #include "regrename.h"
-#include "config/lvx/lvx-plc.h"
-#include "config/lvx/lvx-network.h"
+#include "config/lvx/lms-plc.h"
+#include "config/lvx/lms-network.h"
 #include "reload.h"
 #include "rtl-iter.h"
 #include "sched-int.h"
@@ -106,13 +106,13 @@ along with GCC; see the file COPYING3.  If not see
 #include "target-def.h"
 #include "targhooks.h"
 #include "config/lvx/lvx-issue-table.inc"
-#include "config/lvx/lvx-lms.h"
+#include "config/lvx/lms.h"
 
 /* The pipelined loop an emitting walk belongs to, for the dataflow check
    (see THE BUNDLE CARRIER at the end of this file).  */
-static int lvx_lms_flow_region;
+static int lms_flow_region;
 
-static const char *const lvx_lms_arc_kind_name[] = {
+static const char *const lms_arc_kind_name[] = {
   "reg-raw", "reg-war", "reg-waw", "mem-intra", "mem-cross",
   "ctrl-order", "ctrl-store", "ctrl-liveout", "ctrl-backedge"
 };
@@ -122,22 +122,22 @@ static const char *const lvx_lms_arc_kind_name[] = {
 
    LMS is LATE MODULO SCHEDULING: the framework, late because it runs after
    register allocation and after the hardware-loop mapping.  Everything an
-   engine needs but does not decide is `lvx_lms_' -- loop admission and
+   engine needs but does not decide is `lms_' -- loop admission and
    preconditioning, ResMII and RecMII, the dependence graph, the relaxations
    (Estart/Lstart, MCRL), the resource model and the acceptance oracle
-   (lvx_lms_verify plus the colouring), live ranges, register allocation and
+   (lms_verify plus the colouring), live ranges, register allocation and
    the pipeline construction and emission.
 
    CMS is CONVERGENT MODULO SCHEDULING: one engine, and only six functions of
-   it -- lvx_cms_converge, which schedules unwound copies against a monotone
-   clock and projects, and lvx_cms_swo_at_ii, which drives it through a
+   it -- lms_cms_converge, which schedules unwound copies against a monotone
+   clock and projects, and lms_cms_swo_at_ii, which drives it through a
    Squeaky Wheel cycle, with earliest_cycle, rnd and rwc_weight in support.
-   Its own options keep the `-mcms-' spelling and the `lvx_cms_' prefix.
+   Its own options keep the `-mcms-' spelling and the `lms_cms_' prefix.
 
    The line between them is the question "would another engine decide this
    differently?".  A rule that is about the PROGRAM belongs in LMS and every
    engine then inherits it -- the tainted-load rule is the worked example,
-   since it lands in lvx_lms_build_graph as ordinary arcs and an engine never
+   since it lands in lms_build_graph as ordinary arcs and an engine never
    learns it exists.  A rule that is about the SEARCH belongs in CMS.
 
    THE OPTIONS FOLLOW THE SAME LINE: the generic ones are `-mlms-', the ones
@@ -170,7 +170,7 @@ static const char *const lvx_lms_arc_kind_name[] = {
    when nothing was known.  */
 
 static HOST_WIDE_INT
-lvx_lms_doloop_trip_count (class loop *loop, basic_block *body)
+lms_doloop_trip_count (class loop *loop, basic_block *body)
 {
   rtx cnt = NULL_RTX;
   basic_block entry = NULL;
@@ -231,7 +231,7 @@ lvx_lms_doloop_trip_count (class loop *loop, basic_block *body)
 
 /* WHAT SHAPE THE TRIP COUNT IS IN, for the unfold's trip arithmetic.
 
-   lvx_lms_doloop_trip_count answers "how many iterations, if that is a compile
+   lms_doloop_trip_count answers "how many iterations, if that is a compile
    time constant", which is what the dependence rule needs: a distance at or
    beyond the trip count cannot bind.  It returns -1 for every other shape,
    and deliberately so -- a wrong trip count there is a miscompile while a
@@ -277,8 +277,8 @@ lvx_lms_doloop_trip_count (class loop *loop, basic_block *body)
    discovers a loop was never countable.  */
 
 /* THE BLOCK THE LOOP IS ENTERED FROM, PAST THE EMPTY FORWARDERS A REFUSED
-   EMISSION LEAVES BEHIND.  lvx_lms_make_nodes splits the
-   preheader edge before lvx_lms_emit_pipeline runs, and an emission refused
+   EMISSION LEAVES BEHIND.  lms_make_nodes splits the
+   preheader edge before lms_emit_pipeline runs, and an emission refused
    after that leaves those blocks in place, empty: the next analysis of the
    same loop -- the interval retry, or the run after an unfold is rolled back
    -- then finds an empty block where the entry was, and neither the LOOPDO
@@ -286,7 +286,7 @@ lvx_lms_doloop_trip_count (class loop *loop, basic_block *body)
    one or more empty single-predecessor blocks up.  Returns NULL when the
    header has no single out-of-loop predecessor.  */
 static basic_block
-lvx_lms_loop_entry_block (class loop *loop)
+lms_loop_entry_block (class loop *loop)
 {
   basic_block entry = NULL;
   edge e;
@@ -318,7 +318,7 @@ lvx_lms_loop_entry_block (class loop *loop)
 }
 
 static const char *
-lvx_lms_unfold_trip (class loop *loop, basic_block *body,
+lms_unfold_trip (class loop *loop, basic_block *body,
 		     HOST_WIDE_INT *count_out, int *code_out)
 {
   rtx cnt = NULL_RTX;
@@ -328,14 +328,14 @@ lvx_lms_unfold_trip (class loop *loop, basic_block *body,
   *code_out = 0;
 
   /* The same callback reorg_loops uses, for the same reason as
-     lvx_lms_doloop_trip_count: so that which register counts is one decision
+     lms_doloop_trip_count: so that which register counts is one decision
      and not two that can drift.  */
   for (unsigned i = 0; i < loop->num_nodes && cnt == NULL_RTX; i++)
     cnt = lvx_hwloop_pattern_reg (BB_END (body[i]));
   if (cnt == NULL_RTX)
     return "nocounter";
 
-  entry = lvx_lms_loop_entry_block (loop);
+  entry = lms_loop_entry_block (loop);
   if (!entry)
     return "noentry";
 
@@ -379,15 +379,15 @@ lvx_lms_unfold_trip (class loop *loop, basic_block *body,
 
    Searched in the block the loop is entered from, which is where
    lvx_hwloop_optimize emits it -- and the entry is found by hand for the same
-   reason lvx_lms_pipeline_loop finds its own: LMS runs loop_optimizer_init
+   reason lms_pipeline_loop finds its own: LMS runs loop_optimizer_init
    with AVOID_CFG_MODIFICATIONS, so there may be no preheader to ask for.  */
 static rtx_insn *
-lvx_lms_find_loopdo (class loop *loop)
+lms_find_loopdo (class loop *loop)
 {
   basic_block entry = NULL;
   rtx_insn *insn;
 
-  entry = lvx_lms_loop_entry_block (loop);
+  entry = lms_loop_entry_block (loop);
   if (entry == NULL)
     return NULL;		/* two entries: not a hardware loop's shape */
   FOR_BB_INSNS_REVERSE (entry, insn)
@@ -410,7 +410,7 @@ lvx_lms_find_loopdo (class loop *loop)
    into the haifa insn data and so may only be called inside the scheduler.
    For the same reason note that lvx_sched_adjust_cost's REG_DEP_ANTI branch
    walks SD_LIST_BACK when the producer is a CLOBBER.  That is unreachable here
-   three times over -- lvx_lms_build_graph skips USE and CLOBBER patterns, skips
+   three times over -- lms_build_graph skips USE and CLOBBER patterns, skips
    anything with recog_memoized < 0, and the guard below returns 0 when either
    side fails recog_memoized, which a CLOBBER always does -- but it is why this
    function must not be handed arbitrary insns.
@@ -434,7 +434,7 @@ lvx_lms_find_loopdo (class loop *loop)
    belongs to the sink, not to each caller.  */
 
 void ATTRIBUTE_PRINTF_1
-lvx_lms_dump (const char *fmt, ...)
+lms_dump (const char *fmt, ...)
 	      {
 	      va_list ap;
 
@@ -463,20 +463,20 @@ lvx_lms_dump (const char *fmt, ...)
    discount rather than having it overwritten.  */
 
 int
-lvx_lms_load_latency_delta (rtx_insn *insn)
+lms_load_latency_delta (rtx_insn *insn)
 {
-  if (lvx_lms_load_latency == 0 || recog_memoized (insn) < 0)
+  if (lms_load_latency == 0 || recog_memoized (insn) < 0)
     return 0;
   if (!lvx_load_class_p (get_attr_type (insn)))
     return 0;
   int have = insn_default_latency (insn);
-  return (int) lvx_lms_load_latency > have ? (int) lvx_lms_load_latency - have : 0;
+  return (int) lms_load_latency > have ? (int) lms_load_latency - have : 0;
 }
 
 /* Declared here, defined with the rest of the promotion machinery: a load LMS
    is going to rewrite to its dismissible form.  */
 
-static bool lvx_lms_promotable_load_p (rtx_insn *, bitmap);
+static bool lms_promotable_load_p (rtx_insn *, bitmap);
 
 /* WHY INSN cannot be speculated, as one word for the probe, and
    "speculatable" when it can be.  The tests are in the SAME
@@ -486,13 +486,13 @@ static bool lvx_lms_promotable_load_p (rtx_insn *, bitmap);
    Keep them together if either changes.  */
 
 static const char *
-lvx_lms_unspec_reason (rtx_insn *insn, bitmap bodydef)
+lms_unspec_reason (rtx_insn *insn, bitmap bodydef)
 {
   if (!NONDEBUG_INSN_P (insn))
     return "not-an-insn";
   /* A load LMS will promote is speculatable: saying otherwise pins its
      consumers against a state the emitted code does not have.  */
-  if (bodydef != NULL && lvx_lms_promotable_load_p (insn, bodydef))
+  if (bodydef != NULL && lms_promotable_load_p (insn, bodydef))
     return "speculatable";
   if (CALL_P (insn))
     return "call";
@@ -517,9 +517,9 @@ lvx_lms_unspec_reason (rtx_insn *insn, bitmap bodydef)
 
 /* The upper bound on software-pipeline overlap that inductive relaxation is
    allowed to assume, the `o' of the PaCT 1997 paper cited at
-   lvx_lms_find_simple_inductions.  It bounds how far a displacement may be
+   lms_find_simple_inductions.  It bounds how far a displacement may be
    adjusted, so it must not exceed what codegen can actually produce.  */
-#define LVX_LMS_MAX_OVERLAP 8
+#define LMS_MAX_OVERLAP 8
 
 /* Signed 10 bits: the displacement an LVX base+displacement operand holds
    without an IMMX extension syllable (format signed10, widened to signed37 by
@@ -528,7 +528,7 @@ lvx_lms_unspec_reason (rtx_insn *insn, bitmap bodydef)
    the instruction's encoding and its cost.  */
 
 static inline bool
-lvx_lms_disp_fits_p (HOST_WIDE_INT d)
+lms_disp_fits_p (HOST_WIDE_INT d)
 {
   return d >= -512 && d < 512;
 }
@@ -562,7 +562,7 @@ lvx_lms_disp_fits_p (HOST_WIDE_INT d)
    INDUCTIONS.  A zero step is not an induction.  */
 
 static void
-lvx_lms_find_simple_inductions (const auto_vec<rtx_insn *> &seq,
+lms_find_simple_inductions (const auto_vec<rtx_insn *> &seq,
 				auto_vec<HOST_WIDE_INT> &delta,
 				bitmap inductions)
 {
@@ -614,7 +614,7 @@ lvx_lms_find_simple_inductions (const auto_vec<rtx_insn *> &seq,
       /* A subtraction reaches here as an addition of a negative constant,
 	 which is how the RTL spells it.  */
       HOST_WIDE_INT d = INTVAL (XEXP (SET_SRC (pat), 1));
-      if (d == 0 || !lvx_lms_disp_fits_p (d))
+      if (d == 0 || !lms_disp_fits_p (d))
 	continue;
 
       delta[r] = d;
@@ -624,12 +624,12 @@ lvx_lms_find_simple_inductions (const auto_vec<rtx_insn *> &seq,
 
 /* True if INSN uses REGNO as the base of a base+displacement memory operand
    whose displacement can still absorb an adjustment of up to
-   LVX_LMS_MAX_OVERLAP steps of DELTA -- the paper's `displacement +- o.delta
+   LMS_MAX_OVERLAP steps of DELTA -- the paper's `displacement +- o.delta
    still fits in the operand'.  Such a use is RELAXED: it may read any instance
    of the induction, so it needs no dependence on the one definition.  */
 
 static bool
-lvx_lms_relaxed_base_use_p (rtx_insn *insn, unsigned regno,
+lms_relaxed_base_use_p (rtx_insn *insn, unsigned regno,
 			    HOST_WIDE_INT delta)
 {
   subrtx_iterator::array_type array;
@@ -664,9 +664,9 @@ lvx_lms_relaxed_base_use_p (rtx_insn *insn, unsigned regno,
   if (uses != 1)
     return false;
 
-  HOST_WIDE_INT reach = LVX_LMS_MAX_OVERLAP * (delta > 0 ? delta : -delta);
-  return (lvx_lms_disp_fits_p (disp + reach)
-	  && lvx_lms_disp_fits_p (disp - reach));
+  HOST_WIDE_INT reach = LMS_MAX_OVERLAP * (delta > 0 ? delta : -delta);
+  return (lms_disp_fits_p (disp + reach)
+	  && lms_disp_fits_p (disp - reach));
 }
 
 /* Collect a description of every memory reference in SEQ, LOOP's body in chain
@@ -699,13 +699,13 @@ lvx_lms_relaxed_base_use_p (rtx_insn *insn, unsigned regno,
    dependence.  */
 
 static void
-lvx_lms_collect_mem_ivs (class loop *, const auto_vec<rtx_insn *> &seq,
+lms_collect_mem_ivs (class loop *, const auto_vec<rtx_insn *> &seq,
 			 auto_vec<lvx_mem_iv> &ivs)
 {
   unsigned n = seq.length ();
 
   ivs.safe_grow_cleared (n);
-  if (!lvx_lms_stride_test)
+  if (!lms_stride_test)
     return;
 
   /* Pass 1: each reference's MEM, its displacement off a base register, and
@@ -818,7 +818,7 @@ lvx_lms_collect_mem_ivs (class loop *, const auto_vec<rtx_insn *> &seq,
    mode is NOT counted here and must be tested separately -- see the caller.  */
 
 static int
-lvx_lms_count_regno (rtx x, unsigned regno)
+lms_count_regno (rtx x, unsigned regno)
 {
   subrtx_iterator::array_type array;
   int c = 0;
@@ -830,10 +830,10 @@ lvx_lms_count_regno (rtx x, unsigned regno)
 }
 
 /* True if INSN is `REGNO = REGNO + constant', the one definition shape
-   lvx_lms_collect_mem_ivs's pass 2 accepts.  *C gets the constant.  */
+   lms_collect_mem_ivs's pass 2 accepts.  *C gets the constant.  */
 
 static bool
-lvx_lms_regno_increment_p (rtx_insn *insn, unsigned regno, HOST_WIDE_INT *c)
+lms_regno_increment_p (rtx_insn *insn, unsigned regno, HOST_WIDE_INT *c)
 {
   rtx pat;
 
@@ -859,7 +859,7 @@ lvx_lms_regno_increment_p (rtx_insn *insn, unsigned regno, HOST_WIDE_INT *c)
    step per iteration is positive.  That is wider than "a collapsed base":
    a static array indexed by the counter -- `b[$r0]', the address
    `(plus (reg) (symbol_ref))' -- is not an affine reference to
-   lvx_lms_collect_mem_ivs (MEM_IV_ADDR_SHAPE), so its index is never
+   lms_collect_mem_ivs (MEM_IV_ADDR_SHAPE), so its index is never
    collapsed and is replicated in every copy instead, and the guard can test
    it all the same: at the start of iteration t it holds iv0 + t * step
    whichever way the copies advance it.  A collapsed base is preferred when
@@ -870,7 +870,7 @@ lvx_lms_regno_increment_p (rtx_insn *insn, unsigned regno, HOST_WIDE_INT *c)
    step the bound `iv0 + n * step' needs.  */
 
 static int
-lvx_lms_unfold_guard_iv (const auto_vec<rtx_insn *> &seq,
+lms_unfold_guard_iv (const auto_vec<rtx_insn *> &seq,
 			 const auto_vec<lvx_mem_iv> &ivs,
 			 HOST_WIDE_INT *step_out)
 {
@@ -892,7 +892,7 @@ lvx_lms_unfold_guard_iv (const auto_vec<rtx_insn *> &seq,
 
 	  if (!NONDEBUG_INSN_P (seq[i]))
 	    continue;
-	  if (lvx_lms_regno_increment_p (seq[i], (unsigned) r, &c))
+	  if (lms_regno_increment_p (seq[i], (unsigned) r, &c))
 	    { total += c; defd = true; continue; }
 	  if (reg_set_p (regno_reg_rtx[r], seq[i]))
 	    { bad = true; break; }
@@ -919,7 +919,7 @@ lvx_lms_unfold_guard_iv (const auto_vec<rtx_insn *> &seq,
 
 /* THE MATERIALISED UNFOLD'S STATE, for the re-analysis that pipelines it and
    for the rollback that undoes it.  Reset per loop by
-   lvx_lms_pipeline_loop_floored; meaningful only while lvx_lms_unfold_did.
+   lms_pipeline_loop_floored; meaningful only while lms_unfold_did.
 
    FACTOR is u.  REM says what the LAST TRIP needs: 0 when the count was a
    constant multiple of u, so every copy of every trip is real; 1 when it was
@@ -935,45 +935,45 @@ lvx_lms_unfold_guard_iv (const auto_vec<rtx_insn *> &seq,
    both reserved-set builders hold it by hand -- a pool that does not know
    about it hands it to the colouring, and the first drain guard then tests
    against a rotating name.  BASEREG and STEP are the collapsed induction
-   variable the guard tests, chosen by lvx_lms_unfold_emit_limit so that the
+   variable the guard tests, chosen by lms_unfold_emit_limit so that the
    bound and the test agree on which register advances.  */
-static int lvx_lms_unfold_factor;
-static int lvx_lms_unfold_rem;
-static int lvx_lms_unfold_r;
-static int lvx_lms_unfold_limitreg = -1;
-static int lvx_lms_unfold_basereg = -1;
-static HOST_WIDE_INT lvx_lms_unfold_step;
+static int lms_unfold_factor;
+static int lms_unfold_rem;
+static int lms_unfold_r;
+static int lms_unfold_limitreg = -1;
+static int lms_unfold_basereg = -1;
+static HOST_WIDE_INT lms_unfold_step;
 /* Set by the emission when the unfolded loop's pipeline was built.  A body
    whose last trip is partial (REM != 0) is wrong code without one, and is
-   rolled back by lvx_lms_unfold_rollback.  */
-static bool lvx_lms_unfold_pipelined;
+   rolled back by lms_unfold_rollback.  */
+static bool lms_unfold_pipelined;
 /* WHY the re-analysis did not emit, kept for the rollback's report: the only
    acceptable reason is register allocation, and the dump has to be able to
    say whether any other occurs.  */
-static const char *lvx_lms_unfold_nopipe_why = "";
+static const char *lms_unfold_nopipe_why = "";
 /* THE ROLLBACK RECORD: the original body's patterns in order, the counter's
    initialisation and what it set before the rewrite, and every insn the
    unfold put in the preheader.  */
-static auto_vec<rtx> lvx_lms_unfold_saved;
-static rtx_insn *lvx_lms_unfold_init_insn;
-static rtx lvx_lms_unfold_init_src;
-static auto_vec<rtx_insn *> lvx_lms_unfold_pre;
+static auto_vec<rtx> lms_unfold_saved;
+static rtx_insn *lms_unfold_init_insn;
+static rtx lms_unfold_init_src;
+static auto_vec<rtx_insn *> lms_unfold_pre;
 
 static void
-lvx_lms_unfold_reset_state (void)
+lms_unfold_reset_state (void)
 {
-  lvx_lms_unfold_factor = 0;
-  lvx_lms_unfold_rem = 0;
-  lvx_lms_unfold_r = 0;
-  lvx_lms_unfold_limitreg = -1;
-  lvx_lms_unfold_basereg = -1;
-  lvx_lms_unfold_step = 0;
-  lvx_lms_unfold_pipelined = false;
-  lvx_lms_unfold_nopipe_why = "";
-  lvx_lms_unfold_saved.truncate (0);
-  lvx_lms_unfold_init_insn = NULL;
-  lvx_lms_unfold_init_src = NULL_RTX;
-  lvx_lms_unfold_pre.truncate (0);
+  lms_unfold_factor = 0;
+  lms_unfold_rem = 0;
+  lms_unfold_r = 0;
+  lms_unfold_limitreg = -1;
+  lms_unfold_basereg = -1;
+  lms_unfold_step = 0;
+  lms_unfold_pipelined = false;
+  lms_unfold_nopipe_why = "";
+  lms_unfold_saved.truncate (0);
+  lms_unfold_init_insn = NULL;
+  lms_unfold_init_src = NULL_RTX;
+  lms_unfold_pre.truncate (0);
 }
 
 /* Rewrite the displacement of the single MEM in PAT to BASE + DISP.  False if
@@ -981,7 +981,7 @@ lvx_lms_unfold_reset_state (void)
    for the original but which copy_rtx cannot be assumed to preserve.  */
 
 static bool
-lvx_lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
+lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
 {
   subrtx_ptr_iterator::array_type array;
   rtx *memloc = NULL;
@@ -1022,7 +1022,7 @@ lvx_lms_unfold_set_disp (rtx pat, rtx base, HOST_WIDE_INT disp)
    computation, not wrong code.  */
 
 static bool
-lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
+lms_unfold_emit_limit (class loop *loop, basic_block *body,
 			   const auto_vec<rtx_insn *> &seq,
 			   const auto_vec<lvx_mem_iv> &ivs, int reg,
 			   bool apply, int *step_out, const char **why,
@@ -1043,9 +1043,9 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
     { *why = "no-register"; return false; }
 
   /* The induction variable and its step: a collapsed base when there is
-     one, a replicated index otherwise (lvx_lms_unfold_guard_iv).  */
+     one, a replicated index otherwise (lms_unfold_guard_iv).  */
   {
-    int b = lvx_lms_unfold_guard_iv (seq, ivs, &step);
+    int b = lms_unfold_guard_iv (seq, ivs, &step);
 
     if (b < 0)
       { *why = "no-base"; return false; }
@@ -1067,7 +1067,7 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
   if (cnt == NULL_RTX)
     { *why = "nocounter"; return false; }
 
-  entry = lvx_lms_loop_entry_block (loop);
+  entry = lms_loop_entry_block (loop);
   if (!entry)
     { *why = "noentry"; return false; }
 
@@ -1087,7 +1087,7 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
 	{
 	  /* A CONSTANT COUNT: `limit = base + n * step', one add with an
 	     immediate, and the step need not be a scale.  Read from the
-	     initialisation BEFORE lvx_lms_unfold_divide_trip rewrites it,
+	     initialisation BEFORE lms_unfold_divide_trip rewrites it,
 	     which the apply order guarantees.  */
 	  HOST_WIDE_INT n = INTVAL (SET_SRC (set));
 
@@ -1142,7 +1142,7 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
    THE ORDER IS INIT, LIMIT, ROUND-UP, LOOPDO, and three of those constraints
    are load-bearing:
 
-     - the round-up must FOLLOW lvx_lms_unfold_emit_limit, because the bound is
+     - the round-up must FOLLOW lms_unfold_emit_limit, because the bound is
        `iv0 + n * step' for the ORIGINAL n and this overwrites n;
      - the round-up must PRECEDE the LOOPDO, because reorg_loops put the LOOPDO
        in this same block and it READS the counter -- which is the only reason
@@ -1157,7 +1157,7 @@ lvx_lms_unfold_emit_limit (class loop *loop, basic_block *body,
    guard and never alone.  */
 
 static bool
-lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
+lms_unfold_round_up (class loop *loop, basic_block *body, int u,
 			 bool apply, const char **why,
 			 rtx_insn **a_out = NULL, rtx_insn **b_out = NULL)
 {
@@ -1186,7 +1186,7 @@ lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
   /* THE INSERTION POINT.  The add and the shift go BEFORE the LOOPDO, so the
      CALL is necessary -- the function needs the insn, which a boolean from the
      gate could not supply -- but the null TEST is not: the gate set
-     lvx_lms_loop_is_hwloop from this same callback before the bounds, the
+     lms_loop_is_hwloop from this same callback before the bounds, the
      factor's verdict requires it, and nothing between removes the LOOPDO (the
      materialiser touches only the body block, the bound emission only inserts).
 
@@ -1197,7 +1197,7 @@ lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
      gate said ok, reading as "cannot be unfolded" rather than "not
      implemented".  An assertion fails loudly instead, which is what a violated
      precondition deserves.  */
-  loopdo = lvx_lms_find_loopdo (loop);
+  loopdo = lms_find_loopdo (loop);
   /* The dry run may find none -- it is also asked by the measurement block
      of every analysis, including one after a refused emission -- and then
      answers no; the apply is the assertion (see above).  */
@@ -1266,7 +1266,7 @@ lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
    report what WOULD be rewritten before anything is.
 
    Only the constant case is rewritten here.  A runtime count is rounded up
-   and shifted by lvx_lms_unfold_round_up and guarded in the drain -- a
+   and shifted by lms_unfold_round_up and guarded in the drain -- a
    different edit at the same place.
 
    HOW THIS COMPOSES WITH hwkern's OWN DIVISION: sequentially, and that is the
@@ -1289,7 +1289,7 @@ lvx_lms_unfold_round_up (class loop *loop, basic_block *body, int u,
    body.  */
 
 static bool
-lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
+lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
 			    bool apply, HOST_WIDE_INT *was, HOST_WIDE_INT *now,
 			    const char **why)
 {
@@ -1306,7 +1306,7 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
   if (cnt == NULL_RTX)
     { *why = "nocounter"; return false; }
 
-  entry = lvx_lms_loop_entry_block (loop);
+  entry = lms_loop_entry_block (loop);
   if (!entry)
     { *why = "noentry"; return false; }
 
@@ -1335,7 +1335,7 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
       /* ROUNDED UP, NOT DOWN: ceil (was / u) trips, of which
 	 the last may be partial -- its copies from `was - (now - 1) * u' on
 	 are surplus, and the emission suppresses them statically because
-	 the count is a constant (lvx_lms_unfold_r).  A count below u is one
+	 the count is a constant (lms_unfold_r).  A count below u is one
 	 trip whose first WAS copies are real.  The two shapes are named
 	 apart so the dump can tell them apart; neither refuses.  */
       *now = (*was + u - 1) / u;
@@ -1347,9 +1347,9 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
 	 the counter's mode has to accept the smaller constant and the insn has
 	 to still recognise, and a refusal must leave the insn alone rather
 	 than half-rewritten.  The rewritten insn and its old source are kept
-	 for lvx_lms_unfold_rollback.  */
-      lvx_lms_unfold_init_insn = insn;
-      lvx_lms_unfold_init_src = SET_SRC (set);
+	 for lms_unfold_rollback.  */
+      lms_unfold_init_insn = insn;
+      lms_unfold_init_src = SET_SRC (set);
       validate_change (insn, &SET_SRC (set), GEN_INT (*now), 1);
       if (!apply_change_group ())
 	{ *why = "rewrite-refused"; return false; }
@@ -1363,7 +1363,7 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
 
    The eligibility test asks whether copy c's displacement `off + c * step'
    fits the signed-10-bit field, which is arithmetic over the description
-   lvx_lms_collect_mem_ivs produced.  This builds the instructions.  The two
+   lms_collect_mem_ivs produced.  This builds the instructions.  The two
    can disagree and only one of them is the compiler: a displacement in range
    still has to reach a pattern alternative that accepts it at that mode, and
    an address rewritten from `(reg)' to `(plus (reg) (const_int))' changes the
@@ -1410,7 +1410,7 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
 
      - every built instruction passes recog_memoized and constrain_operands,
        which is what says the rewritten address reaches a real alternative;
-     - the built body is handed back to lvx_lms_collect_mem_ivs and each
+     - the built body is handed back to lms_collect_mem_ivs and each
        reference's RECOMPUTED offset must equal the predicted
        `off + c * step', and its recomputed step `u * step'.  This is the
        check that catches a displacement written into the wrong MEM, or an
@@ -1424,7 +1424,7 @@ lvx_lms_unfold_divide_trip (class loop *loop, basic_block *body, int u,
    pass 2 accepts without a second derivation of the same number.  */
 
 static bool
-lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
+lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 			   const auto_vec<lvx_mem_iv> &ivs, int u,
 			   auto_vec<rtx_insn *> *out, int *ncoll,
 			   int *nforeign, const char **why, int level,
@@ -1479,13 +1479,13 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 
 	  if (!NONDEBUG_INSN_P (seq[i]))
 	    continue;
-	  if (lvx_lms_regno_increment_p (seq[i], regno, &c))
+	  if (lms_regno_increment_p (seq[i], regno, &c))
 	    continue;
 	  /* An overlapping wider-mode reference is a use this cannot see
 	     exactly, so treat any such insn as foreign rather than guess.  */
 	  if (!refers_to_regno_p (regno, regno + 1, PATTERN (seq[i]), NULL))
 	    continue;
-	  all = lvx_lms_count_regno (PATTERN (seq[i]), regno);
+	  all = lms_count_regno (PATTERN (seq[i]), regno);
 	  if (all == 0)
 	    { foreign = true; break; }	/* reached only through a wider mode */
 	  if (!(i < ivs.length () && ivs[i].valid
@@ -1501,7 +1501,7 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 	  }
 	  if (mem == NULL_RTX)
 	    { foreign = true; break; }
-	  inaddr = lvx_lms_count_regno (XEXP (mem, 0), regno);
+	  inaddr = lms_count_regno (XEXP (mem, 0), regno);
 	  /* Exactly the address use, and nothing besides it.  */
 	  if (inaddr != 1 || all != 1)
 	    foreign = true;
@@ -1528,7 +1528,7 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 	{
 	  HOST_WIDE_INT c;
 
-	  if (lvx_lms_regno_increment_p (seq[i], bases[b], &c))
+	  if (lms_regno_increment_p (seq[i], bases[b], &c))
 	    { isincr[i] = true; break; }
 	  if (i < ivs.length () && ivs[i].valid
 	      && ivs[i].sym != NULL_RTX && REG_P (ivs[i].sym)
@@ -1553,14 +1553,14 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 
 	if (!NONDEBUG_INSN_P (seq[i]) || isincr[i])
 	  continue;
-	/* The surplus latch test, as in lvx_lms_unfold_at and for the same
+	/* The surplus latch test, as in lms_unfold_at and for the same
 	   reason: one test per unfolded iteration, and on LVX that drops the
 	   surplus DECREMENTS with it.  */
 	if (c < u - 1 && lvx_doloop_end_p (seq[i]))
 	  continue;
 	pat = copy_rtx (PATTERN (seq[i]));
 	if (cbase[i] >= 0
-	    && !lvx_lms_unfold_set_disp (pat, regno_reg_rtx[cbase[i]],
+	    && !lms_unfold_set_disp (pat, regno_reg_rtx[cbase[i]],
 					 ivs[i].off
 					 + (HOST_WIDE_INT) c * ivs[i].step))
 	  {
@@ -1632,13 +1632,13 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
   /* Check 2: read the built addresses back OUT of the RTL and compare them
      with what the copy was built to carry.  This goes through
      lvx_split_plus_const, the same decomposition pass 1 of
-     lvx_lms_collect_mem_ivs uses, so it is a genuine round trip and not a
+     lms_collect_mem_ivs uses, so it is a genuine round trip and not a
      restatement of the arithmetic that produced the displacement.  It catches
      the failure the other two cannot see: a displacement written into the
      wrong MEM, or into none, which recog accepts because the result is still
      a legal instruction -- just one addressing the wrong bytes.
 
-     NOT lvx_lms_collect_mem_ivs itself, and the reason is worth stating.  Its
+     NOT lms_collect_mem_ivs itself, and the reason is worth stating.  Its
      pass 2 calls lvx_insn_defs_regno_p, which walks FOR_EACH_INSN_DEF, which
      reads the insn's DF info -- and a sequence built here is not in the
      function, so it has none and the walk segfaults.  Handing a freshly built
@@ -1709,7 +1709,7 @@ lvx_lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
    argument this does not make.  */
 
 static bool
-lvx_lms_mem_independent_p (const struct lvx_mem_iv &a,
+lms_mem_independent_p (const struct lvx_mem_iv &a,
 			   const struct lvx_mem_iv &b, HOST_WIDE_INT d)
 {
   if (!a.valid || !b.valid)
@@ -1733,11 +1733,11 @@ lvx_lms_mem_independent_p (const struct lvx_mem_iv &a,
 
 static inline void
 
-lvx_lms_push_arc (auto_vec<lvx_lms_arc> &arcs, unsigned src, unsigned dst,
+lms_push_arc (auto_vec<lms_arc> &arcs, unsigned src, unsigned dst,
 		  HOST_WIDE_INT theta, HOST_WIDE_INT omega,
-		  enum lvx_lms_arc_kind kind)
+		  enum lms_arc_kind kind)
 {
-  lvx_lms_arc a = { src, dst, theta, omega, kind, -1 };
+  lms_arc a = { src, dst, theta, omega, kind, -1 };
   arcs.safe_push (a);
 }
 
@@ -1747,7 +1747,7 @@ lvx_lms_push_arc (auto_vec<lvx_lms_arc> &arcs, unsigned src, unsigned dst,
    not.  */
 
 static int
-lvx_lms_reg_index (rtx pat, rtx *loc)
+lms_reg_index (rtx pat, rtx *loc)
 {
   subrtx_ptr_iterator::array_type array;
   int i = 0;
@@ -1769,7 +1769,7 @@ lvx_lms_reg_index (rtx pat, rtx *loc)
 /* The REG at index IDX of that walk, or null.  */
 
 static rtx *
-lvx_lms_reg_at (rtx *pat, int idx)
+lms_reg_at (rtx *pat, int idx)
 {
   subrtx_ptr_iterator::array_type array;
   int i = 0;
@@ -1802,7 +1802,7 @@ lvx_lms_reg_at (rtx *pat, int idx)
    honest about what it is assuming.  */
 
 static bool
-lvx_lms_speculated_load_p (rtx_insn *insn, bitmap bodydef)
+lms_speculated_load_p (rtx_insn *insn, bitmap bodydef)
 {
   subrtx_iterator::array_type array;
   rtx pat = PATTERN (insn);
@@ -1832,26 +1832,26 @@ lvx_lms_speculated_load_p (rtx_insn *insn, bitmap bodydef)
 /* True if INSN is a load LMS IS GOING TO REWRITE to `.s'/`.us'.
 
    This exists because of an ORDERING, not a capability: the taint fixpoint
-   runs in lvx_lms_build_graph, the promotion below runs after the II search,
+   runs in lms_build_graph, the promotion below runs after the II search,
    so without it every promotable load looks NON-dismissible to the analysis
    and taints whatever feeds its address -- pinning consumers against a state
    the emitted code does not have.
 
    THE CONDITIONS MIRROR THE PROMOTER EXACTLY and must keep doing so: it is a
-   candidate by lvx_lms_speculated_load_p, and every MEM in it is in the
+   candidate by lms_speculated_load_p, and every MEM in it is in the
    generic address space, because that is the only one set_mem_addr_space is
    applied to below.  If they ever drift apart the taint under-approximates
    and the graph misses a constraint, which is wrong code, so the promoter
    asserts that nothing promotable survives it.  */
 
 static bool
-lvx_lms_promotable_load_p (rtx_insn *insn, bitmap bodydef)
+lms_promotable_load_p (rtx_insn *insn, bitmap bodydef)
 {
   subrtx_iterator::array_type array;
 
-  if (!lvx_lms_force_spec_loads || bodydef == NULL)
+  if (!lms_force_spec_loads || bodydef == NULL)
     return false;
-  if (!lvx_lms_speculated_load_p (insn, bodydef))
+  if (!lms_speculated_load_p (insn, bodydef))
     return false;
   FOR_EACH_SUBRTX (iter, array, PATTERN (insn), NONCONST)
     if (MEM_P (*iter) && MEM_ADDR_SPACE (*iter) != ADDR_SPACE_GENERIC)
@@ -1864,10 +1864,10 @@ lvx_lms_promotable_load_p (rtx_insn *insn, bitmap bodydef)
    promotion.  */
 
 static bool
-lvx_lms_speculatable_after_promotion_p (rtx_insn *insn, bitmap bodydef)
+lms_speculatable_after_promotion_p (rtx_insn *insn, bitmap bodydef)
 {
   return (lvx_speculatable_p (insn)
-	  || lvx_lms_promotable_load_p (insn, bodydef));
+	  || lms_promotable_load_p (insn, bodydef));
 }
 
 /* Promote the loop-variant-address loads of SEQ to their dismissible variant.
@@ -1880,7 +1880,7 @@ lvx_lms_speculatable_after_promotion_p (rtx_insn *insn, bitmap bodydef)
    count.  */
 
 static int
-lvx_lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
+lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
 				 bitmap bodydef, vec<rtx_insn *> *changed_insns,
 				 vec<rtx> *changed_mems)
 {
@@ -1888,7 +1888,7 @@ lvx_lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
 
   for (unsigned i = 0; i < seq.length (); i++)
     {
-      if (!lvx_lms_speculated_load_p (seq[i], bodydef))
+      if (!lms_speculated_load_p (seq[i], bodydef))
 	continue;
 
       subrtx_ptr_iterator::array_type array;
@@ -1912,20 +1912,20 @@ lvx_lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
 	}
     }
 
-  /* THE TIE.  lvx_lms_build_graph's taint fixpoint treats every promotable
+  /* THE TIE.  lms_build_graph's taint fixpoint treats every promotable
      load as speculatable on the strength of this function promoting it.  If
      one survives, that assumption was false for it and the graph is missing
      a constraint -- wrong code.  Checked rather than commented.  */
   if (flag_checking)
     for (unsigned i = 0; i < seq.length (); i++)
-      gcc_assert (!lvx_lms_promotable_load_p (seq[i], bodydef));
+      gcc_assert (!lms_promotable_load_p (seq[i], bodydef));
 
   return promoted;
 }
 
 /* The furthest iteration distance the scheduler keeps copies for.  Beyond it an
-   arc is slack by arithmetic; see lvx_lms_delta.  */
-#define LVX_LMS_MAX_DELTA 8
+   arc is slack by arithmetic; see lms_delta.  */
+#define LMS_MAX_DELTA 8
 
 /* Delta: the largest iteration distance any arc spans that can bind.  A
    two-copy unfold (kvx-unfold.cc's `max_distance = 1') asserts that nothing
@@ -1934,13 +1934,13 @@ lvx_lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
    so Delta is simply measured.  */
 
 static int
-lvx_lms_delta (const auto_vec<lvx_lms_arc> &arcs)
+lms_delta (const auto_vec<lms_arc> &arcs)
 {
   int delta = 1;
   for (unsigned i = 0; i < arcs.length (); i++)
     {
       HOST_WIDE_INT w = arcs[i].omega < 0 ? -arcs[i].omega : arcs[i].omega;
-      if (w > LVX_LMS_MAX_DELTA)
+      if (w > LMS_MAX_DELTA)
 	/* An arc reaching farther than the window cannot bind -- its
 	   requirement theta - omega * II is already hugely negative -- so it
 	   must not inflate the window itself.  This is the rule that a
@@ -2027,14 +2027,14 @@ lvx_lms_delta (const auto_vec<lvx_lms_arc> &arcs)
    Same frame date, same prefix; otherwise two prefixes, which is conservative
    across stages and exact within one.  A prologue or epilogue cycle is a
    subset of a kernel row, and the distinct-prefix count is monotone under
-   subsets, so what fits the kernel fits them.  LVX_LMS_NO_DATE means "do not
+   subsets, so what fits the kernel fits them.  LMS_NO_DATE means "do not
    share", for the body-wide sums (ResMII, scarcity weights) that have no
    cycle to share within.
 
    A prefix syllable is NOT an issued instruction, so it is not charged to
    NINSNS: haifa never counts the bundler's cond_insn against the issue rate.
 
-   The table is bounded (LVX_LMS_NPREFIX); a prefix that finds it full is
+   The table is bounded (LMS_NPREFIX); a prefix that finds it full is
    charged without being remembered, through PREFIX_EXTRA, and so is one with
    no date.  Add and sub stay balanced because every add puts exactly one op
    under one entry or into the extra count, and every sub takes one back from
@@ -2049,10 +2049,10 @@ lvx_lms_delta (const auto_vec<lvx_lms_arc> &arcs)
    op, a plain BCU op (branch, jump, sysget -- the BCU op itself, which its
    own reservation already charges), or when SCHED2 owns the bundles.  */
 static bool
-lvx_lms_prefix_key (rtx_insn *insn, enum lvx_bcu_kind *kind, rtx *key,
+lms_prefix_key (rtx_insn *insn, enum lvx_bcu_kind *kind, rtx *key,
 		    int *lanetodo)
 {
-  if (!lvx_lms_own_bundles)
+  if (!lms_own_bundles)
     return false;
   if (!NONDEBUG_INSN_P (insn) || INSN_CODE (insn) < 0)
     return false;
@@ -2068,13 +2068,13 @@ lvx_lms_prefix_key (rtx_insn *insn, enum lvx_bcu_kind *kind, rtx *key,
   return lvx_masked_prefix (insn, kind, key, lanetodo);
 }
 
-static struct lvx_lms_prefix *
-lvx_lms_prefix_find (struct lvx_sched_resources *resources, int when,
+static struct lms_prefix *
+lms_prefix_find (struct lvx_sched_resources *resources, int when,
 		     enum lvx_bcu_kind kind, rtx key, int lanetodo)
 {
-  for (int s = 0; s < LVX_LMS_NPREFIX; s++)
+  for (int s = 0; s < LMS_NPREFIX; s++)
     {
-      struct lvx_lms_prefix *p = &resources->prefix[s];
+      struct lms_prefix *p = &resources->prefix[s];
 
       if (p->key != NULL_RTX && p->when == when
 	  && p->kind == (unsigned char) kind && p->lanetodo == lanetodo
@@ -2087,33 +2087,33 @@ lvx_lms_prefix_find (struct lvx_sched_resources *resources, int when,
 /* One prefix syllable's reservation, the shared BCU_BRRP row, charged (ADD)
    or released.  Not NINSNS: a prefix is a syllable, not an instruction.  */
 static void
-lvx_lms_prefix_charge (struct lvx_sched_resources *resources, bool add)
+lms_prefix_charge (struct lvx_sched_resources *resources, bool add)
 {
   const struct lvx_issue_resources *br = &lvx_issue_table[ISSUE_BCU_BRRP];
 
-#define LVX_LMS_PREFIX_CHARGE(R)					\
+#define LMS_PREFIX_CHARGE(R)					\
   if (add)								\
     resources->R##_count += br->R;					\
   else									\
     resources->R##_count -= br->R;
-  LVX_ISSUE_RESOURCES (LVX_LMS_PREFIX_CHARGE)
-#undef LVX_LMS_PREFIX_CHARGE
+  LVX_ISSUE_RESOURCES (LMS_PREFIX_CHARGE)
+#undef LMS_PREFIX_CHARGE
 }
 
 static void
-lvx_lms_resources_add_prefix (struct lvx_sched_resources *resources,
+lms_resources_add_prefix (struct lvx_sched_resources *resources,
 			      rtx_insn *insn, int when)
 {
   enum lvx_bcu_kind kind;
   rtx key;
   int lanetodo;
 
-  if (!lvx_lms_prefix_key (insn, &kind, &key, &lanetodo))
+  if (!lms_prefix_key (insn, &kind, &key, &lanetodo))
     return;
-  if (when != LVX_LMS_NO_DATE)
+  if (when != LMS_NO_DATE)
     {
-      struct lvx_lms_prefix *p
-	= lvx_lms_prefix_find (resources, when, kind, key, lanetodo);
+      struct lms_prefix *p
+	= lms_prefix_find (resources, when, kind, key, lanetodo);
 
       if (p != NULL)
 	{
@@ -2121,7 +2121,7 @@ lvx_lms_resources_add_prefix (struct lvx_sched_resources *resources,
 	  p->count++;
 	  return;
 	}
-      for (int s = 0; s < LVX_LMS_NPREFIX; s++)
+      for (int s = 0; s < LMS_NPREFIX; s++)
 	if (resources->prefix[s].key == NULL_RTX)
 	  {
 	    p = &resources->prefix[s];
@@ -2130,23 +2130,23 @@ lvx_lms_resources_add_prefix (struct lvx_sched_resources *resources,
 	    p->kind = (unsigned char) kind;
 	    p->lanetodo = lanetodo;
 	    p->count = 1;
-	    lvx_lms_prefix_charge (resources, true);
+	    lms_prefix_charge (resources, true);
 	    return;
 	  }
     }
   /* No date, or no entry left: charged and not remembered.  */
   resources->prefix_extra++;
-  lvx_lms_prefix_charge (resources, true);
+  lms_prefix_charge (resources, true);
 }
 
 /* Whether the loop being scheduled is MAPPED to a hardware loop, which decides
    whether its doloop_end costs anything.  A per-loop fact rather than an
    option -- see the charge below.  */
-static bool lvx_lms_loop_is_hwloop;
+static bool lms_loop_is_hwloop;
 
 /* Set when the unfold has transformed the loop, so the caller re-analyses it
    instead of continuing on an analysis of a body that no longer exists.  */
-static bool lvx_lms_unfold_did;
+static bool lms_unfold_did;
 
 /* WHICH UNFOLD COPY EACH MATERIALISED INSN CAME FROM, indexed by INSN_UID, and
    -1 for everything else.  The guard of the last trip cannot be written without
@@ -2157,43 +2157,43 @@ static bool lvx_lms_unfold_did;
    original body, inserts u copies and abandons the attempt so the loop is
    analysed again; the second analysis sees one larger body and nothing that
    says where its instructions came from.  The schedule's own bookkeeping does
-   not help -- lvx_lms_slot carries insn, iter, date and node, which tells a
+   not help -- lms_slot carries insn, iter, date and node, which tells a
    drain instance from a kernel one but says nothing about the unfold.
 
    A table rather than a REG_NOTE because a note kind is a change to generic
    GCC's reg-notes.def for one target's transformation.  Keyed by uid because
    the insns persist across the re-entry, which is within one
-   lvx_lms_pipeline_loop_floored call; cleared per loop so a stale entry cannot
+   lms_pipeline_loop_floored call; cleared per loop so a stale entry cannot
    be read as a fresh one.  */
-static auto_vec<int> lvx_lms_unfold_copyof;
+static auto_vec<int> lms_unfold_copyof;
 
 static void
-lvx_lms_unfold_tag_copy (rtx_insn *insn, int copy)
+lms_unfold_tag_copy (rtx_insn *insn, int copy)
 {
   unsigned uid = INSN_UID (insn);
 
-  if (uid >= lvx_lms_unfold_copyof.length ())
+  if (uid >= lms_unfold_copyof.length ())
     {
-      unsigned was = lvx_lms_unfold_copyof.length ();
+      unsigned was = lms_unfold_copyof.length ();
 
-      lvx_lms_unfold_copyof.safe_grow (uid + 64);
-      for (unsigned q = was; q < lvx_lms_unfold_copyof.length (); q++)
-	lvx_lms_unfold_copyof[q] = -1;
+      lms_unfold_copyof.safe_grow (uid + 64);
+      for (unsigned q = was; q < lms_unfold_copyof.length (); q++)
+	lms_unfold_copyof[q] = -1;
     }
-  lvx_lms_unfold_copyof[uid] = copy;
+  lms_unfold_copyof[uid] = copy;
 }
 
 /* The copy INSN belongs to, or -1 if it is not a materialised unfold copy.  */
 
 static int
-lvx_lms_unfold_copy_of (rtx_insn *insn)
+lms_unfold_copy_of (rtx_insn *insn)
 {
   unsigned uid;
 
   if (insn == NULL)
     return -1;
   uid = INSN_UID (insn);
-  return uid < lvx_lms_unfold_copyof.length () ? lvx_lms_unfold_copyof[uid] : -1;
+  return uid < lms_unfold_copyof.length () ? lms_unfold_copyof[uid] : -1;
 }
 
 /* CAN THE LAST TRIP'S SURPLUS COPIES BE SUPPRESSED?
@@ -2237,7 +2237,7 @@ lvx_lms_unfold_copy_of (rtx_insn *insn)
    mid-way.  */
 
 static bool
-lvx_lms_unfold_guard_feasible_p (const auto_vec<rtx_insn *> &seq,
+lms_unfold_guard_feasible_p (const auto_vec<rtx_insn *> &seq,
 				 const auto_vec<bool> &exitlive, bool tagged,
 				 const char **why, int *nguard_out)
 {
@@ -2256,7 +2256,7 @@ lvx_lms_unfold_guard_feasible_p (const auto_vec<rtx_insn *> &seq,
 	{ *why = "predicated-body"; return false; }
       if (i < exitlive.length () && exitlive[i])
 	{ *why = "exit-live"; return false; }
-      if (tagged && lvx_lms_unfold_copy_of (insn) < 1)
+      if (tagged && lms_unfold_copy_of (insn) < 1)
 	continue;
       if (lvx_speculatable_p (insn))
 	continue;
@@ -2283,52 +2283,52 @@ lvx_lms_unfold_guard_feasible_p (const auto_vec<rtx_insn *> &seq,
 }
 
 static void
-lvx_lms_resources_sub_prefix (struct lvx_sched_resources *resources,
+lms_resources_sub_prefix (struct lvx_sched_resources *resources,
 			      rtx_insn *insn, int when)
 {
   enum lvx_bcu_kind kind;
   rtx key;
   int lanetodo;
 
-  if (!lvx_lms_prefix_key (insn, &kind, &key, &lanetodo))
+  if (!lms_prefix_key (insn, &kind, &key, &lanetodo))
     return;
-  if (when != LVX_LMS_NO_DATE)
+  if (when != LMS_NO_DATE)
     {
-      struct lvx_lms_prefix *p
-	= lvx_lms_prefix_find (resources, when, kind, key, lanetodo);
+      struct lms_prefix *p
+	= lms_prefix_find (resources, when, kind, key, lanetodo);
 
       if (p != NULL)
 	{
 	  if (--p->count == 0)
 	    {
 	      p->key = NULL_RTX;
-	      lvx_lms_prefix_charge (resources, false);
+	      lms_prefix_charge (resources, false);
 	    }
 	  return;
 	}
     }
   gcc_checking_assert (resources->prefix_extra > 0);
   resources->prefix_extra--;
-  lvx_lms_prefix_charge (resources, false);
+  lms_prefix_charge (resources, false);
 }
 
 void
-lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
+lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
 		       int when)
 {
   if (!lvx_doloop_end_p (insn))
     {
       lvx_sched_resources_add (resources, insn);
-      lvx_lms_resources_add_prefix (resources, insn, when);
+      lms_resources_add_prefix (resources, insn, when);
       return;
     }
 
   /* A mapped doloop_end emits `# loopdo end' and occupies no syllable, so it
      is charged nothing; an unmapped one's decrement and branch are real
      instructions, so they are charged.  Whether the loop is mapped is a fact
-     of the loop (lvx_lms_loop_is_hwloop), not a prediction.
+     of the loop (lms_loop_is_hwloop), not a prediction.
      -mlms-free-doloop-end frees them unconditionally, for comparison.  */
-  if (lvx_lms_free_doloop_end || lvx_lms_loop_is_hwloop)
+  if (lms_free_doloop_end || lms_loop_is_hwloop)
     return;
 
   const struct lvx_issue_resources *dec = &lvx_issue_table[ISSUE_TINY];
@@ -2336,9 +2336,9 @@ lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
 
   resources->insn_count++;
   resources->ninsns_count += dec->ninsns + br->ninsns;
-#define LVX_LMS_DOLOOP_ADD(R) resources->R##_count += dec->R + br->R;
-  LVX_ISSUE_RESOURCES (LVX_LMS_DOLOOP_ADD)
-#undef LVX_LMS_DOLOOP_ADD
+#define LMS_DOLOOP_ADD(R) resources->R##_count += dec->R + br->R;
+  LVX_ISSUE_RESOURCES (LMS_DOLOOP_ADD)
+#undef LMS_DOLOOP_ADD
 }
 
 /* The issue counters by name and index, so a blame can say WHICH resource
@@ -2346,37 +2346,37 @@ lvx_lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
    which is a bound on the bundle rather than one of the ISA's resource
    counters.  */
 
-static const char *const lvx_lms_resource_name[] = {
-#define LVX_LMS_RESOURCE_NAME(R) #R,
-  LVX_ISSUE_RESOURCES (LVX_LMS_RESOURCE_NAME)
-#undef LVX_LMS_RESOURCE_NAME
+static const char *const lms_resource_name[] = {
+#define LMS_RESOURCE_NAME(R) #R,
+  LVX_ISSUE_RESOURCES (LMS_RESOURCE_NAME)
+#undef LMS_RESOURCE_NAME
   "issue"
 };
 
-#define LVX_LMS_NRESOURCES   ((int) (sizeof (lvx_lms_resource_name) / sizeof (lvx_lms_resource_name[0])))
+#define LMS_NRESOURCES   ((int) (sizeof (lms_resource_name) / sizeof (lms_resource_name[0])))
 
 /* Which counter refuses INSN in SLOT, as an index into
-   lvx_lms_resource_name, or -1 if it fits.  The first that overflows is
+   lms_resource_name, or -1 if it fits.  The first that overflows is
    reported: a task displaced from a cycle is displaced by one thing, and
    attributing it to the first is enough to aim the next construction.  */
 
 static int
-lvx_lms_blocking_resource (const struct lvx_sched_resources *slot,
+lms_blocking_resource (const struct lvx_sched_resources *slot,
 			   rtx_insn *insn, int when)
 {
   struct lvx_sched_resources trial = *slot;
   int idx = 0;
 
-  lvx_lms_resources_add (&trial, insn, when);
+  lms_resources_add (&trial, insn, when);
 
-#define LVX_LMS_BLOCK(R)						\
+#define LMS_BLOCK(R)						\
   {									\
     if (trial.R##_count > (unsigned) lvx_issue_availability.R)		\
       return idx;							\
     idx++;								\
   }
-  LVX_ISSUE_RESOURCES (LVX_LMS_BLOCK)
-#undef LVX_LMS_BLOCK
+  LVX_ISSUE_RESOURCES (LMS_BLOCK)
+#undef LMS_BLOCK
 
   if (trial.ninsns_count > (unsigned) lvx_sched_issue_rate ())
     return idx;
@@ -2395,7 +2395,7 @@ lvx_lms_blocking_resource (const struct lvx_sched_resources *slot,
 
    Transient overflow is expected during ramp-up and is not an error.  When no
    counter is violated, the latest-instance set is resource-feasible at this
-   II -- the resource half of lvx_lms_verify, maintained incrementally instead
+   II -- the resource half of lms_verify, maintained incrementally instead
    of rebuilt per call.
 
    READ-ONLY HERE.  No placement policy consults the table; it measures
@@ -2410,7 +2410,7 @@ lvx_lms_blocking_resource (const struct lvx_sched_resources *slot,
    is stationary for that task, which is the property being converged to.  */
 
 void
-lvx_lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn,
+lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn,
 		       int when)
 {
   struct lvx_sched_resources one;
@@ -2421,23 +2421,23 @@ lvx_lms_resources_sub (struct lvx_sched_resources *resources, rtx_insn *insn,
      fresh one, so it is released separately below.  */
   memset (&one, 0, sizeof (one));
   if (doloop)
-    lvx_lms_resources_add (&one, insn);
+    lms_resources_add (&one, insn);
   else
     lvx_sched_resources_add (&one, insn);
   resources->insn_count -= one.insn_count;
   resources->ninsns_count -= one.ninsns_count;
-#define LVX_LMS_SUB(R) resources->R##_count -= one.R##_count;
-  LVX_ISSUE_RESOURCES (LVX_LMS_SUB)
-#undef LVX_LMS_SUB
+#define LMS_SUB(R) resources->R##_count -= one.R##_count;
+  LVX_ISSUE_RESOURCES (LMS_SUB)
+#undef LMS_SUB
   if (!doloop)
-    lvx_lms_resources_sub_prefix (resources, insn, when);
+    lms_resources_sub_prefix (resources, insn, when);
 }
 
 /* How many counters are over their availability across the whole table: the
    distance to resource feasibility, zero meaning feasible.  */
 
 unsigned
-lvx_lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt)
+lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt)
 {
   unsigned v = 0;
 
@@ -2445,9 +2445,9 @@ lvx_lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt)
     {
       const struct lvx_sched_resources *slot = &mrt[r];
 
-#define LVX_LMS_MRTV(R)							      if (slot->R##_count > (unsigned) lvx_issue_availability.R)			v += slot->R##_count - (unsigned) lvx_issue_availability.R;
-      LVX_ISSUE_RESOURCES (LVX_LMS_MRTV)
-#undef LVX_LMS_MRTV
+#define LMS_MRTV(R)							      if (slot->R##_count > (unsigned) lvx_issue_availability.R)			v += slot->R##_count - (unsigned) lvx_issue_availability.R;
+      LVX_ISSUE_RESOURCES (LMS_MRTV)
+#undef LMS_MRTV
       if (slot->ninsns_count > (unsigned) lvx_sched_issue_rate ())
 	v += slot->ninsns_count - (unsigned) lvx_sched_issue_rate ();
     }
@@ -2459,7 +2459,7 @@ lvx_lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt)
    table.  */
 
 unsigned
-lvx_lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
+lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
 		   const auto_vec<int> &mrow, const auto_vec<int> &mwhen,
 		   rtx_insn *insn, unsigned i, int row, int when)
 {
@@ -2467,12 +2467,12 @@ lvx_lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
   unsigned v;
 
   if (old >= 0)
-    lvx_lms_resources_sub (&mrt[(unsigned) old], insn, mwhen[i]);
-  lvx_lms_resources_add (&mrt[(unsigned) row], insn, when);
-  v = lvx_lms_mrt_violations (mrt);
-  lvx_lms_resources_sub (&mrt[(unsigned) row], insn, when);
+    lms_resources_sub (&mrt[(unsigned) old], insn, mwhen[i]);
+  lms_resources_add (&mrt[(unsigned) row], insn, when);
+  v = lms_mrt_violations (mrt);
+  lms_resources_sub (&mrt[(unsigned) row], insn, when);
   if (old >= 0)
-    lvx_lms_resources_add (&mrt[(unsigned) old], insn, mwhen[i]);
+    lms_resources_add (&mrt[(unsigned) old], insn, mwhen[i]);
   return v;
 }
 
@@ -2481,22 +2481,22 @@ lvx_lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
    release date should move out of the way.  */
 
 static bool
-lvx_lms_insn_uses_resource_p (rtx_insn *insn, int want)
+lms_insn_uses_resource_p (rtx_insn *insn, int want)
 {
   struct lvx_sched_resources d;
   int idx = 0;
 
   memset (&d, 0, sizeof (d));
-  lvx_lms_resources_add (&d, insn);
+  lms_resources_add (&d, insn);
 
-#define LVX_LMS_USES(R)							\
+#define LMS_USES(R)							\
   {									\
     if (idx == want)							\
       return d.R##_count > 0;						\
     idx++;								\
   }
-  LVX_ISSUE_RESOURCES (LVX_LMS_USES)
-#undef LVX_LMS_USES
+  LVX_ISSUE_RESOURCES (LMS_USES)
+#undef LMS_USES
 
   return idx == want && d.ninsns_count > 0;
 }
@@ -2526,13 +2526,13 @@ lvx_lms_insn_uses_resource_p (rtx_insn *insn, int want)
    A node is therefore (value, name) with an occupancy bitmap over the unrolled
    period P = KUNROLL * II, and two nodes interfere iff their bitmaps meet.  */
 
-#define LVX_LMS_IG_MAX_NODES 512
-#define LVX_LMS_IG_MAX_PERIOD 1024
+#define LMS_IG_MAX_NODES 512
+#define LMS_IG_MAX_PERIOD 1024
 
 /* Register classes, by how many consecutive registers a value occupies.  */
-enum lvx_lms_rclass { LVX_RC_SINGLE = 0, LVX_RC_PAIR, LVX_RC_QUAD, LVX_RC_N };
+enum lms_rclass { LVX_RC_SINGLE = 0, LVX_RC_PAIR, LVX_RC_QUAD, LVX_RC_N };
 
-static const int lvx_lms_rclass_size[LVX_RC_N] = { 64, 32, 16 };
+static const int lms_rclass_size[LVX_RC_N] = { 64, 32, 16 };
 
 /* worst_1 (N, C): the most names of class N that one neighbour of class C can
    deny.  Nine numbers, and they are this simple only because LVX's tuples are
@@ -2545,15 +2545,15 @@ static const int lvx_lms_rclass_size[LVX_RC_N] = { 64, 32, 16 };
        worst_m (N, C) = min (m * worst_1 (N, C), |N|)
 
    so no search over subsets is needed.  */
-static const int lvx_lms_worst1[LVX_RC_N][LVX_RC_N] = {
+static const int lms_worst1[LVX_RC_N][LVX_RC_N] = {
   /*        C=SINGLE  PAIR  QUAD */
   /* N=SINGLE */ { 1,   2,   4 },
   /* N=PAIR   */ { 1,   1,   2 },
   /* N=QUAD   */ { 1,   1,   1 },
 };
 
-static enum lvx_lms_rclass
-lvx_lms_rclass_of (int nregs)
+static enum lms_rclass
+lms_rclass_of (int nregs)
 {
   if (nregs >= 4)
     return LVX_RC_QUAD;
@@ -2566,16 +2566,16 @@ lvx_lms_rclass_of (int nregs)
    class, with the saturation bound: several classes together cannot deny more
    than their alias sets hold, which on a laminar family is |N| itself.  */
 static int
-lvx_lms_squeeze (enum lvx_lms_rclass n, const int deg[LVX_RC_N])
+lms_squeeze (enum lms_rclass n, const int deg[LVX_RC_N])
 {
   int sq = 0;
   for (int c = 0; c < LVX_RC_N; c++)
     {
-      int w = deg[c] * lvx_lms_worst1[n][c];
-      int cap = lvx_lms_rclass_size[n];
+      int w = deg[c] * lms_worst1[n][c];
+      int cap = lms_rclass_size[n];
       sq += MIN (w, cap);
     }
-  return MIN (sq, lvx_lms_rclass_size[n]);
+  return MIN (sq, lms_rclass_size[n]);
 }
 
 /* STAGE SCHEDULING: shift operations by whole multiples of II to shorten live
@@ -2600,7 +2600,7 @@ lvx_lms_squeeze (enum lvx_lms_rclass n, const int deg[LVX_RC_N])
    heuristic.  */
 
 static int
-lvx_lms_stage_schedule (const auto_vec<lvx_lms_arc> &arcs, unsigned n,
+lms_stage_schedule (const auto_vec<lms_arc> &arcs, unsigned n,
 			auto_vec<int> &sigma, int ii)
 {
   int moved = 0;
@@ -2691,7 +2691,7 @@ lvx_lms_stage_schedule (const auto_vec<lvx_lms_arc> &arcs, unsigned n,
              lengthens every path through it, so a circuit containing it grows
              by the copy's latency.  Re-solving the parametric period with the
              affected arcs lengthened answers it exactly, which is cheap enough
-             to do per candidate: the graph is small and lvx_plc is a label
+             to do per candidate: the graph is small and lms_plc is a label
              correcting solve, not an enumeration.
 
    A spill is the same test with two instructions and the load's latency in
@@ -2701,8 +2701,8 @@ lvx_lms_stage_schedule (const auto_vec<lvx_lms_arc> &arcs, unsigned n,
    everything here.  */
 
 static bool
-lvx_lms_repair_fits_ii_p (const auto_vec<rtx_insn *> &seq,
-			    const auto_vec<lvx_lms_arc> &arcs,
+lms_repair_fits_ii_p (const auto_vec<rtx_insn *> &seq,
+			    const auto_vec<lms_arc> &arcs,
 			    const struct lvx_sched_resources *demand,
 			    unsigned i, int ii, int extra_lat, int cost_tiny,
 			    int cost_lsu = 0, int cost_memw = 0)
@@ -2723,7 +2723,7 @@ lvx_lms_repair_fits_ii_p (const auto_vec<rtx_insn *> &seq,
   /* RecMII: lengthen every true-dependence arc out of I by the inserted
      latency -- the copy or the reload sits between the definition and its
      readers -- and ask the parametric period again.  */
-  lvx_plc plc;
+  lms_plc plc;
   for (unsigned k = 0; k <= n; k++)
     plc.add_node ();
   for (unsigned k = 0; k < n; k++)
@@ -2735,7 +2735,7 @@ lvx_lms_repair_fits_ii_p (const auto_vec<rtx_insn *> &seq,
 	th += extra_lat;
       plc.add_arc (arcs[a].src + 1, arcs[a].dst + 1, th, arcs[a].omega);
     }
-  if (plc.solve (1) != LVX_PLC_SOLVED)
+  if (plc.solve (1) != LMS_PLC_SOLVED)
     return false;
   return (int) plc.period () <= ii;
 }
@@ -2753,7 +2753,7 @@ lvx_lms_repair_fits_ii_p (const auto_vec<rtx_insn *> &seq,
    A modulo-scheduling graph is not a DAG, which is why the construction is
    restricted here to the omega = 0 arcs: those are the intra-iteration
    dataflow and they ARE acyclic (a zero-distance circuit with positive latency
-   is infeasible, so lvx_plc would already have refused the loop).  Height is
+   is infeasible, so lms_plc would already have refused the loop).  Height is
    therefore well founded on that subgraph and the heir rule keeps its
    guarantee.
 
@@ -2765,7 +2765,7 @@ lvx_lms_repair_fits_ii_p (const auto_vec<rtx_insn *> &seq,
 /* Heights over the omega = 0 true-dependence subgraph: 1 for a node with no
    such consumer, else one more than the tallest consumer.  */
 static void
-lvx_lms_lineage_heights (const auto_vec<lvx_lms_arc> &arcs, unsigned n,
+lms_lineage_heights (const auto_vec<lms_arc> &arcs, unsigned n,
 			 auto_vec<int> &ht)
 {
   ht.safe_grow_cleared (n);
@@ -2790,12 +2790,12 @@ lvx_lms_lineage_heights (const auto_vec<lvx_lms_arc> &arcs, unsigned n,
 /* Form lineages and report what they cost and buy.  LIN[i] is the lineage id
    of the value defined by SEQ[i], or -1 if SEQ[i] defines nothing read.  */
 static void
-lvx_lms_lineages (const auto_vec<lvx_lms_arc> &arcs, unsigned n,
+lms_lineages (const auto_vec<lms_arc> &arcs, unsigned n,
 		  const auto_vec<bool> &defines,
 		  auto_vec<int> &lin, int *nlin_out, int *nseq_out)
 {
   auto_vec<int> ht;
-  lvx_lms_lineage_heights (arcs, n, ht);
+  lms_lineage_heights (arcs, n, ht);
 
   /* HEIR[i] is the consumer that inherits i's register, or -1.  A node can be
      the heir of at most one parent, which is what makes the lineages disjoint
@@ -2857,7 +2857,7 @@ lvx_lms_lineages (const auto_vec<lvx_lms_arc> &arcs, unsigned n,
 
 /* SIGMA's minimum, the schedule's origin.  */
 static int
-lvx_lms_sigma_min (const auto_vec<int> &sigma)
+lms_sigma_min (const auto_vec<int> &sigma)
 {
   int lo = sigma.is_empty () ? 0 : sigma[0];
   for (unsigned i = 1; i < sigma.length (); i++)
@@ -2869,7 +2869,7 @@ lvx_lms_sigma_min (const auto_vec<int> &sigma)
 /* The cyclic makespan of a schedule: first issue to last issue inclusive.  The
    latency of the last instruction is NOT part of it.  */
 int
-lvx_lms_sigma_span (const auto_vec<int> &sigma)
+lms_sigma_span (const auto_vec<int> &sigma)
 {
   if (sigma.is_empty ())
     return 0;
@@ -2890,8 +2890,8 @@ lvx_lms_sigma_span (const auto_vec<int> &sigma)
    cross-iteration read counts OMEGA periods later), the expansion degree, the
    width in registers, and whether the destination is earlyclobber.  */
 static void
-lvx_lms_collect_values (const auto_vec<rtx_insn *> &seq,
-			const auto_vec<lvx_lms_arc> &arcs,
+lms_collect_values (const auto_vec<rtx_insn *> &seq,
+			const auto_vec<lms_arc> &arcs,
 			const auto_vec<int> &sigma, int ii,
 			auto_vec<int> &def_, auto_vec<int> &last_,
 			auto_vec<int> &deg, auto_vec<int> &nregs_,
@@ -2923,7 +2923,7 @@ lvx_lms_collect_values (const auto_vec<rtx_insn *> &seq,
       /* PER INSTRUCTION HERE, AND THAT IS RIGHT.  This model is
 	 keyed by instruction, not by live range, so the flag of the
 	 instruction in hand is exactly the right one -- do not "unify" it with
-	 lvx_lms_lrange_ec_p, which answers a different question about a
+	 lms_lrange_ec_p, which answers a different question about a
 	 different object.  */
       ec_.safe_push (lvx_insn_dest_earlyclobber_p (seq[i]) ? 1 : 0);
       if (owner)
@@ -2987,7 +2987,7 @@ lvx_lms_collect_values (const auto_vec<rtx_insn *> &seq,
    than being assumed.  */
 
 static void
-lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
+lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		const auto_vec<int> &deg, const auto_vec<int> &nregs_,
 		const auto_vec<int> &ec_, int ii, int lo0,
 		int *nn_out, int *ne_out, int *msq_out, int *spl_out,
@@ -3056,19 +3056,19 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 	/* An lcm can run away where a maximum cannot -- degrees 3, 4 and 5
 	   give 60 -- so it is bounded here and the period test below then
 	   declines the loop, rather than letting a 60-fold unroll be built.  */
-	if (kun > LVX_LMS_IG_MAX_PERIOD)
+	if (kun > LMS_IG_MAX_PERIOD)
 	  break;
       }
     per = kun * ii;
 
-    if (per > 0 && per <= LVX_LMS_IG_MAX_PERIOD)
+    if (per > 0 && per <= LMS_IG_MAX_PERIOD)
       {
 	auto_vec<unsigned HOST_WIDE_INT *> occ;
 	auto_vec<int> ncls, nval, nname, nnreg;
 	int words = (per + 63) / 64;
 
 	for (unsigned v = 0;
-	     v < deg.length () && nn < LVX_LMS_IG_MAX_NODES; v++)
+	     v < deg.length () && nn < LMS_IG_MAX_NODES; v++)
 	  {
 	    /* The range starts one cycle AFTER a normal definition and AT an
 	       earlyclobber one.  kvx-unfold.cc computes the equivalent
@@ -3127,7 +3127,7 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 	    /* One node per NAME of this value.  Name J carries the instances
 	       of iterations congruent to J modulo P2, which is every P2-th
 	       kernel copy -- exact because P2 divides KUNROLL.  */
-	    for (int j = 0; j < p2 && nn < LVX_LMS_IG_MAX_NODES; j++)
+	    for (int j = 0; j < p2 && nn < LMS_IG_MAX_NODES; j++)
 	      {
 		unsigned HOST_WIDE_INT *b = XCNEWVEC (unsigned HOST_WIDE_INT,
 						      words);
@@ -3138,7 +3138,7 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		      b[c / 64] |= (unsigned HOST_WIDE_INT) 1 << (c % 64);
 		    }
 		occ.safe_push (b);
-		ncls.safe_push ((int) lvx_lms_rclass_of (nr));
+		ncls.safe_push ((int) lms_rclass_of (nr));
 		nval.safe_push ((int) v);
 		nname.safe_push (j);
 		nnreg.safe_push (nr);
@@ -3186,10 +3186,10 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 		int deg[LVX_RC_N];
 		for (int c = 0; c < LVX_RC_N; c++)
 		  deg[c] = degc[a * LVX_RC_N + c];
-		int sq = lvx_lms_squeeze ((enum lvx_lms_rclass) ncls[a], deg);
+		int sq = lms_squeeze ((enum lms_rclass) ncls[a], deg);
 		if (sq > msq)
 		  msq = sq;
-		if (sq < lvx_lms_rclass_size[ncls[a]])
+		if (sq < lms_rclass_size[ncls[a]])
 		  {
 		    gone[a] = true;
 		    order.safe_push (a);
@@ -3282,7 +3282,7 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 	         -mlms-ph-mask can keep the pin on every range but one and ask which
 	         one's un-pinning is unsound.  A range left pinned gets reg[0] == regno
 	         and so no entry copy, the emission keying on exactly that.  */
-	      if (lvx_lms_preheader_copy && (lvx_lms_ph_parts & 1)
+	      if (lms_preheader_copy && (lms_ph_parts & 1)
 		  && vunpin && v < (int) vunpin->length () && (*vunpin)[v])
 		continue;
 	      if (v >= (int) vusefirst->length () || !(*vusefirst)[v])
@@ -3402,7 +3402,7 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 
 	       VPREFER is populated only where the colouring can KNOW the copy
 	       would be deleted, which is degree one: the drain reads
-	       `lvx_lms_lrange_reg (q, best, delayed)' with a BEST decided at
+	       `lms_lrange_reg (q, best, delayed)' with a BEST decided at
 	       emission, and at one name every BEST gives the same register.
 	       At a higher degree the preference would be a guess at which name
 	       the drain reads, and guessing the wrong one spends a
@@ -3458,7 +3458,7 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 	   and passes ANODE_REGNO as null, so the verify block does not even run
 	   there: an II would be accepted whenever SIMPLIFY succeeded while
 	   SELECT ran out of registers at that II.  And because
-	   lvx_lms_colour_lranges seeds REG[] with the original regno -- right
+	   lms_colour_lranges seeds REG[] with the original regno -- right
 	   for a held live range -- every name of such a range reads back as the
 	   same register: an expanded live range with no expansion at all, whose
 	   span then self-overlaps.  The occupancy check reports that as a
@@ -3540,7 +3540,7 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
     *pinfail_out = pinfail;
 }
 
-/* Declared in lvx-lms.h.  */
+/* Declared in lms.h.  */
 
 /* Is every date within its Estart/Lstart window at this II?
 
@@ -3554,7 +3554,7 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
    cannot be realised by any feasible schedule: the formulation that produced
    it is wrong, not merely unlucky.
 
-   Estart is taken from lvx_plc, which is exact and parametric -- the earliest
+   Estart is taken from lms_plc, which is exact and parametric -- the earliest
    potentials at the period, over arc lengths theta - lambda * omega, so the
    cross-iteration arcs are accounted for rather than ignored.
 
@@ -3588,8 +3588,8 @@ lvx_lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
    MAKESPAN, and the empty-window count through EMPTY.  */
 
 int
-lvx_lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
-			 const auto_vec<lvx_lms_arc> &arcs,
+lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
+			 const auto_vec<lms_arc> &arcs,
 			 const auto_vec<int> &dates,
 			 const auto_vec<int> &tosink,
 			 int ii, int *first_out, int *makespan_out,
@@ -3601,7 +3601,7 @@ lvx_lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
   *first_out = -1;
 
   /* Estart at this II, from the parametric potentials.  */
-  lvx_plc plc;
+  lms_plc plc;
   for (unsigned k = 0; k <= n; k++)
     plc.add_node ();
   for (unsigned k = 0; k < n; k++)
@@ -3609,7 +3609,7 @@ lvx_lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
   for (unsigned a = 0; a < arcs.length (); a++)
     plc.add_arc (arcs[a].src + 1, arcs[a].dst + 1, arcs[a].theta,
 		 arcs[a].omega);
-  if (plc.solve (ii) != LVX_PLC_SOLVED)
+  if (plc.solve (ii) != LMS_PLC_SOLVED)
     return -1;				/* cannot judge */
 
   int lo = dates.is_empty () ? 0 : dates[0];
@@ -3624,7 +3624,7 @@ lvx_lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
   int estop = 1;
   for (unsigned i = 0; i < n; i++)
     {
-      int e = (int) plc.date (i + 1) - root + lvx_lms_latency (seq[i]);
+      int e = (int) plc.date (i + 1) - root + lms_latency (seq[i]);
       if (e > estop)
 	estop = e;
     }
@@ -3664,7 +3664,7 @@ lvx_lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
 }
 
 /* MCRL: minimum cumulative register lifetime dates, by min-cost flow.
-   Dupont de Dinechin, LCPC 1996 -- the half of it lvx-plc.cc does not
+   Dupont de Dinechin, LCPC 1996 -- the half of it lms-plc.cc does not
    implement.
 
    THE PRIMAL.  With DATE the dates, LIFE the lifetimes and NREGS the width in
@@ -3728,12 +3728,12 @@ lvx_lms_dates_in_window (const auto_vec<rtx_insn *> &seq,
    feasible II with a non-empty window the network has no negative circuit and
    the solve is bounded.  C_i has no outgoing arc, so no z-arc lies on a cycle.
 
-   Returns the network status.  On LVX_NETWORK_SOLVED, DATES holds one date per
+   Returns the network status.  On LMS_NETWORK_SOLVED, DATES holds one date per
    node, normalised so the smallest is zero.  */
 
-enum lvx_network_result
-lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
-		    const auto_vec<lvx_lms_arc> &arcs,
+enum lms_network_result
+lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
+		    const auto_vec<lms_arc> &arcs,
 		    const auto_vec<int> &estart,
 		    const auto_vec<int> &lstart,
 		    int ii, auto_vec<int> &dates,
@@ -3744,9 +3744,9 @@ lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
   *cost_out = 0;
   *nn_out = *ne_out = 0;
   if (n == 0 || estart.length () != n || lstart.length () != n)
-    return LVX_NETWORK_INFEASIBLE;
+    return LMS_NETWORK_INFEASIBLE;
 
-  lvx_network net;
+  lms_network net;
 
   /* D_0, then one date node per instruction, then the collectors.  */
   unsigned d0 = net.add_node (0);
@@ -3759,7 +3759,7 @@ lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
   /* NREGS per producer, counted only where the value is actually read: a
      definition nothing consumes has no lifetime and must not demand flow,
      which would make the instance infeasible rather than free.  This is the
-     same criterion lvx_lms_collect_values applies.  */
+     same criterion lms_collect_values applies.  */
   auto_vec<int> nregs;
   for (unsigned i = 0; i < n; i++)
     {
@@ -3808,8 +3808,8 @@ lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
   *nn_out = net.node_count ();
   *ne_out = net.arc_count ();
 
-  enum lvx_network_result r = net.solve ();
-  if (r != LVX_NETWORK_SOLVED)
+  enum lms_network_result r = net.solve ();
+  if (r != LMS_NETWORK_SOLVED)
     return r;
 
   *cost_out = net.cost ();
@@ -3843,7 +3843,7 @@ lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
   for (unsigned i = 0; i < n; i++)
     dates[i] -= lo;
 
-  return LVX_NETWORK_SOLVED;
+  return LMS_NETWORK_SOLVED;
 }
 
 /* The cumulative register lifetime of DATES, weighted by tuple width, which
@@ -3851,8 +3851,8 @@ lvx_lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
    did better than the alternative.  */
 
 static HOST_WIDE_INT
-lvx_lms_cumulative_lifetime (const auto_vec<rtx_insn *> &seq,
-			     const auto_vec<lvx_lms_arc> &arcs,
+lms_cumulative_lifetime (const auto_vec<rtx_insn *> &seq,
+			     const auto_vec<lms_arc> &arcs,
 			     const auto_vec<int> &dates, int ii)
 {
   HOST_WIDE_INT total = 0;
@@ -3912,7 +3912,7 @@ lvx_lms_cumulative_lifetime (const auto_vec<rtx_insn *> &seq,
    Recording it is what lets the plan's counts and the emission's placement be
    the SAME walk, rather than two walks that merely happen to agree.  */
 
-struct lvx_lms_slot
+struct lms_slot
 {
   int insn;			/* index into SEQ */
   int iter;			/* which iteration's instance */
@@ -3920,11 +3920,11 @@ struct lvx_lms_slot
   int node;			/* index into the node list */
 };
 
-enum lvx_lms_nodekind
+enum lms_nodekind
 {
-  LVX_LMS_NODE_PROLOGUE,
-  LVX_LMS_NODE_KERNEL,
-  LVX_LMS_NODE_EPILOGUE
+  LMS_NODE_PROLOGUE,
+  LMS_NODE_KERNEL,
+  LMS_NODE_EPILOGUE
 };
 
 /* A BLOCK THE PIPELINE NEEDS.  The prologue stages and the kernel come out of
@@ -3933,9 +3933,9 @@ enum lvx_lms_nodekind
    falls into.  EXIT_DATE and EXIT_ITER name the instance whose exit enters an
    epilogue, which is what decides WHICH iterations that epilogue drains.  */
 
-struct lvx_lms_node
+struct lms_node
 {
-  enum lvx_lms_nodekind kind;
+  enum lms_nodekind kind;
   int stage;
   int exit_date, exit_iter, exit_insn;	/* the jump instance whose exit
 					   enters it -- which is also where
@@ -3943,7 +3943,7 @@ struct lvx_lms_node
   bool main_epilogue;
 };
 
-struct lvx_lms_plan
+struct lms_plan
 {
   int slots;			/* master slots in all */
   int prologue;			/* slots before the kernel head */
@@ -3962,11 +3962,11 @@ struct lvx_lms_plan
 };
 
 static void
-lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
+lms_build_plan (const auto_vec<rtx_insn *> &seq,
 		    const auto_vec<int> &sigma, int ii, int kunroll,
-		    int nstages, unsigned nblocks, struct lvx_lms_plan *pl,
-		    auto_vec<lvx_lms_slot> *slots = NULL,
-		    auto_vec<lvx_lms_node> *nodes_out = NULL)
+		    int nstages, unsigned nblocks, struct lms_plan *pl,
+		    auto_vec<lms_slot> *slots = NULL,
+		    auto_vec<lms_node> *nodes_out = NULL)
 {
   memset (pl, 0, sizeof (*pl));
   pl->why = "no loopback branch";
@@ -3977,7 +3977,7 @@ lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
   if (loopback < 0 || seq.is_empty () || ii <= 0)
     return;
 
-  int lo = lvx_lms_sigma_min (sigma);
+  int lo = lms_sigma_min (sigma);
   int instances = nstages + kunroll;
 
   /* ITER_SLOT: the lowest instance of the LOOPBACK branch whose iteration is
@@ -4111,9 +4111,9 @@ lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
 	      nodes++;
 	      if (nodes_out)
 		{
-		  lvx_lms_node n;
-		  n.kind = (d < kernel_first ? LVX_LMS_NODE_PROLOGUE
-			    : LVX_LMS_NODE_KERNEL);
+		  lms_node n;
+		  n.kind = (d < kernel_first ? LMS_NODE_PROLOGUE
+			    : LMS_NODE_KERNEL);
 		  n.stage = d / ii;
 		  n.exit_date = n.exit_iter = n.exit_insn = -1;
 		  n.main_epilogue = false;
@@ -4122,7 +4122,7 @@ lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
 	    }
 	  if (slots)
 	    {
-	      lvx_lms_slot sl;
+	      lms_slot sl;
 	      sl.insn = (int) i;
 	      sl.iter = l;
 	      sl.date = d;
@@ -4199,8 +4199,8 @@ lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
          the node count would describe only the prologue and the kernel.  */
       if (nodes_out)
 	{
-	  lvx_lms_node n;
-	  n.kind = LVX_LMS_NODE_EPILOGUE;
+	  lms_node n;
+	  n.kind = LMS_NODE_EPILOGUE;
 	  n.stage = (int) e;
 	  n.exit_date = de;
 	  n.exit_iter = le;
@@ -4292,7 +4292,7 @@ lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
 		pl->exit_slots++;
 	      if (slots)
 		{
-		  lvx_lms_slot sl;
+		  lms_slot sl;
 		  sl.insn = (int) i;
 		  sl.iter = l;
 		  sl.date = d;
@@ -4332,7 +4332,7 @@ lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
 	{
 	  int nd = (*slots)[q].node;
 	  if (nodes_out && nd >= 0 && nd < (int) nodes_out->length ()
-	      && (*nodes_out)[nd].kind == LVX_LMS_NODE_KERNEL
+	      && (*nodes_out)[nd].kind == LMS_NODE_KERNEL
 	      && (*slots)[q].insn >= 0
 	      && (*slots)[q].insn < (int) seq.length ())
 	    per[(*slots)[q].insn]++;
@@ -4340,13 +4340,13 @@ lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
     for (unsigned i = 0; i < seq.length (); i++)
       if (slots && per[i] != kunroll)
 	pl->steady_bad++;
-    if (slots && pl->steady_bad && lvx_lms_probe && dump_file)
+    if (slots && pl->steady_bad && lms_probe && dump_file)
       {
-	lvx_lms_dump (";; lvx cms:   steadybad kunroll=%d per-insn:", kunroll);
+	lms_dump (";; lvx cms:   steadybad kunroll=%d per-insn:", kunroll);
 	for (unsigned i = 0; i < seq.length (); i++)
-	  lvx_lms_dump (" %u:%d%s", i, per[i],
+	  lms_dump (" %u:%d%s", i, per[i],
 			per[i] != kunroll ? "*" : "");
-	lvx_lms_dump ("\n");
+	lms_dump ("\n");
       }
   }
 
@@ -4371,7 +4371,7 @@ lvx_lms_build_plan (const auto_vec<rtx_insn *> &seq,
    OPTIMISTIC colouring produces.  */
 
 static void
-lvx_lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
+lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
 		       const auto_vec<int> &def_, const auto_vec<int> &last_,
 		       const auto_vec<int> &nregs_, const auto_vec<int> &ec_,
 		       const auto_vec<int> &vregno,
@@ -4441,8 +4441,8 @@ lvx_lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
      by guards the emission has not produced yet, so no liveness problem can
      hold it; it is held here, and in HARD so that the freeing below cannot
      release it.  */
-  if (lvx_lms_unfold_limitreg >= 0)
-    SET_HARD_REG_BIT (*reserved, lvx_lms_unfold_limitreg);
+  if (lms_unfold_limitreg >= 0)
+    SET_HARD_REG_BIT (*reserved, lms_unfold_limitreg);
   hard = *reserved;
 
   for (unsigned i = 0; i < seq.length (); i++)
@@ -4461,7 +4461,7 @@ lvx_lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
 
   for (unsigned v = 0; v < def_.length (); v++)
     {
-      /* Same convention as lvx_lms_colour: [def + !earlyclobber, last].  A
+      /* Same convention as lms_colour: [def + !earlyclobber, last].  A
 	 check that models the schedule differently from the allocator tests a
 	 different program.  */
       int life = last_[v] - def_[v] + (ec_[v] ? 1 : 0);
@@ -4541,7 +4541,7 @@ lvx_lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
 
    SLOT is the operand: the ordinal of the reference's location in a
    deterministic sub-rtx walk of the pattern, which is exactly what
-   lvx_lms_reg_index computes from DF_REF_LOC.  It is an index rather than the
+   lms_reg_index computes from DF_REF_LOC.  It is an index rather than the
    location because the rewrite runs on a COPY, where a pointer into the
    original addresses nothing and the traversal order is identical.  Keyed on
    (insn, slot) the lookup needs no is_def argument and cannot be ambiguous --
@@ -4559,11 +4559,11 @@ lvx_lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
    would say the opposite of what is meant.
 
    The value is -2 and not -1 so that it cannot be confused with
-   lvx_lms_reg_index's "not in this pattern", and it is negative so that every
-   lookup keyed on a real operand position passes it by: lvx_lms_lrange_of
+   lms_reg_index's "not in this pattern", and it is negative so that every
+   lookup keyed on a real operand position passes it by: lms_lrange_of
    returns null for a negative slot, and the renaming walks the pattern's REGs
    and so never visits an effect that has none.  */
-#define LVX_LMS_SLOT_INDIRECT (-2)
+#define LMS_SLOT_INDIRECT (-2)
 
 /* AN EFFECT IS ON A SUB-OPERAND, so it carries its OFFSET within the
    live range's span as well as its width.
@@ -4583,7 +4583,7 @@ lvx_lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
    renaming adds to the live range's name: reg[index] + offset, at the
    reference's own width.  */
 
-struct lvx_lms_effect
+struct lms_effect
 {
   unsigned insn;		/* index into SEQ */
   int slot;			/* the operand: ordinal in the REG walk */
@@ -4593,7 +4593,7 @@ struct lvx_lms_effect
   int offset;			/* registers from the live range's REGNO */
 };
 
-#define LVX_LMS_MAX_KUNROLL 32
+#define LMS_MAX_KUNROLL 32
 
 /* WHY A PART CANNOT TAKE A STACK OF NAMES.  The three sites that set
    `noname' run BEFORE `renamed' is optimistically reset, so they leave their
@@ -4604,7 +4604,7 @@ struct lvx_lms_effect
    lifted at all, and a different-bases union is held only because the case
    has never been shown to occur.  */
 
-enum lvx_lms_noname_cause
+enum lms_noname_cause
 {
   LVX_NONAME_NONE = 0,
   /* A reference CONTAINS an already-open range rather than sitting inside
@@ -4621,7 +4621,7 @@ enum lvx_lms_noname_cause
   LVX_NONAME_REBASE
 };
 
-static const char *const lvx_lms_noname_cause_name[] = {
+static const char *const lms_noname_cause_name[] = {
   "none", "widen", "partial", "rebase"
 };
 
@@ -4630,22 +4630,22 @@ static const char *const lvx_lms_noname_cause_name[] = {
 
    The renaming unit -- the thing that gets P2UNROLL names, one occupancy and
    one colour -- is a UNION of these, identified by its root through
-   lvx_lms_lrange_root.  One object is a member of it, and only a root object
+   lms_lrange_root.  One object is a member of it, and only a root object
    stands for the whole; the colouring says so where it skips the others
    ("ONE UNIT PER LIVE RANGE"), and so does the verifier ("one live range, one
    occupancy").
 
    Most live ranges are a single part: on a five-suite corpus roughly one
    unit in sixteen belongs to a union.  That is exactly why the distinction is
-   easy to forget -- the compensating call to lvx_lms_lrange_root is correct in
+   easy to forget -- the compensating call to lms_lrange_root is correct in
    all but a sixteenth of cases even if omitted.
 
-   The functions keep the `lvx_lms_lrange_' prefix as a module name: .._root
+   The functions keep the `lms_lrange_' prefix as a module name: .._root
    maps a part to its live range, .._union joins two, and the rest take a
    part and are written to be called on the root where the answer is the live
    range's.  */
 
-struct lvx_lms_lrange_part
+struct lms_lrange_part
 {
   unsigned regno;
   int nregs;
@@ -4674,13 +4674,13 @@ struct lvx_lms_lrange_part
      colouring DID share it (SELF_BOUNDARY, stored for the verifier).  */
   bool self_boundary_ok;
   bool self_boundary;
-  bool capped;			/* p2unroll was forced to 1 by LVX_LMS_MAX_KUNROLL,
+  bool capped;			/* p2unroll was forced to 1 by LMS_MAX_KUNROLL,
 			   not derived from LIFE. */
   /* WHY `noname' was set, because the bit alone is not actionable: three
      sites set it and they call for three different responses.  FIRST WINS,
-     the same rule lvx_lms_hold_range uses for guards: the earliest cause is
+     the same rule lms_hold_range uses for guards: the earliest cause is
      the one that would have to be lifted first.  */
-  unsigned char noname_why;	/* enum lvx_lms_noname_cause */
+  unsigned char noname_why;	/* enum lms_noname_cause */
   bool noname;			/* this PART cannot take a stack of names, so its
 			   union cannot either.  Sticky because `renamed' is
 			   RESET optimistically once the unions are final:
@@ -4688,8 +4688,8 @@ struct lvx_lms_lrange_part
 			   its answer somewhere the reset does not touch.  */
   int self;			/* own index into LR */
   int parent;			/* union-find over LR: the live range */
-  int reg[LVX_LMS_MAX_KUNROLL];
-  auto_vec<lvx_lms_effect> effects;
+  int reg[LMS_MAX_KUNROLL];
+  auto_vec<lms_effect> effects;
 };
 
 /* THE EARLY CLOBBER OF A RANGE, NOT OF AN INSTRUCTION.
@@ -4713,7 +4713,7 @@ struct lvx_lms_lrange_part
    finds the first real definition rather than trusting position zero.  */
 
 static bool
-lvx_lms_lrange_ec_p (const auto_vec<rtx_insn *> &seq, const lvx_lms_lrange_part *g)
+lms_lrange_ec_p (const auto_vec<rtx_insn *> &seq, const lms_lrange_part *g)
 {
   if (g->effects.is_empty ())
     return false;
@@ -4735,7 +4735,7 @@ lvx_lms_lrange_ec_p (const auto_vec<rtx_insn *> &seq, const lvx_lms_lrange_part 
 /* The representative of a range's tie union, with path compression.  */
 
 static int
-lvx_lms_lrange_root (const auto_vec<lvx_lms_lrange_part *> &lr, int k)
+lms_lrange_root (const auto_vec<lms_lrange_part *> &lr, int k)
 {
   while (lr[k]->parent != k)
     {
@@ -4765,18 +4765,18 @@ lvx_lms_lrange_root (const auto_vec<lvx_lms_lrange_part *> &lr, int k)
    call site passing its arguments the other way move the live-out copy with
    no diagnostic.  So the rule is stated here instead: the root is the member
    with the greatest index, which is the latest in program order, and
-   lvx_lms_set_lrange_dates asserts it.  */
+   lms_set_lrange_dates asserts it.  */
 
 static bool
-lvx_lms_lrange_union (const auto_vec<lvx_lms_lrange_part *> &lr,
-		      lvx_lms_lrange_part *ga, lvx_lms_lrange_part *gb)
+lms_lrange_union (const auto_vec<lms_lrange_part *> &lr,
+		      lms_lrange_part *ga, lms_lrange_part *gb)
 {
   int a, b;
 
   if (!ga || !gb || ga == gb)
     return false;
-  a = lvx_lms_lrange_root (lr, ga->self);
-  b = lvx_lms_lrange_root (lr, gb->self);
+  a = lms_lrange_root (lr, ga->self);
+  b = lms_lrange_root (lr, gb->self);
   if (a == b)
     return false;
   if (a < b)
@@ -4797,7 +4797,7 @@ lvx_lms_lrange_union (const auto_vec<lvx_lms_lrange_part *> &lr,
    untied value through a copy, and only the first is a reason to refuse.
 
    USEIDX indexes the arc builder's sub-rtx walk, not recog_data.operand[], so
-   the two are joined by POINTER IDENTITY: lvx_lms_reg_at gives the location
+   the two are joined by POINTER IDENTITY: lms_reg_at gives the location
    inside the pattern, and recog_data.operand_loc[] holds those same
    locations.  A register number is not a key -- one instruction can mention
    one regno for two different values.
@@ -4806,14 +4806,14 @@ lvx_lms_lrange_union (const auto_vec<lvx_lms_lrange_part *> &lr,
    transformation rather than performing it unsoundly.  */
 
 static bool
-lvx_lms_operand_tied_p (rtx_insn *insn, int useidx)
+lms_operand_tied_p (rtx_insn *insn, int useidx)
 {
   const operand_alternative *alt;
   rtx *loc;
 
   if (useidx < 0)
     return true;
-  loc = lvx_lms_reg_at (&PATTERN (insn), useidx);
+  loc = lms_reg_at (&PATTERN (insn), useidx);
   if (loc == NULL)
     return true;
   if (recog_memoized (insn) < 0)
@@ -4866,7 +4866,7 @@ lvx_lms_operand_tied_p (rtx_insn *insn, int useidx)
    pinned and keep their arcs; dropping everything else on the expectation
    that the drain copies it back is a drop wider than its promise.
 
-   The drain's copy loop and lvx_lms_verify_liveout_split both iterate
+   The drain's copy loop and lms_verify_liveout_split both iterate
    EXIT_LIVE ranges that are def-headed and not use-headed, which is a
    strictly smaller set.  A definition outside it would lose its arc and gain
    no copy: the scheduler is then free to hoist the next iteration's write of
@@ -4878,21 +4878,21 @@ lvx_lms_operand_tied_p (rtx_insn *insn, int useidx)
    So the predicate is the drain's own: an arc is droppable only where the
    range its definition HEADS is one the drain will copy back.  The
    colouring's names cannot be asked here -- it has not run -- which is what
-   lvx_lms_verify_liveout_split checks afterwards, so drop and verification
+   lms_verify_liveout_split checks afterwards, so drop and verification
    are bound over ONE set.  */
 
 static bool
-lvx_lms_liveout_arc_reconciled_p (const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_liveout_arc_reconciled_p (const auto_vec<lms_lrange_part *> &lr,
 				  unsigned q)
 {
   bool found = false;
 
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      lvx_lms_lrange_part *g = lr[k];
+      lms_lrange_part *g = lr[k];
 
       if (g->effects.is_empty ()
-	  || lvx_lms_lrange_root (lr, (int) k) != (int) k
+	  || lms_lrange_root (lr, (int) k) != (int) k
 	  || g->effects[0].insn != q)
 	continue;
       /* A range this instruction heads but the drain will not copy: the arc
@@ -4902,14 +4902,14 @@ lvx_lms_liveout_arc_reconciled_p (const auto_vec<lvx_lms_lrange_part *> &lr,
       /* The PIN is the only thing keeping this arc, so it is the one a
 	 preheader copy would remove.  The lever says what that would be worth;
 	 without the copy the pin is real.  */
-      if (g->use_first && !lvx_lms_usefirst_unpinned
-	  && !(lvx_lms_preheader_copy && (lvx_lms_ph_parts & 4)))
+      if (g->use_first && !lms_usefirst_unpinned
+	  && !(lms_preheader_copy && (lms_ph_parts & 4)))
 	return false;
 
       /* AND WILL THE RENAMING GIVE IT A NAME?  The colouring assigns the
-	 NAMES, which is what lvx_lms_verify_liveout_split's second test reads;
+	 NAMES, which is what lms_verify_liveout_split's second test reads;
 	 RENAMED is set by the hold guards and the noname paths, all of which live
-	 in lvx_lms_build_lranges -- a function taking neither sigma nor II, whose
+	 in lms_build_lranges -- a function taking neither sigma nor II, whose
 	 result the drop site has already built and is passing in here.  So that
 	 answer IS available at the decision, and withholding it makes the drop
 	 wider than the promise: nearly every loop refused at emission for this
@@ -4920,7 +4920,7 @@ lvx_lms_liveout_arc_reconciled_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 	 Keeping the arc is the whole remedy: the loop then schedules WITH the
 	 constraint, which is what it would have done had the drop never promised
 	 anything, instead of discarding a finished schedule.  */
-      if (lvx_lms_liveout_renamed_only && !g->renamed)
+      if (lms_liveout_renamed_only && !g->renamed)
         return false;
       found = true;
     }
@@ -4928,7 +4928,7 @@ lvx_lms_liveout_arc_reconciled_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 }
 
 static bool
-lvx_lms_liveout_arc_pinned_p (class loop *loop,
+lms_liveout_arc_pinned_p (class loop *loop,
 			      const auto_vec<rtx_insn *> &seq, unsigned q)
 {
   df_ref def;
@@ -4956,7 +4956,7 @@ lvx_lms_liveout_arc_pinned_p (class loop *loop,
    must be renamed, and no name of it may be its own regno.  */
 
 static bool
-lvx_lms_verify_liveout_split (const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_verify_liveout_split (const auto_vec<lms_lrange_part *> &lr,
 			      int *nbad_out)
 {
   int nbad = 0;
@@ -4964,10 +4964,10 @@ lvx_lms_verify_liveout_split (const auto_vec<lvx_lms_lrange_part *> &lr,
   *nbad_out = 0;
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      lvx_lms_lrange_part *g = lr[k];
+      lms_lrange_part *g = lr[k];
 
       if (g->effects.is_empty () || !g->exit_live
-	  || lvx_lms_lrange_root (lr, (int) k) != (int) k
+	  || lms_lrange_root (lr, (int) k) != (int) k
 	  || !g->effects[0].is_def)
 	continue;
       /* THE CHECK MUST MATCH THE DROP.  A USE_FIRST range keeps its arc -- its
@@ -4979,14 +4979,14 @@ lvx_lms_verify_liveout_split (const auto_vec<lvx_lms_lrange_part *> &lr,
       /* With the preheader copy a use-headed range is renamed like any other
 	 and the drop admits it, so it must be IN the set this verifier checks.  */
       if (g->use_first
-	  && !(lvx_lms_preheader_copy && (lvx_lms_ph_parts & 8)))
+	  && !(lms_preheader_copy && (lms_ph_parts & 8)))
 	continue;
       if (!g->renamed)
 	{
 	  nbad++;
 	  continue;
 	}
-      for (int j = 0; j < g->p2unroll && j < LVX_LMS_MAX_KUNROLL; j++)
+      for (int j = 0; j < g->p2unroll && j < LMS_MAX_KUNROLL; j++)
 	if (g->reg[j] == (int) g->regno)
 	  {
 	    nbad++;
@@ -5024,7 +5024,7 @@ lvx_lms_verify_liveout_split (const auto_vec<lvx_lms_lrange_part *> &lr,
    two or more iterations behind has no representation and is refused rather
    than approximated.  */
 
-struct lvx_lms_prop
+struct lms_prop
 {
   unsigned insn;		/* the reader, as an index into SEQ */
   int slot;			/* which operand of it */
@@ -5036,8 +5036,8 @@ struct lvx_lms_prop
 
 /* The entry for SLOT of insn I, or NULL if that operand was not propagated.  */
 
-static const lvx_lms_prop *
-lvx_lms_prop_lookup (const auto_vec<lvx_lms_prop> *prop, unsigned i, int slot)
+static const lms_prop *
+lms_prop_lookup (const auto_vec<lms_prop> *prop, unsigned i, int slot)
 {
   if (prop == NULL || slot < 0)
     return NULL;
@@ -5050,10 +5050,10 @@ lvx_lms_prop_lookup (const auto_vec<lvx_lms_prop> *prop, unsigned i, int slot)
 /* THE EXIT LIVENESS OF EACH BRANCH, CAPTURED BEFORE ANY MUTATION.
 
    For every jump in SEQ, the registers live on its out-of-loop successors.
-   lvx_lms_build_lranges needs this to decide which ranges are live out, and
+   lms_build_lranges needs this to decide which ranges are live out, and
    cannot compute it from `jbb->succs' at the point of use: that is correct
    on the probe path and a NULL dereference on the codegen one, where
-   lvx_lms_make_nodes has already created blocks and redirected edges, so a
+   lms_make_nodes has already created blocks and redirected edges, so a
    successor can be a block DF has never seen and `df_get_live_in' returns
    nothing at all.
 
@@ -5069,7 +5069,7 @@ lvx_lms_prop_lookup (const auto_vec<lvx_lms_prop> *prop, unsigned i, int slot)
    paths that bail out early.  */
 
 static void
-lvx_lms_capture_exit_live (const auto_vec<rtx_insn *> &seq,
+lms_capture_exit_live (const auto_vec<rtx_insn *> &seq,
 			   auto_vec<HARD_REG_SET> &xl)
 {
   xl.safe_grow_cleared (seq.length ());
@@ -5099,7 +5099,7 @@ lvx_lms_capture_exit_live (const auto_vec<rtx_insn *> &seq,
 	    if (bitmap_bit_p (lin, r))
 	      SET_HARD_REG_BIT (xl[i], r);
 	}
-      if (dump_file && lvx_lms_probe && JUMP_P (seq[i]))
+      if (dump_file && lms_probe && JUMP_P (seq[i]))
 	{
 	  fprintf (dump_file, ";; lvx cms:   XLIVE body %u uid=%d bb=%d:",
 		   i, INSN_UID (seq[i]), jbb->index);
@@ -5114,19 +5114,19 @@ lvx_lms_capture_exit_live (const auto_vec<rtx_insn *> &seq,
 /* Declared ahead of their definitions: the three operand lookups, which the
    build's unification passes need and which read the structure the build has
    just produced.  */
-static lvx_lms_lrange_part *lvx_lms_lrange_of (const auto_vec<lvx_lms_lrange_part *> &,
+static lms_lrange_part *lms_lrange_of (const auto_vec<lms_lrange_part *> &,
 					  unsigned, int, bool *,
 					  int * = NULL, int * = NULL);
-static lvx_lms_lrange_part *
-lvx_lms_lrange_def_of (const auto_vec<lvx_lms_lrange_part *> &, unsigned, unsigned);
-static lvx_lms_lrange_part *
-lvx_lms_lrange_use_of (const auto_vec<lvx_lms_lrange_part *> &, unsigned, unsigned);
+static lms_lrange_part *
+lms_lrange_def_of (const auto_vec<lms_lrange_part *> &, unsigned, unsigned);
+static lms_lrange_part *
+lms_lrange_use_of (const auto_vec<lms_lrange_part *> &, unsigned, unsigned);
 
 /* A LOOP-INVARIANT RANGE: every reference is a read, so the body never writes
    it and its value comes from outside the loop.  */
 
 static bool
-lvx_lms_lrange_invariant_p (const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_lrange_invariant_p (const auto_vec<lms_lrange_part *> &lr,
 			    int root)
 {
   bool any = false;
@@ -5134,7 +5134,7 @@ lvx_lms_lrange_invariant_p (const auto_vec<lvx_lms_lrange_part *> &lr,
   for (unsigned k = 0; k < lr.length (); k++)
     {
       if (lr[k]->effects.is_empty ()
-	  || lvx_lms_lrange_root (lr, (int) k) != root)
+	  || lms_lrange_root (lr, (int) k) != root)
 	continue;
       for (unsigned e = 0; e < lr[k]->effects.length (); e++)
 	{
@@ -5166,14 +5166,14 @@ lvx_lms_lrange_invariant_p (const auto_vec<lvx_lms_lrange_part *> &lr,
     for (unsigned k = 0; k < lr.length (); k++)
       {
 	if (lr[k]->effects.is_empty ()
-	    || lvx_lms_lrange_root (lr, (int) k) == root)
+	    || lms_lrange_root (lr, (int) k) == root)
 	  continue;
 	for (unsigned e = 0; e < lr[k]->effects.length (); e++)
 	  {
 	    unsigned base, top;
 
 	    if (!lr[k]->effects[e].is_def
-		|| lr[k]->effects[e].slot == LVX_LMS_SLOT_INDIRECT
+		|| lr[k]->effects[e].slot == LMS_SLOT_INDIRECT
 		|| MAX (lr[k]->effects[e].nregs, 1) <= 1)
 	      continue;
 	    base = lr[k]->regno + lr[k]->effects[e].offset;
@@ -5194,7 +5194,7 @@ lvx_lms_lrange_invariant_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 /* Mark a PART unrenameable and record why, first cause winning.  */
 
 static void
-lvx_lms_set_noname (lvx_lms_lrange_part *p, enum lvx_lms_noname_cause why)
+lms_set_noname (lms_lrange_part *p, enum lms_noname_cause why)
 {
   if (p->noname_why == LVX_NONAME_NONE)
     p->noname_why = (unsigned char) why;
@@ -5202,7 +5202,7 @@ lvx_lms_set_noname (lvx_lms_lrange_part *p, enum lvx_lms_noname_cause why)
 }
 
 static void
-lvx_lms_hold_range (const auto_vec<lvx_lms_lrange_part *> &lr, int root,
+lms_hold_range (const auto_vec<lms_lrange_part *> &lr, int root,
 		    int guard)
 {
   if (root < 0 || root >= (int) lr.length ())
@@ -5214,10 +5214,10 @@ lvx_lms_hold_range (const auto_vec<lvx_lms_lrange_part *> &lr, int root,
      in a loop then belong to a different range than the conflict and invite a
      wrong attribution.  INV keeps the distinction without suppressing
      anything.  */
-  if (lr[root]->renamed && dump_file && lvx_lms_probe)
-    lvx_lms_dump (";; lvx cms:   HELDBY guard=%d lr%d r%u+%d inv=%d\n", guard,
+  if (lr[root]->renamed && dump_file && lms_probe)
+    lms_dump (";; lvx cms:   HELDBY guard=%d lr%d r%u+%d inv=%d\n", guard,
 		  root, lr[root]->regno, lr[root]->nregs,
-		  lvx_lms_lrange_invariant_p (lr, root) ? 1 : 0);
+		  lms_lrange_invariant_p (lr, root) ? 1 : 0);
   lr[root]->renamed = false;
 }
 
@@ -5232,11 +5232,11 @@ lvx_lms_hold_range (const auto_vec<lvx_lms_lrange_part *> &lr, int root,
    fails BEFORE emission while one of them was in effect is analysed again
    without it, newest first, until it is the graph it had before.  A
    relaxation can then only help a loop, never cost it one.  */
-static bool lvx_lms_delayed_war_drop_on = true;
-static int lvx_lms_delayed_war_drops;
-static bool lvx_lms_wide_inside_on = true;
-static int lvx_lms_wide_inside_releases;
-static bool lvx_lms_retry_wanted;
+static bool lms_delayed_war_drop_on = true;
+static int lms_delayed_war_drops;
+static bool lms_wide_inside_on = true;
+static int lms_wide_inside_releases;
+static bool lms_retry_wanted;
 
 /* AN INTERVAL NO EMITTABLE MODEL EXISTS AT, SEARCHED PAST.
    The claim negotiation runs after the II search has settled, and when no
@@ -5249,23 +5249,23 @@ static bool lvx_lms_retry_wanted;
    again with the search starting one interval above the one that failed.
    LINEAR_RETRY_II is the interval the pass asks for, II_FLOOR the one the
    search starts at; both are zero outside a retry.  */
-static int lvx_lms_ii_floor;
-static int lvx_lms_linear_retry_ii;
-#define LVX_LMS_MAX_LINEAR_RETRIES 4
+static int lms_ii_floor;
+static int lms_linear_retry_ii;
+#define LMS_MAX_LINEAR_RETRIES 4
 
 static bool
-lvx_lms_relaxed_p (void)
+lms_relaxed_p (void)
 {
-  return ((lvx_lms_delayed_war_drop_on && lvx_lms_delayed_war_drops > 0)
-	  || (lvx_lms_wide_inside_on && lvx_lms_wide_inside_releases > 0));
+  return ((lms_delayed_war_drop_on && lms_delayed_war_drops > 0)
+	  || (lms_wide_inside_on && lms_wide_inside_releases > 0));
 }
 
 static void
-lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
-		       auto_vec<lvx_lms_lrange_part *> &lr, int *ntie_out,
+lms_build_lranges (const auto_vec<rtx_insn *> &seq,
+		       auto_vec<lms_lrange_part *> &lr, int *ntie_out,
 		       int *nunit_out, int *nheld_out, int *nwiden_out = NULL,
 		       const auto_vec<HARD_REG_SET> *pre_xlive = NULL,
-		       const auto_vec<lvx_lms_prop> *prop = NULL)
+		       const auto_vec<lms_prop> *prop = NULL)
 {
   int ntie = 0;
   /* References that CONTAIN an already-open range rather than sitting inside
@@ -5311,7 +5311,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	   lr5 r34 root=5 eff=1/0D,9/1U
 	   lr6 r35 root=6 eff=1/0D,9/1U
 
-	 and lvx_lms_verify_lranges, which counts the distinct ROOTS claiming
+	 and lms_verify_lranges, which counts the distinct ROOTS claiming
 	 each operand, reports four for one -- `dup', which refuses the loop:
 	 every body with a tuple reference, which is to say every vectorised
 	 body.
@@ -5344,7 +5344,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  int nr = ureg && REG_P (ureg) ? REG_NREGS (ureg) : 1;
 	  unsigned r = (ureg && REG_P (ureg)) ? REGNO (ureg)
 					      : DF_REF_REGNO (ref);
-	  lvx_lms_effect e = { i, lvx_lms_reg_index (PATTERN (seq[i]),
+	  lms_effect e = { i, lms_reg_index (PATTERN (seq[i]),
 						    DF_REF_LOC (ref)),
 			       nr, false, false };
 
@@ -5355,7 +5355,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	     The renaming then substitutes from that range with no special case at
 	     emission.  */
 	  {
-	    const lvx_lms_prop *pe = lvx_lms_prop_lookup (prop, i, e.slot);
+	    const lms_prop *pe = lms_prop_lookup (prop, i, e.slot);
 
 	    if (pe)
 	      r = pe->regno, e.delayed = pe->delayed;
@@ -5387,13 +5387,13 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		{
 		  if (nwiden)
 		    (*nwiden)++;
-		  lvx_lms_set_noname (lr[open[r]], LVX_NONAME_WIDEN);
+		  lms_set_noname (lr[open[r]], LVX_NONAME_WIDEN);
 		  e.offset = 0;
 		}
 	    }
 	  if (open[r] < 0)
 	    {
-	      lvx_lms_lrange_part *n = new lvx_lms_lrange_part ();
+	      lms_lrange_part *n = new lms_lrange_part ();
 	      n->regno = r;
 	      n->nregs = nr;
 	      /* USE_FIRST means the CYCLIC WRAP and nothing else, so the
@@ -5495,13 +5495,13 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	    }
 	  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
 	    {
-	      lvx_lms_effect e2;
+	      lms_effect e2;
 
 	      if (!TEST_HARD_REG_BIT (xlive, r) || !bitmap_bit_p (touched, r))
 		continue;
 	      if (open[r] < 0)
 		{
-		  lvx_lms_lrange_part *n = new lvx_lms_lrange_part ();
+		  lms_lrange_part *n = new lms_lrange_part ();
 		  n->regno = r;
 		  n->nregs = 1;
 		  n->use_first = false;
@@ -5527,7 +5527,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
 		for (unsigned q = 0; q < lr[open[r]]->effects.length (); q++)
 		  if (lr[open[r]]->effects[q].insn == i
-		      && lr[open[r]]->effects[q].slot == LVX_LMS_SLOT_INDIRECT)
+		      && lr[open[r]]->effects[q].slot == LMS_SLOT_INDIRECT)
 		    {
 		      had = true;
 		      break;
@@ -5536,12 +5536,12 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		  continue;
 	      }
 	      e2.insn = i;
-	      e2.slot = LVX_LMS_SLOT_INDIRECT;
+	      e2.slot = LMS_SLOT_INDIRECT;
 	      e2.nregs = MAX (lr[open[r]]->nregs, 1);
 	      e2.is_def = false;
 	      e2.delayed = false;
 	      lr[open[r]]->effects.safe_push (e2);
-	      if (dump_file && lvx_lms_probe)
+	      if (dump_file && lms_probe)
 		fprintf (dump_file, ";; lvx cms:   XIND body %u r%d -> lr%d"
 			 " (regno %u nregs %d effects %u)\n", i, r, open[r],
 			 lr[open[r]]->regno, lr[open[r]]->nregs,
@@ -5561,7 +5561,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  int nr = reg && REG_P (reg) ? REG_NREGS (reg) : 1;
 	  unsigned r = (reg && REG_P (reg)) ? REGNO (reg)
 					    : DF_REF_REGNO (ref);
-	  lvx_lms_effect e = { i, lvx_lms_reg_index (PATTERN (seq[i]),
+	  lms_effect e = { i, lms_reg_index (PATTERN (seq[i]),
 						    DF_REF_LOC (ref)),
 			       nr, true, false };
 	  bool nofull = false;
@@ -5603,7 +5603,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	      if (r < FIRST_PSEUDO_REGISTER)
 		{
 		  if (open[r] >= 0)
-		    lvx_lms_set_noname (lr[open[r]], LVX_NONAME_PARTIAL);
+		    lms_set_noname (lr[open[r]], LVX_NONAME_PARTIAL);
 		  nofull = true;	/* and the range it may OPEN below */
 		}
 	    }
@@ -5687,7 +5687,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		}
 	    }
 
-	  lvx_lms_lrange_part *n = new lvx_lms_lrange_part ();
+	  lms_lrange_part *n = new lms_lrange_part ();
 	  n->regno = r;
 	  n->nregs = nr;
 	  n->use_first = false;
@@ -5700,7 +5700,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  n->noname = false;
 	  n->noname_why = LVX_NONAME_NONE;
 	  if (nofull)
-	    lvx_lms_set_noname (n, LVX_NONAME_PARTIAL);
+	    lms_set_noname (n, LVX_NONAME_PARTIAL);
 	  n->p2unroll = 1;
 	  n->ec = false;
 	  n->capped = false;
@@ -5717,7 +5717,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		     ranges in one live range -- the operand is read and written
 		     in place, so one register has to serve both.  */
 		  lr[open[r]]->effects.ordered_remove (q);
-		  lvx_lms_lrange_union (lr, n, lr[open[r]]);
+		  lms_lrange_union (lr, n, lr[open[r]]);
 		  break;
 		}
 	  open[r] = (int) lr.length () - 1;
@@ -5765,7 +5765,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
       for (unsigned e = 0; e < lr[first]->effects.length (); e++)
 	{
-	  lvx_lms_effect d = lr[first]->effects[e];
+	  lms_effect d = lr[first]->effects[e];
 	  d.delayed = true;
 	  lr[last]->effects.safe_push (d);
 	}
@@ -5784,8 +5784,8 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	 through the normalisation reports a cause.  First wins here too: if
 	 LAST already has a cause it keeps it, since that one fired earlier.  */
       if (lr[first]->noname)
-	lvx_lms_set_noname (lr[last],
-			    (enum lvx_lms_noname_cause) lr[first]->noname_why);
+	lms_set_noname (lr[last],
+			    (enum lms_noname_cause) lr[first]->noname_why);
       lr[first]->effects.truncate (0);
     }
 
@@ -5814,7 +5814,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      the second read what the first wrote, the RAW arc between them already
      serialises them within the iteration, and across iterations the names
      differ whenever the union expands.  Where it does not expand the
-     anti-dependence is the one lvx_lms_verify_antidep checks.  */
+     anti-dependence is the one lms_verify_antidep checks.  */
   for (unsigned i = 0; i < seq.length (); i++)
     {
       rtx set = single_set (seq[i]);
@@ -5847,13 +5847,13 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
       /* The matched operand is the input this destination must equal.  */
       {
 	rtx u = recog_data.operand[m];
-	lvx_lms_lrange_part *gd, *gu;
+	lms_lrange_part *gd, *gu;
 
 	if (!u || !REG_P (u) || REGNO (u) >= FIRST_PSEUDO_REGISTER)
 	  continue;
-	gd = lvx_lms_lrange_def_of (lr, i, REGNO (SET_DEST (set)));
-	gu = lvx_lms_lrange_use_of (lr, i, REGNO (u));
-	if (lvx_lms_lrange_union (lr, gd, gu))
+	gd = lms_lrange_def_of (lr, i, REGNO (SET_DEST (set)));
+	gu = lms_lrange_use_of (lr, i, REGNO (u));
+	if (lms_lrange_union (lr, gd, gu))
 	  ntie++;
       }
     }
@@ -5870,7 +5870,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      kept arcs that join distinct live ranges are precisely the arcs that did
      not need to be kept.  The partition here is built from the body alone --
      the walk, the read-modify-write operands and the tie pass, none of which
-     need a schedule -- so lvx_lms_build_graph can consult it while it decides
+     need a schedule -- so lms_build_graph can consult it while it decides
      which anti-dependences to keep, and the invariant holds by construction.
      That ordering is the reference's too: unfold_igraph_make_ranges runs
      before scheduling and unfold_igraph_set_range_dates after it.  */
@@ -5887,7 +5887,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
       if (lr[k]->effects.is_empty ())
 	continue;
-      root = lvx_lms_lrange_root (lr, (int) k);
+      root = lms_lrange_root (lr, (int) k);
       if ((int) k == root)
 	continue;
       /* A UNION ACROSS DIFFERENT BASES IS NOT RENAMEABLE.
@@ -5898,14 +5898,14 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	 would do; until the case is shown to occur it is held, which is
 	 sound, and NWIDEN-style counting is what would show it.  */
       if (lr[k]->regno != lr[root]->regno)
-	lvx_lms_set_noname (lr[k], LVX_NONAME_REBASE);
+	lms_set_noname (lr[k], LVX_NONAME_REBASE);
       lr[root]->nregs = MAX (lr[root]->nregs, lr[k]->nregs);
       lr[root]->use_first |= lr[k]->use_first;
     }
   for (unsigned k = 0; k < lr.length (); k++)
     {
       int root = lr[k]->effects.is_empty () ? (int) k
-		 : lvx_lms_lrange_root (lr, (int) k);
+		 : lms_lrange_root (lr, (int) k);
 
       lr[root]->renamed = true;
     }
@@ -5926,18 +5926,18 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	   run before the optimistic reset -- the widening fallback, the
 	   different-bases union, and the partial or predicated write -- set
 	   `noname' on the part and have it applied to the root here, so they never
-	   pass through lvx_lms_hold_range and would otherwise never name
+	   pass through lms_hold_range and would otherwise never name
 	   themselves.  The report carries the recorded cause, so a range held THIS
 	   way is distinguishable from one held by a numbered guard, which is what
 	   the antidep refusals need.  */
-	int rt = lvx_lms_lrange_root (lr, (int) k);
+	int rt = lms_lrange_root (lr, (int) k);
 
-	if (lr[rt]->renamed && dump_file && lvx_lms_probe)
-	  lvx_lms_dump (";; lvx cms:   HELDBY guard=8 lr%d r%u+%d inv=%d"
+	if (lr[rt]->renamed && dump_file && lms_probe)
+	  lms_dump (";; lvx cms:   HELDBY guard=8 lr%d r%u+%d inv=%d"
 			" noname=%s (on part lr%u)\n", rt, lr[rt]->regno,
 			lr[rt]->nregs,
-			lvx_lms_lrange_invariant_p (lr, rt) ? 1 : 0,
-			lvx_lms_noname_cause_name[lr[k]->noname_why
+			lms_lrange_invariant_p (lr, rt) ? 1 : 0,
+			lms_noname_cause_name[lr[k]->noname_why
 						  < 4 ? lr[k]->noname_why : 0],
 			k);
 	lr[rt]->renamed = false;
@@ -5976,9 +5976,9 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
   for (unsigned k = 0; k < lr.length (); k++)
     if (!lr[k]->effects.is_empty () && !lr[k]->effects[0].is_def)
       {
-	int rt = lvx_lms_lrange_root (lr, (int) k);
+	int rt = lms_lrange_root (lr, (int) k);
 
-	lvx_lms_hold_range (lr, rt, 3);
+	lms_hold_range (lr, rt, 3);
       }
 
   /* MULTI-REGISTER OPERANDS: THE FALLBACK.
@@ -6005,7 +6005,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
       if (lr[k]->effects.is_empty ())
 	continue;
-      root = lvx_lms_lrange_root (lr, (int) k);
+      root = lms_lrange_root (lr, (int) k);
       /* AN ALIGNED SUB-RANGE OF THE ROOT'S SPAN, not "all the same width": an
 	 effect carries its offset, so a narrower reference is renameable --
 	 reg[index] + offset at its own width -- and only a reference that leaves
@@ -6017,11 +6017,11 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  int off = lr[k]->effects[e].offset;
 	  int w = MAX (lr[k]->effects[e].nregs, 1);
 
-	  if (lr[k]->effects[e].slot == LVX_LMS_SLOT_INDIRECT)
+	  if (lr[k]->effects[e].slot == LMS_SLOT_INDIRECT)
 	    continue;		/* no operand, nothing to substitute */
 	  if (off < 0 || off + w > MAX (lr[root]->nregs, 1) || off % w != 0)
 	    {
-	      lvx_lms_hold_range (lr, root, 4);
+	      lms_hold_range (lr, root, 4);
 	      break;
 	    }
 	}
@@ -6037,8 +6037,8 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
 	  if (lr[b]->effects.is_empty ())
 	    continue;
-	  ra = lvx_lms_lrange_root (lr, (int) a);
-	  rb = lvx_lms_lrange_root (lr, (int) b);
+	  ra = lms_lrange_root (lr, (int) a);
+	  rb = lms_lrange_root (lr, (int) b);
 	  if (ra == rb)
 	    continue;
 	  alo = lr[a]->regno;
@@ -6063,8 +6063,8 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		 writes anything -- and sound when both are invariant, for the same
 		 reason: each copy reads the incoming storage, so the two still agree
 		 about the value they came from.  */
-	      lvx_lms_hold_range (lr, ra, 5);
-	      lvx_lms_hold_range (lr, rb, 5);
+	      lms_hold_range (lr, ra, 5);
+	      lms_hold_range (lr, rb, 5);
 	    }
 	}
     }
@@ -6100,13 +6100,13 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  bool inside;
 	  int rk;
 
-	  if (lr[k]->effects[e].slot == LVX_LMS_SLOT_INDIRECT)
+	  if (lr[k]->effects[e].slot == LMS_SLOT_INDIRECT)
 	    continue;
 	  if (MAX (lr[k]->effects[e].nregs, 1) <= 1)
 	    continue;
 	  base = lr[k]->regno + lr[k]->effects[e].offset;
 	  top = base + MAX (lr[k]->effects[e].nregs, 1);
-	  rk = lvx_lms_lrange_root (lr, (int) k);
+	  rk = lms_lrange_root (lr, (int) k);
 	  /* A REFERENCE INSIDE ITS OWN RANGE'S SPAN REACHES NOTHING NEW.  This
 	     guard exists for a reference WIDER than the range it is attached to,
 	     whose other words nothing accounts.  One that lies within
@@ -6120,7 +6120,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	     ordered before the next iteration's load, a circuit of a dozen or more
 	     cycles on every vectorized streaming loop.  Counted, because renaming
 	     them costs registers and the loop may then find no colourable kernel;
-	     see lvx_lms_wide_inside_on.  */
+	     see lms_wide_inside_on.  */
 	  inside = (base >= lr[k]->regno
 		    && top <= lr[k]->regno + MAX (lr[k]->nregs, 1));
 	  for (unsigned j = 0; j < lr.length (); j++)
@@ -6130,28 +6130,28 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
 	      if (j == k || lr[j]->effects.is_empty ())
 		continue;
-	      rj = lvx_lms_lrange_root (lr, (int) j);
+	      rj = lms_lrange_root (lr, (int) j);
 	      if (rj == rk)
 		continue;
 	      jlo = lr[j]->regno;
 	      jhi = jlo + MAX (lr[j]->nregs, 1);
-	      if (jlo < top && base < jhi && inside && lvx_lms_wide_inside_on)
+	      if (jlo < top && base < jhi && inside && lms_wide_inside_on)
 		{
-		  lvx_lms_wide_inside_releases++;
+		  lms_wide_inside_releases++;
 		  continue;
 		}
 	      if (jlo < top && base < jhi)
 		{
-		  if (dump_file && lvx_lms_probe
-		      && lvx_lms_lrange_invariant_p (lr, rj))
-		    lvx_lms_dump (";; lvx cms:   WIDEREACH lr%d r%u+%d held by"
+		  if (dump_file && lms_probe
+		      && lms_lrange_invariant_p (lr, rj))
+		    lms_dump (";; lvx cms:   WIDEREACH lr%d r%u+%d held by"
 				  " lr%u's effect insn=%u nregs=%d %s\n", rj,
 				  lr[rj]->regno, lr[rj]->nregs, k,
 				  lr[k]->effects[e].insn,
 				  lr[k]->effects[e].nregs,
 				  lr[k]->effects[e].is_def ? "DEF" : "read");
-		  lvx_lms_hold_range (lr, rj, 6);
-		  lvx_lms_hold_range (lr, rk, 6);
+		  lms_hold_range (lr, rj, 6);
+		  lms_hold_range (lr, rk, 6);
 		}
 	    }
 	}
@@ -6194,7 +6194,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  for (unsigned e = 0; e < lr[k]->effects.length (); e++)
 	    if (lr[k]->effects[e].insn == i)
 	      {
-		lvx_lms_hold_range (lr, lvx_lms_lrange_root (lr, (int) k), 7);
+		lms_hold_range (lr, lms_lrange_root (lr, (int) k), 7);
 		break;
 	      }
 	}
@@ -6210,7 +6210,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
       for (unsigned k = 0; k < lr.length (); k++)
 	if (!lr[k]->effects.is_empty ()
-	    && lvx_lms_lrange_root (lr, (int) k) == (int) k)
+	    && lms_lrange_root (lr, (int) k) == (int) k)
 	  {
 	    nunit++;
 	    if (!lr[k]->renamed)
@@ -6226,7 +6226,7 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 /* THE DATES, WHICH NEED A SCHEDULE.
 
    Split from the structural build because the structure must exist BEFORE the
-   graph is finished -- lvx_lms_build_graph consults the live range partition to
+   graph is finished -- lms_build_graph consults the live range partition to
    decide which anti-dependences to keep -- while the dates cannot exist until
    SIGMA does.  The reference splits it the same way, and at the same seam:
    unfold_igraph_make_ranges then unfold_igraph_set_range_dates.
@@ -6241,13 +6241,13 @@ lvx_lms_build_lranges (const auto_vec<rtx_insn *> &seq,
    once from the root's span.  */
 
 static void
-lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
-			  auto_vec<lvx_lms_lrange_part *> &lr,
+lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
+			  auto_vec<lms_lrange_part *> &lr,
 			  const auto_vec<int> &sigma, int ii, bitmap liveout)
 {
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      lvx_lms_lrange_part *g = lr[k];
+      lms_lrange_part *g = lr[k];
       bool first = true;
 
       g->first_date = g->last_date = 0;
@@ -6285,7 +6285,7 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	 thing this structure exists to tell apart -- so an intra-iteration range
 	 sharing a register with the loop-carried one would be flagged with it.
 
-	 lvx_lms_build_lranges sets it instead, from the branch's INDIRECT
+	 lms_build_lranges sets it instead, from the branch's INDIRECT
 	 USES: the range that has one is the range live on the exit edge, by
 	 the same rule that keys every other reference to its range.  That is
 	 a structural answer, not a predicate over the side, and it needs no
@@ -6305,13 +6305,13 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 
       if (lr[k]->effects.is_empty ())
 	continue;
-      root = lvx_lms_lrange_root (lr, (int) k);
+      root = lms_lrange_root (lr, (int) k);
       if (root == (int) k)
 	continue;
       /* The root is the LATEST part of its union, which is what makes
 	 `lr[root]->effects[0]' the definition that heads the live range for the
 	 three consumers that read it.  Asserted rather than trusted, because
-	 union-find states no order and lvx_lms_lrange_union is what imposes
+	 union-find states no order and lms_lrange_union is what imposes
 	 one.  */
       gcc_assert (root > (int) k);
       lr[root]->first_date = MIN (lr[root]->first_date, lr[k]->first_date);
@@ -6351,9 +6351,9 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
     for (unsigned k = 0; k < lr.length (); k++)
       {
 	lr[k]->occ_last = lr[k]->last_date;
-	if (lvx_lms_exit_live_span
+	if (lms_exit_live_span
 	    && !lr[k]->effects.is_empty ()
-	    && lvx_lms_lrange_root (lr, (int) k) == (int) k
+	    && lms_lrange_root (lr, (int) k) == (int) k
 	    && lr[k]->exit_live)
 	  lr[k]->occ_last = MAX (lr[k]->last_date, endd);
       }
@@ -6368,7 +6368,7 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
   for (unsigned k = 0; k < lr.length (); k++)
     {
       int root = lr[k]->effects.is_empty () ? (int) k
-		 : lvx_lms_lrange_root (lr, (int) k);
+		 : lms_lrange_root (lr, (int) k);
       /* PROVISIONAL, AND READ ONLY BY THE DUMP.  The colouring
 	 overwrites P2UNROLL with its own degree, and every functional read --
 	 the index computation, the invariant check -- happens after that.  So
@@ -6378,7 +6378,7 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	 same ec anyway, so the two never disagree in the direction that
 	 matters.  */
       int life = (lr[root]->last_date - lr[root]->first_date
-		  + (lvx_lms_lrange_ec_p (seq, lr[root]) ? 1 : 0));
+		  + (lms_lrange_ec_p (seq, lr[root]) ? 1 : 0));
       int need = ii > 0 ? (life + ii - 1) / ii : 1;
       int p2 = 1;
 
@@ -6399,7 +6399,7 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	for (unsigned q = 0; q < lr.length () && ok; q++)
 	  {
 	    if (lr[q]->effects.is_empty ()
-		|| lvx_lms_lrange_root (lr, (int) q) != root)
+		|| lms_lrange_root (lr, (int) q) != root)
 	      continue;
 	    for (unsigned e = 0; e < lr[q]->effects.length () && ok; e++)
 	      {
@@ -6423,13 +6423,13 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 
       if (!lr[root]->renamed)
 	need = 1;
-      while (p2 < need && p2 < LVX_LMS_MAX_KUNROLL)
+      while (p2 < need && p2 < LMS_MAX_KUNROLL)
 	p2 <<= 1;
       lr[k]->p2unroll = MAX (p2, 1);
       lr[k]->use_first = lr[root]->use_first;
       lr[k]->first_date = lr[root]->first_date;
       lr[k]->last_date = lr[root]->last_date;
-      for (int x = 0; x < LVX_LMS_MAX_KUNROLL; x++)
+      for (int x = 0; x < LMS_MAX_KUNROLL; x++)
 	lr[k]->reg[x] = (int) lr[k]->regno;
     }
 }
@@ -6438,28 +6438,28 @@ lvx_lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
    what the structure IS, which is what a wrong answer needs.  */
 
 static void
-lvx_lms_dump_lranges (const auto_vec<rtx_insn *> &seq,
-		      const auto_vec<lvx_lms_lrange_part *> &lr, const char *tag)
+lms_dump_lranges (const auto_vec<rtx_insn *> &seq,
+		      const auto_vec<lms_lrange_part *> &lr, const char *tag)
 {
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      lvx_lms_lrange_part *g = lr[k];
+      lms_lrange_part *g = lr[k];
 
       if (g->effects.is_empty ())
 	continue;
-      lvx_lms_dump (";; lvx cms:   %s lr%u r%u+%d root=%d p2=%d uf=%d"
+      lms_dump (";; lvx cms:   %s lr%u r%u+%d root=%d p2=%d uf=%d"
 		    " ren=%d xl=%d [%d,%d] regs=", tag, k, g->regno,
-		    g->nregs, lvx_lms_lrange_root (lr, (int) k), g->p2unroll,
+		    g->nregs, lms_lrange_root (lr, (int) k), g->p2unroll,
 		    g->use_first ? 1 : 0, g->renamed ? 1 : 0,
 		    g->exit_live ? 1 : 0, g->first_date, g->last_date);
-      for (int j = 0; j < g->p2unroll && j < LVX_LMS_MAX_KUNROLL; j++)
-	lvx_lms_dump ("%sr%d", j ? "," : "", g->reg[j]);
-      lvx_lms_dump (" eff=");
+      for (int j = 0; j < g->p2unroll && j < LMS_MAX_KUNROLL; j++)
+	lms_dump ("%sr%d", j ? "," : "", g->reg[j]);
+      lms_dump (" eff=");
       for (unsigned e = 0; e < g->effects.length (); e++)
-	lvx_lms_dump ("%s%u/%d%s%s", e ? "," : "", g->effects[e].insn,
+	lms_dump ("%s%u/%d%s%s", e ? "," : "", g->effects[e].insn,
 		      g->effects[e].slot, g->effects[e].is_def ? "D" : "U",
 		      g->effects[e].delayed ? "~" : "");
-      lvx_lms_dump ("\n");
+      lms_dump ("\n");
     }
   (void) seq;
 }
@@ -6479,7 +6479,7 @@ lvx_lms_dump_lranges (const auto_vec<rtx_insn *> &seq,
    UNFOLD_EFFECT_FLAG_ALIASED states for the unfold's effects.  */
 
 static int
-lvx_lms_lrange_overlaps (const auto_vec<lvx_lms_lrange_part *> &lr)
+lms_lrange_overlaps (const auto_vec<lms_lrange_part *> &lr)
 {
   int bad = 0;
 
@@ -6493,8 +6493,8 @@ lvx_lms_lrange_overlaps (const auto_vec<lvx_lms_lrange_part *> &lr)
 
 	  if (lr[b]->effects.is_empty ())
 	    continue;
-	  if (lvx_lms_lrange_root (lr, (int) a)
-	      == lvx_lms_lrange_root (lr, (int) b))
+	  if (lms_lrange_root (lr, (int) a)
+	      == lms_lrange_root (lr, (int) b))
 	    continue;		/* one live range, one stack: consistent */
 	  alo = lr[a]->regno;
 	  ahi = alo + MAX (lr[a]->nregs, 1);
@@ -6509,7 +6509,7 @@ lvx_lms_lrange_overlaps (const auto_vec<lvx_lms_lrange_part *> &lr)
 
 /* THE ANTI-DEPENDENCES THE GRAPH DROPPED, CHECKED AGAINST THE ASSIGNMENT.
 
-   lvx_lms_antidep_real_p drops a register WAR or WAW arc whenever the two
+   lms_antidep_real_p drops a register WAR or WAW arc whenever the two
    references belong to different live ranges and at least one of them is renamed,
    on the assumption that modulo expansion separates them.  That assumption is
    about the FINAL assignment -- which register each of a live range's names
@@ -6520,12 +6520,12 @@ lvx_lms_lrange_overlaps (const auto_vec<lvx_lms_lrange_part *> &lr)
    then no WAR or WAW between two live ranges can exist to be violated -- the
    second reference simply is not using the first's storage.  So this rebuilds
    the occupancy from SIGMA and the assigned stacks and counts occupants per
-   (cycle, register), the same shape as lvx_lms_verify_rename and for the same
+   (cycle, register), the same shape as lms_verify_rename and for the same
    reason: the colouring decided interference from a model it built itself, so
    a bug in that model cannot be caught by the colouring.
 
    WHAT IT MUST COVER THAT THE COLOURING DOES NOT.  A HELD live range is not in
-   the interference graph at all -- lvx_lms_colour_lranges skips every root
+   the interference graph at all -- lms_colour_lranges skips every root
    that is not renamed -- so its register is invisible there and is kept out of
    AVAIL instead.  Here it is given an occupancy of its own, so a renamed name
    landing on it is caught rather than assumed away.
@@ -6540,8 +6540,8 @@ lvx_lms_lrange_overlaps (const auto_vec<lvx_lms_lrange_part *> &lr)
    know which two live ranges to reinstate an arc between.  */
 
 static bool
-lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
-			   const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
+			   const auto_vec<lms_lrange_part *> &lr,
 			   int ii, int lo, int kunroll, int *nconf_out,
 			   int *first_a, int *first_b, int *first_reg,
 			   int *first_cycle, int *nheld_out, int *ninv_out,
@@ -6558,7 +6558,7 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
 
   *nconf_out = *nheld_out = *ninv_out = *nocc_out = 0;
   *first_a = *first_b = *first_reg = *first_cycle = -1;
-  if (ii <= 0 || kunroll <= 0 || per > LVX_LMS_IG_MAX_PERIOD)
+  if (ii <= 0 || kunroll <= 0 || per > LMS_IG_MAX_PERIOD)
     return true;		/* not modelled: the caller's other gates */
 
   /* OCC[cycle][reg] is the live range root holding that register then, or -1.  */
@@ -6569,12 +6569,12 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
 
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      lvx_lms_lrange_part *g = lr[k];
+      lms_lrange_part *g = lr[k];
       int root, ec, d, life, nr;
 
       if (g->effects.is_empty ())
 	continue;
-      root = lvx_lms_lrange_root (lr, (int) k);
+      root = lms_lrange_root (lr, (int) k);
       if (root != (int) k)
 	continue;		/* one live range, one occupancy */
       nr = MAX (g->nregs, 1);
@@ -6668,7 +6668,7 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
 
       /* THE SAME-LIVE RANGE DROP, CHECKED.
 
-	 lvx_lms_antidep_real_p drops a WAR or WAW between two references of
+	 lms_antidep_real_p drops a WAR or WAW between two references of
 	 ONE live range at OMEGA > 0 on the grounds that the expansion separates
 	 the instances.  The occupancy test below cannot see that: it compares
 	 pairs of DIFFERENT live ranges, and one live range on its own register is
@@ -6686,7 +6686,7 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
 	     P2UNROLL is derived from LIFE to satisfy exactly this, so no
 	     input can break it -- unless the derivation was abandoned, which
 	     happens in one place only: a range needing more names than
-	     LVX_LMS_MAX_KUNROLL has its degree capped, and says so.  That
+	     LMS_MAX_KUNROLL has its degree capped, and says so.  That
 	     case is a capacity limit an input can reach and is refused
 	     below; every other way of arriving here is a bug, and refusing
 	     the loop would hide it behind a silently unpipelined loop.  */
@@ -6703,7 +6703,7 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
 
       /* Name J carries the copies congruent to J modulo P2UNROLL, which is
 	 exact because P2UNROLL divides KUNROLL.  */
-      for (int j = 0; j < g->p2unroll && j < LVX_LMS_MAX_KUNROLL; j++)
+      for (int j = 0; j < g->p2unroll && j < LMS_MAX_KUNROLL; j++)
 	for (int cp = j; cp < kunroll; cp += g->p2unroll)
 	  for (int t = 0; t < life; t++)
 	    {
@@ -6749,8 +6749,8 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
    respects.  So the drop is counted per loop, and a loop that fails in
    either way BEFORE anything is emitted is analysed once more with the drop
    disabled, which is the graph it had before.  The drop can then only help a
-   loop, never cost it one.  The state is declared with lvx_lms_relaxed_p,
-   before lvx_lms_build_lranges, which has a relaxation of its own.  */
+   loop, never cost it one.  The state is declared with lms_relaxed_p,
+   before lms_build_lranges, which has a relaxation of its own.  */
 
 /* IS A REGISTER ANTI-DEPENDENCE WORTH KEEPING?
 
@@ -6776,7 +6776,7 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
        it, because the preheader wrote it, and name 0 comes round every
        P2UNROLL iterations.)
      - one live range that is renamed: dropped here, and whether the expansion
-       really separated it is what lvx_lms_verify_antidep asks of the chosen
+       really separated it is what lms_verify_antidep asks of the chosen
        SIGMA and the chosen P2 -- the condition being life < p2 * II, which
        p2 = ceil (life / II) gives, so only a live range that came out at p2 = 1
        can fail it.
@@ -6792,7 +6792,7 @@ lvx_lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
    An unresolvable reference keeps the arc.  */
 
 static bool
-lvx_lms_lrange_keeps_regno_p (const auto_vec<lvx_lms_lrange_part *> &lr, int root)
+lms_lrange_keeps_regno_p (const auto_vec<lms_lrange_part *> &lr, int root)
 {
   /* USE_FIRST keeps its register only because name 0 is pinned to it.  The
      preheader copy removes the pin, so a renamed use-headed range then keeps
@@ -6800,12 +6800,12 @@ lvx_lms_lrange_keeps_regno_p (const auto_vec<lvx_lms_lrange_part *> &lr, int roo
      renamed range's.  */
   return !lr[root]->renamed
 	 || (lr[root]->use_first
-	     && !(lvx_lms_preheader_copy && (lvx_lms_ph_parts & 2)));
+	     && !(lms_preheader_copy && (lms_ph_parts & 2)));
 }
 
 static bool
-lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
-			lvx_lms_lrange_part *ga, lvx_lms_lrange_part *gb,
+lms_antidep_real_p (const auto_vec<lms_lrange_part *> &lr,
+			lms_lrange_part *ga, lms_lrange_part *gb,
 			int *why /* [3]: unresolved, one live range, both keep */,
 			HOST_WIDE_INT omega, unsigned ia = ~0u,
 			unsigned ib = ~0u, bool src_is_def = false)
@@ -6817,8 +6817,8 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
       why[0]++;
       return true;
     }
-  ra = lvx_lms_lrange_root (lr, ga->self);
-  rb = lvx_lms_lrange_root (lr, gb->self);
+  ra = lms_lrange_root (lr, ga->self);
+  rb = lms_lrange_root (lr, gb->self);
   if (ra == rb)
     {
       /* THE EXPANSION SEPARATES ITERATIONS, NOT A SINGLE ITERATION'S OWN
@@ -6855,7 +6855,7 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 	 admitted here: OMEGA 0, the source delayed and the destination not.
 	 Every other disagreement is decided below, and the drop is verified
 	 like every same-range drop, by LIFE <= P2UNROLL * II in
-	 lvx_lms_verify_lr_antidep.  */
+	 lms_verify_lr_antidep.  */
       if (omega == 0)
 	{
 	  bool da = false, db = false, ha = false, hb = false;
@@ -6870,16 +6870,16 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 		    && lr[ra]->effects[e].is_def)
 		  db = lr[ra]->effects[e].delayed, hb = true;
 	      }
-	  if (lvx_lms_delayed_war_drop_on
+	  if (lms_delayed_war_drop_on
 	      && ha && hb && da && !db && lr[ra]->renamed)
 	    {
-	      lvx_lms_delayed_war_drops++;
+	      lms_delayed_war_drops++;
 	      return false;
 	    }
 	  return true;
 	}
       /* The expansion separates them, which is CHECKED rather than assumed:
-	 lvx_lms_verify_lr_antidep requires LIFE <= P2UNROLL * II for every
+	 lms_verify_lr_antidep requires LIFE <= P2UNROLL * II for every
 	 renamed live range, and that inequality is exactly the statement that
 	 instance I's range ends before instance I + P2UNROLL reuses its
 	 register.
@@ -6972,14 +6972,14 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
      THE DEGREE IS A CONSEQUENCE, NOT A PRECONDITION, which is what makes this
      sound without knowing P2UNROLL here.  Dropping the arc lets the earlier
      reference slip past the later write; the range's interval then WIDENS to
-     cover it, LVX_LMS_SET_LRANGE_DATES measures that on the schedule the drop
+     cover it, LMS_SET_LRANGE_DATES measures that on the schedule the drop
      produced, and `ceil (life / II)' yields the second name by itself.  The
      invariant `life <= p2unroll * II' is checked afterwards rather than
      assumed, so the obligation is verified where it is discharged.
 
      USE_FIRST IS NOT AN EXCEPTION on the destination side.  `Both ends keep
-     their architected register', with lvx_lms_lrange_keeps_regno_p =
-     `!renamed || use_first', answers the question lvx_lms_lrange_reserved
+     their architected register', with lms_lrange_keeps_regno_p =
+     `!renamed || use_first', answers the question lms_lrange_reserved
      asks -- which registers the colouring may FREE -- and there USE_FIRST
      matters because name 0 is pinned to what the preheader wrote.  It is the
      wrong question here: name 0 being pinned does not stop names 1..p2-1
@@ -6989,7 +6989,7 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 
      The source side is the other question: if the READER has been moved to
      a different register, the arc is equally spurious.  */
-  if (!lvx_lms_lrange_keeps_regno_p (lr, ra))
+  if (!lms_lrange_keeps_regno_p (lr, ra))
     return false;
   if (lr[rb]->renamed && !lr[rb]->effects.is_empty ()
       && lr[rb]->effects[0].is_def)
@@ -7000,7 +7000,7 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
 
 /* THE REGISTERS A LOOP COULD BORROW, AND WHAT BORROWING ONE COSTS.
 
-   lvx_lms_lrange_reserved below excludes from the pool every register live
+   lms_lrange_reserved below excludes from the pool every register live
    into the header, unconditionally.  Such a register holds a value some
    consumer after the loop still wants, so the kernel may not use it as
    scratch -- but a register the BODY NEVER MENTIONS could be lent to the
@@ -7023,7 +7023,7 @@ lvx_lms_antidep_real_p (const auto_vec<lvx_lms_lrange_part *> &lr,
    range the colouring does not rewrite and must not be lent.  */
 
 static void
-lvx_lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
+lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
 			 HARD_REG_SET *out)
 {
   HARD_REG_SET touched;
@@ -7087,7 +7087,7 @@ lvx_lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
    rewrites -- def-headed, so it has a stack of names, and not USE_FIRST, whose
    name 0 is pinned to this very register because the preheader wrote it.
 
-   Counting definitions, as the value path's lvx_lms_reserved_regs does, is
+   Counting definitions, as the value path's lms_reserved_regs does, is
    not enough: a register that holds a renamed value AND is the base of a
    store, the base defined in the preheader, has no body definition for the
    count to see.  In the range model that read opens a def-less range on the
@@ -7095,8 +7095,8 @@ lvx_lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
    freeable.  */
 
 static void
-lvx_lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
-			 const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
+			 const auto_vec<lms_lrange_part *> &lr,
 			 bitmap livein, HARD_REG_SET *reserved,
 			 int *pool_out = NULL)
 {
@@ -7124,8 +7124,8 @@ lvx_lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
      by guards the emission has not produced yet, so no liveness problem can
      hold it; it is held here, and in HARD so that the freeing below cannot
      release it.  */
-  if (lvx_lms_unfold_limitreg >= 0)
-    SET_HARD_REG_BIT (*reserved, lvx_lms_unfold_limitreg);
+  if (lms_unfold_limitreg >= 0)
+    SET_HARD_REG_BIT (*reserved, lms_unfold_limitreg);
   hard = *reserved;
 
   for (unsigned i = 0; i < seq.length (); i++)
@@ -7141,7 +7141,7 @@ lvx_lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
 
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      lvx_lms_lrange_part *g = lr[k];
+      lms_lrange_part *g = lr[k];
       bool rewritten;
 
       if (g->effects.is_empty ())
@@ -7150,8 +7150,8 @@ lvx_lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
 	 a range whose union is held keeps its register, and so does a
 	 USE_FIRST live range, whose name 0 is pinned to this very register
 	 because the preheader wrote it.  */
-      rewritten = lr[lvx_lms_lrange_root (lr, (int) k)]->renamed
-		  && !lr[lvx_lms_lrange_root (lr, (int) k)]->use_first;
+      rewritten = lr[lms_lrange_root (lr, (int) k)]->renamed
+		  && !lr[lms_lrange_root (lr, (int) k)]->use_first;
       for (int w = 0; w < MAX (g->nregs, 1); w++)
 	if (g->regno + w < FIRST_PSEUDO_REGISTER)
 	  {
@@ -7192,7 +7192,7 @@ lvx_lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
 
 /* COLOUR THE RANGES AND FILL THEIR REG[] STACKS.
 
-   lvx_lms_colour takes parallel arrays in which one entry is a live range
+   lms_colour takes parallel arrays in which one entry is a live range
    rather than a value (one definition that something reads, identified by
    the register RA gave it) or a tie class merging the values a tied operand
    forces together.  Three gates a value model needs are therefore absent:
@@ -7205,7 +7205,7 @@ lvx_lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
        references to the same register in the same instruction and therefore
        already one range -- there is nothing to merge.
 
-   P2UNROLL IS READ BACK, not recomputed.  lvx_lms_build_lranges puts a
+   P2UNROLL IS READ BACK, not recomputed.  lms_build_lranges puts a
    provisional power-of-two round in it so the structural report has something
    to say; what the renaming uses is the number of anodes the colouring
    actually built: a rounding rule kept in two places goes stale, a count of
@@ -7213,8 +7213,8 @@ lvx_lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
 
 /* Declared ahead of their definitions: the two accessors over the anode
    arrays, which the value path keeps next to its own rename map.  */
-static int lvx_lms_value_p2 (const auto_vec<int> &, int);
-static int lvx_lms_anode_of (const auto_vec<int> &, const auto_vec<int> &,
+static int lms_value_p2 (const auto_vec<int> &, int);
+static int lms_anode_of (const auto_vec<int> &, const auto_vec<int> &,
 			     int, int);
 
 /* DOES THIS LIVE RANGE CARRY A TIED REFERENCE?
@@ -7291,7 +7291,7 @@ static int lvx_lms_anode_of (const auto_vec<int> &, const auto_vec<int> &,
 	what regrename's chain building expects.  */
 
 static int
-lvx_lms_free_hard_reg (class loop *loop, basic_block *body, machine_mode mode,
+lms_free_hard_reg (class loop *loop, basic_block *body, machine_mode mode,
 		       HARD_REG_SET *also_taken = NULL)
 {
   HARD_REG_SET taken;
@@ -7351,7 +7351,7 @@ lvx_lms_free_hard_reg (class loop *loop, basic_block *body, machine_mode mode,
    matching constraint names.  */
 
 static rtx *
-lvx_lms_group_output (rtx_insn *insn)
+lms_group_output (rtx_insn *insn)
 {
   if (!INSN_P (insn) || recog_memoized (insn) < 0)
     return NULL;
@@ -7382,7 +7382,7 @@ lvx_lms_group_output (rtx_insn *insn)
    in; the caller re-derives everything afterwards, since the body changed.  */
 
 static int
-lvx_lms_tied_copies (class loop *loop, basic_block *body)
+lms_tied_copies (class loop *loop, basic_block *body)
 {
   int ncopy = 0;
 
@@ -7402,7 +7402,7 @@ lvx_lms_tied_copies (class loop *loop, basic_block *body)
 	  next = (insn == BB_END (body[b]) ? NULL : NEXT_INSN (insn));
 	  if (!NONJUMP_INSN_P (insn))
 	    continue;
-	  out = lvx_lms_group_output (insn);
+	  out = lms_group_output (insn);
 	  if (!out || !*out || !REG_P (*out)
 	      || REGNO (*out) >= FIRST_PSEUDO_REGISTER)
 	    continue;
@@ -7433,11 +7433,11 @@ lvx_lms_tied_copies (class loop *loop, basic_block *body)
 	  if (!after || before)
 	    continue;
 
-	  t = lvx_lms_free_hard_reg (loop, body, mode);
+	  t = lms_free_hard_reg (loop, body, mode);
 	  if (t < 0)
 	    {
-	      if (dump_file && lvx_lms_probe)
-		lvx_lms_dump (";; lvx cms: fn=%s loop %d tied copy declined,"
+	      if (dump_file && lms_probe)
+		lms_dump (";; lvx cms: fn=%s loop %d tied copy declined,"
 			      " no spare hard register for r%u\n",
 			      current_function_name (), loop->num, outreg);
 	      continue;
@@ -7464,14 +7464,14 @@ lvx_lms_tied_copies (class loop *loop, basic_block *body)
 	    }
 	  if (!apply_change_group ())
 	    {
-	      if (dump_file && lvx_lms_probe)
-		lvx_lms_dump (";; lvx cms: fn=%s loop %d tied copy declined,"
+	      if (dump_file && lms_probe)
+		lms_dump (";; lvx cms: fn=%s loop %d tied copy declined,"
 			      " a reader refuses r%d\n",
 			      current_function_name (), loop->num, t);
 	      continue;
 	    }
 	  ncopy++;
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d TIEDCOPY r%u -> r%d after"
+	  lms_dump (";; lvx cms: fn=%s loop %d TIEDCOPY r%u -> r%d after"
 			" insn %d\n", current_function_name (), loop->num,
 			outreg, t, INSN_UID (insn));
 	}
@@ -7527,7 +7527,7 @@ lvx_lms_tied_copies (class loop *loop, basic_block *body)
 
 /* TIED FOR CERTAIN, not tied for want of an answer.
 
-   lvx_lms_operand_tied_p answers TRUE on every path where it cannot decide --
+   lms_operand_tied_p answers TRUE on every path where it cannot decide --
    no operand index, no location, the insn does not recognise, the constraints
    do not hold, no alternative chosen, the operand not in the constrained list.
    That is the right default for its other caller, which withholds a
@@ -7545,14 +7545,14 @@ lvx_lms_tied_copies (class loop *loop, basic_block *body)
    from it.  */
 
 static bool
-lvx_lms_operand_tied_certain_p (rtx_insn *insn, int useidx)
+lms_operand_tied_certain_p (rtx_insn *insn, int useidx)
 {
   const operand_alternative *alt;
   rtx *loc;
 
   if (useidx < 0)
     return false;
-  loc = lvx_lms_reg_at (&PATTERN (insn), useidx);
+  loc = lms_reg_at (&PATTERN (insn), useidx);
   if (loc == NULL)
     return false;
   if (recog_memoized (insn) < 0)
@@ -7575,14 +7575,14 @@ lvx_lms_operand_tied_certain_p (rtx_insn *insn, int useidx)
 }
 
 static bool
-lvx_lms_lrange_tied_delayed_p (const auto_vec<rtx_insn *> &seq,
-			       const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_lrange_tied_delayed_p (const auto_vec<rtx_insn *> &seq,
+			       const auto_vec<lms_lrange_part *> &lr,
 			       int root)
 {
   for (unsigned k = 0; k < lr.length (); k++)
     {
       if (lr[k]->effects.is_empty ()
-	  || lvx_lms_lrange_root (lr, (int) k) != root)
+	  || lms_lrange_root (lr, (int) k) != root)
 	continue;
       for (unsigned e = 0; e < lr[k]->effects.length (); e++)
 	{
@@ -7590,10 +7590,10 @@ lvx_lms_lrange_tied_delayed_p (const auto_vec<rtx_insn *> &seq,
 
 	  if (lr[k]->effects[e].is_def
 	      || !lr[k]->effects[e].delayed
-	      || lr[k]->effects[e].slot == LVX_LMS_SLOT_INDIRECT
+	      || lr[k]->effects[e].slot == LMS_SLOT_INDIRECT
 	      || i >= seq.length ())
 	    continue;
-	  if (!lvx_lms_operand_tied_certain_p (seq[i], lr[k]->effects[e].slot))
+	  if (!lms_operand_tied_certain_p (seq[i], lr[k]->effects[e].slot))
 	    continue;
 	  /* AND THE SAME RANGE MUST DEF THAT INSTRUCTION.
 	     The group's two members diverge only when BOTH resolve to this
@@ -7606,7 +7606,7 @@ lvx_lms_lrange_tied_delayed_p (const auto_vec<rtx_insn *> &seq,
 	  for (unsigned k2 = 0; k2 < lr.length (); k2++)
 	    {
 	      if (lr[k2]->effects.is_empty ()
-		  || lvx_lms_lrange_root (lr, (int) k2) != root)
+		  || lms_lrange_root (lr, (int) k2) != root)
 		continue;
 	      for (unsigned e2 = 0; e2 < lr[k2]->effects.length (); e2++)
 		if (lr[k2]->effects[e2].is_def
@@ -7619,23 +7619,23 @@ lvx_lms_lrange_tied_delayed_p (const auto_vec<rtx_insn *> &seq,
 }
 
 static bool
-lvx_lms_lrange_tied_p (const auto_vec<rtx_insn *> &seq,
-		       const auto_vec<lvx_lms_lrange_part *> &lr, int root)
+lms_lrange_tied_p (const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<lms_lrange_part *> &lr, int root)
 {
   for (unsigned k = 0; k < lr.length (); k++)
     {
       if (lr[k]->effects.is_empty ()
-	  || lvx_lms_lrange_root (lr, (int) k) != root)
+	  || lms_lrange_root (lr, (int) k) != root)
 	continue;
       for (unsigned e = 0; e < lr[k]->effects.length (); e++)
 	{
 	  unsigned i = lr[k]->effects[e].insn;
 
 	  if (lr[k]->effects[e].is_def
-	      || lr[k]->effects[e].slot == LVX_LMS_SLOT_INDIRECT
+	      || lr[k]->effects[e].slot == LMS_SLOT_INDIRECT
 	      || i >= seq.length ())
 	    continue;
-	  if (lvx_lms_operand_tied_p (seq[i], lr[k]->effects[e].slot))
+	  if (lms_operand_tied_p (seq[i], lr[k]->effects[e].slot))
 	    return true;
 	}
     }
@@ -7643,8 +7643,8 @@ lvx_lms_lrange_tied_p (const auto_vec<rtx_insn *> &seq,
 }
 
 static bool
-lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
-			auto_vec<lvx_lms_lrange_part *> &lr, int ii, int lo,
+lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
+			auto_vec<lms_lrange_part *> &lr, int ii, int lo,
 			unsigned HOST_WIDE_INT avail, int *nn_out,
 			int *stuck_out, int *maxreg_out, int *kun_out,
 			int *pin_out, int *pinfail_out, int *wide_out,
@@ -7663,7 +7663,7 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      lvx_lms_lrange_part *g = lr[k];
+      lms_lrange_part *g = lr[k];
       int ec, life;
       bool ec_tied_dbg = false, ec_ecp_dbg = false;
 
@@ -7671,7 +7671,7 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 root's stack and is filled in from it below; a live range that is not
 	 renamed holds its register and is not a unit at all.  */
       if (g->effects.is_empty () || !g->renamed
-	  || lvx_lms_lrange_root (lr, (int) k) != (int) k)
+	  || lms_lrange_root (lr, (int) k) != (int) k)
 	continue;
       /* CLAIM_DEF_CYCLE makes every interval [def, last] instead of
 	 [def + !earlyclobber, last].  That is not the true interval -- a VLIW
@@ -7693,11 +7693,11 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 claiming for it turns a loop's entire pipeline into a late `recog'
 	 refusal.  Mode 2 withholds the claim from exactly those
 	 ranges, which is LESS conservative and therefore not assumed to be
-	 sound: lvx_lms_slot_order is run on the result and the mode is used
+	 sound: lms_slot_order is run on the result and the mode is used
 	 only if it still linearises.  */
       /* BOTH PREDICATES ASKED ONCE, IN A DEFINED ORDER.
 
-	 lvx_lms_lrange_tied_p and lvx_lms_lrange_ec_p each run
+	 lms_lrange_tied_p and lms_lrange_ec_p each run
 	 extract_insn and constrain_operands, so each LEAVES recog_data and
 	 WHICH_ALTERNATIVE pointing at whatever insn it looked at last.  Asked
 	 inside one `||' expression they are therefore order-dependent, and
@@ -7709,9 +7709,9 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 Hoisted into locals, so the order is written down rather than implied
 	 by `||', and so the dump can print exactly what the decision used.  */
       {
-	int root_k = lvx_lms_lrange_root (lr, (int) k);
-	bool tied_k = lvx_lms_lrange_tied_p (seq, lr, root_k);
-	bool ecp_k = lvx_lms_lrange_ec_p (seq, g);
+	int root_k = lms_lrange_root (lr, (int) k);
+	bool tied_k = lms_lrange_tied_p (seq, lr, root_k);
+	bool ecp_k = lms_lrange_ec_p (seq, g);
 
 	ec = ((claim_def_cycle == 1
 	       || (claim_def_cycle == 2 && !tied_k))
@@ -7726,12 +7726,12 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 instance when the option says so and the shape allows it; a pattern
 	 early clobber (ECP) keeps it, since the destination is then written
 	 before the sources are read.  */
-      g->self_boundary = (lvx_lms_relax_self_claim && ec && !ec_ecp_dbg
+      g->self_boundary = (lms_relax_self_claim && ec && !ec_ecp_dbg
 			  && g->self_boundary_ok);
       life = g->last_date - g->first_date
 	     + (ec && !g->self_boundary ? 1 : 0);
-      if (g->self_boundary && dump_file && lvx_lms_probe)
-	lvx_lms_dump (";; lvx cms:   SELFRELAX lr%u r%u [%d,%d] ii=%d: one"
+      if (g->self_boundary && dump_file && lms_probe)
+	lms_dump (";; lvx cms:   SELFRELAX lr%u r%u [%d,%d] ii=%d: one"
 		      " name, the claim cycle shared with its own next"
 		      " instance\n", k, g->regno, g->first_date, g->last_date,
 		      ii);
@@ -7750,8 +7750,8 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
       /* The degree's own inputs, for ranges that will rotate: what the
 	 computation actually used, not an EC re-deduced from the pattern and
 	 the claim mode, which can disagree with it.  */
-      if (dump_file && lvx_lms_probe && deg.last () > 1)
-	lvx_lms_dump (";; lvx cms:   DEG lr%u r%u [%d,%d] ec=%d life=%d ii=%d"
+      if (dump_file && lms_probe && deg.last () > 1)
+	lms_dump (";; lvx cms:   DEG lr%u r%u [%d,%d] ec=%d life=%d ii=%d"
 		      " deg=%d claim=%d tied=%d ecp=%d\n", k, g->regno,
 		      g->first_date, g->last_date, ec, life, ii, deg.last (),
 		      claim_def_cycle,
@@ -7773,9 +7773,9 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 ranges, where the value arrives from outside the iteration and the
 	 excess sits between its arrival and its consumption.  Counted here
 	 so the population is measured rather than asserted.  */
-      if (dump_file && lvx_lms_probe && ii > 0 && life > ii
+      if (dump_file && lms_probe && ii > 0 && life > ii
 	  && !g->renamed)
-	lvx_lms_dump (";; lvx cms:   REMEDY lr%u r%u uf=%d life=%d ii=%d"
+	lms_dump (";; lvx cms:   REMEDY lr%u r%u uf=%d life=%d ii=%d"
 		      " excess=%d want=%d\n", k, g->regno,
 		      g->use_first ? 1 : 0, life, ii, life - ii,
 		      g->use_first ? 2 : 1);
@@ -7810,13 +7810,13 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
      not the same as being wrong.  An allocator that does get stuck
      is where it would pay, and that is a property of the allocator rather
      than of this transformation.  */
-  if (lvx_lms_force_p2unroll && !deg.is_empty ())
+  if (lms_force_p2unroll && !deg.is_empty ())
     {
       int mx = 1, k2 = 1, forced = 0;
 
       for (unsigned u = 0; u < deg.length (); u++)
 	mx = MAX (mx, deg[u]);
-      while (k2 < mx && k2 < LVX_LMS_MAX_KUNROLL)
+      while (k2 < mx && k2 < LMS_MAX_KUNROLL)
 	k2 <<= 1;
       for (unsigned u = 0; u < deg.length (); u++)
 	{
@@ -7826,14 +7826,14 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	     value depends on the rotation its exit came from, so raising their
 	     degree multiplies the drain's reconciliation copies -- once per
 	     loop ENTRY, not per iteration.  */
-	  if (lvx_lms_force_p2unroll < 2 && lr[idx[u]]->exit_live)
+	  if (lms_force_p2unroll < 2 && lr[idx[u]]->exit_live)
 	    continue;
 	  deg[u] = k2, forced++;
 	}
       /* `fn=' IS LOAD-BEARING: dump consumers filter lines on it, so a line
 	 without it is invisible.  */
-      if (forced && lvx_lms_probe)
-	lvx_lms_dump (";; lvx cms: fn=%s forcep2 kunroll=%d forced=%d of %u\n",
+      if (forced && lms_probe)
+	lms_dump (";; lvx cms: fn=%s forcep2 kunroll=%d forced=%d of %u\n",
 		      current_function_name (), k2, forced, deg.length ());
     }
 
@@ -7855,7 +7855,7 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
   vprefer.safe_grow_cleared (idx.length ());
   for (unsigned u = 0; u < idx.length (); u++)
     {
-      lvx_lms_lrange_part *g = lr[idx[u]];
+      lms_lrange_part *g = lr[idx[u]];
 
       vprefer[u] = (g->exit_live && !g->effects.is_empty ()
 		    && g->effects[0].is_def
@@ -7874,18 +7874,18 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
       if (lr[idx[u]]->use_first)
 	{
 	  vunpin[u] = (ord < 32
-		       && (lvx_lms_ph_mask >> ord) & 1) ? 1 : 0;
+		       && (lms_ph_mask >> ord) & 1) ? 1 : 0;
 	  ord++;
 	}
   }
 
   auto_vec<int> vnotown;
-  if (lvx_lms_liveout_split)
+  if (lms_liveout_split)
     {
       vnotown.safe_grow_cleared (idx.length ());
       for (unsigned u = 0; u < idx.length (); u++)
 	{
-	  lvx_lms_lrange_part *g = lr[idx[u]];
+	  lms_lrange_part *g = lr[idx[u]];
 
 	  /* A use-headed range is excluded from its own register only once
 	     the preheader copy has lifted its pin; the exclusion is what makes
@@ -7893,8 +7893,8 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	     own register and the verifier would then refuse the loop.  */
 	  vnotown[u] = (g->exit_live
 			&& (!g->use_first
-			    || (lvx_lms_preheader_copy
-				&& (lvx_lms_ph_parts & 8)))
+			    || (lms_preheader_copy
+				&& (lms_ph_parts & 8)))
 			&& !g->effects.is_empty () && g->effects[0].is_def)
 		       ? (int) g->regno : -1;
 	  if (vnotown[u] >= 0)
@@ -7902,20 +7902,20 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	}
     }
 
-  lvx_lms_colour (def_, last_, deg, nregs_, ec_, ii, lo, &nn, &ne, &msq,
+  lms_colour (def_, last_, deg, nregs_, ec_, ii, lo, &nn, &ne, &msq,
 		  &spl, &per, &kun, &stuck, &av, &an, &ar, &maxreg, avail,
 		  &vregno, &vuf, &pinned, &pinfail,
-		  lvx_lms_liveout_split ? &vnotown : NULL,
-		  lvx_lms_copy_pref ? &vprefer : NULL, entrybusy, &vunpin);
+		  lms_liveout_split ? &vnotown : NULL,
+		  lms_copy_pref ? &vprefer : NULL, entrybusy, &vunpin);
 
   for (unsigned u = 0; u < idx.length (); u++)
     {
-      lvx_lms_lrange_part *g = lr[idx[u]];
-      int p2 = lvx_lms_value_p2 (av, (int) u);
+      lms_lrange_part *g = lr[idx[u]];
+      int p2 = lms_value_p2 (av, (int) u);
 
-      for (int j = 0; j < LVX_LMS_MAX_KUNROLL; j++)
+      for (int j = 0; j < LMS_MAX_KUNROLL; j++)
 	g->reg[j] = (int) g->regno;
-      if (p2 > LVX_LMS_MAX_KUNROLL)
+      if (p2 > LMS_MAX_KUNROLL)
 	{
 	  /* More names than the stack can hold.  Not a correctness choice
 	     to make quietly: the range would silently wrap onto a name it
@@ -7928,7 +7928,7 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
       g->p2unroll = MAX (p2, 1);
       for (int j = 0; j < p2; j++)
 	{
-	  int q = lvx_lms_anode_of (av, an, (int) u, j);
+	  int q = lms_anode_of (av, an, (int) u, j);
 	  if (q >= 0 && ar[q] >= 0)
 	    g->reg[j] = ar[q];
 	  else
@@ -7942,11 +7942,11 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 
   /* THE LIVE RANGE'S STACK IS EVERY MEMBER'S STACK.  Copied rather than followed
      through the parent at lookup time: the index arithmetic then reads one
-     range and one range only, which is what keeps lvx_lms_lrange_reg the
+     range and one range only, which is what keeps lms_lrange_reg the
      single place a register is decided.  */
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      int root = lvx_lms_lrange_root (lr, (int) k);
+      int root = lms_lrange_root (lr, (int) k);
 
       if (root == (int) k)
 	continue;
@@ -7955,7 +7955,7 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
       lr[k]->capped = lr[root]->capped;
       lr[k]->use_first = lr[root]->use_first;
       lr[k]->renamed = lr[root]->renamed;
-      for (int j = 0; j < LVX_LMS_MAX_KUNROLL; j++)
+      for (int j = 0; j < LMS_MAX_KUNROLL; j++)
 	lr[k]->reg[j] = lr[root]->reg[j];
     }
 
@@ -8027,11 +8027,11 @@ lvx_lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
    allocation succeeds -- where `try to allocate' means the whole ordinary
    attempt, not its first pass.  */
 
-static bool lvx_lms_borrow_allowed;
+static bool lms_borrow_allowed;
 
 static bool
-lvx_lms_colour_borrowing (const auto_vec<rtx_insn *> &seq,
-			  auto_vec<lvx_lms_lrange_part *> &lr,
+lms_colour_borrowing (const auto_vec<rtx_insn *> &seq,
+			  auto_vec<lms_lrange_part *> &lr,
 			  int ii, int lo, unsigned HOST_WIDE_INT avail,
 			  HARD_REG_SET borrowable, int *nn, int *stuck,
 			  int *mx, int *kun, int *pin, int *pinf, int *wide,
@@ -8044,10 +8044,10 @@ lvx_lms_colour_borrowing (const auto_vec<rtx_insn *> &seq,
   *nborrow = 0;
   if (avail_out)
     *avail_out = avail;
-  if (lvx_lms_colour_lranges (seq, lr, ii, lo, avail, nn, stuck, mx, kun,
+  if (lms_colour_lranges (seq, lr, ii, lo, avail, nn, stuck, mx, kun,
 			      pin, pinf, wide, split_wide, stuckv, entry))
     return true;
-  if (!lvx_lms_borrow_livethrough || !lvx_lms_borrow_allowed)
+  if (!lms_borrow_livethrough || !lms_borrow_allowed)
     return false;
   for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
     {
@@ -8059,12 +8059,12 @@ lvx_lms_colour_borrowing (const auto_vec<rtx_insn *> &seq,
 	 word of the borrow area to be parked in, and that area was sized at
 	 frame-layout time; lending past it would leave the emission with a
 	 register to spill and nowhere to spill it.  */
-      if (*nborrow >= lvx_lms_borrow_slots)
+      if (*nborrow >= lms_borrow_slots)
 	break;
       avail |= (unsigned HOST_WIDE_INT) 1 << r;
       SET_HARD_REG_BIT (*borrowed, r);
       (*nborrow)++;
-      if (lvx_lms_colour_lranges (seq, lr, ii, lo, avail, nn, stuck, mx, kun,
+      if (lms_colour_lranges (seq, lr, ii, lo, avail, nn, stuck, mx, kun,
 				  pin, pinf, wide, split_wide, stuckv, entry))
 	{
 	  if (avail_out)
@@ -8086,8 +8086,8 @@ lvx_lms_colour_borrowing (const auto_vec<rtx_insn *> &seq,
    That is what tells two ranges in one register apart, and it is the whole of
    what an ambiguity gate would stand in for.  */
 
-static lvx_lms_lrange_part *
-lvx_lms_lrange_of (const auto_vec<lvx_lms_lrange_part *> &lr, unsigned insn,
+static lms_lrange_part *
+lms_lrange_of (const auto_vec<lms_lrange_part *> &lr, unsigned insn,
 		   int slot, bool *delayed_out, int *offset_out,
 		   int *nregs_out)
 {
@@ -8095,7 +8095,7 @@ lvx_lms_lrange_of (const auto_vec<lvx_lms_lrange_part *> &lr, unsigned insn,
     return NULL;
   for (unsigned k = 0; k < lr.length (); k++)
     {
-      lvx_lms_lrange_part *g = lr[k];
+      lms_lrange_part *g = lr[k];
 
       for (unsigned e = 0; e < g->effects.length (); e++)
 	if (g->effects[e].insn == insn && g->effects[e].slot == slot)
@@ -8134,8 +8134,8 @@ lvx_lms_lrange_of (const auto_vec<lvx_lms_lrange_part *> &lr, unsigned insn,
    carry an OFFSET within the span precisely so that a narrower reference
    belongs to the wider range.  */
 
-static lvx_lms_lrange_part *
-lvx_lms_lrange_def_of (const auto_vec<lvx_lms_lrange_part *> &lr, unsigned insn,
+static lms_lrange_part *
+lms_lrange_def_of (const auto_vec<lms_lrange_part *> &lr, unsigned insn,
 		       unsigned regno)
 {
   for (unsigned k = 0; k < lr.length (); k++)
@@ -8151,7 +8151,7 @@ lvx_lms_lrange_def_of (const auto_vec<lvx_lms_lrange_part *> &lr, unsigned insn,
 	 every such write unfindable, and the caller would again read NULL as
 	 "unresolvable, keep the arc".  Resolving it instead returns the SAME
 	 range for both endpoints, which is the "one live range" answer
-	 lvx_lms_antidep_real_p wants: two writes that share a register by
+	 lms_antidep_real_p wants: two writes that share a register by
 	 construction, whose order is real.  */
       for (unsigned e = 0; e < lr[k]->effects.length (); e++)
 	if (lr[k]->effects[e].is_def && lr[k]->effects[e].insn == insn)
@@ -8166,11 +8166,11 @@ lvx_lms_lrange_def_of (const auto_vec<lvx_lms_lrange_part *> &lr, unsigned insn,
    live ranges, so this answers only where there is exactly one; it returns null
    rather than a guess otherwise.  */
 
-static lvx_lms_lrange_part *
-lvx_lms_lrange_use_of (const auto_vec<lvx_lms_lrange_part *> &lr, unsigned insn,
+static lms_lrange_part *
+lms_lrange_use_of (const auto_vec<lms_lrange_part *> &lr, unsigned insn,
 		       unsigned regno)
 {
-  lvx_lms_lrange_part *found = NULL;
+  lms_lrange_part *found = NULL;
 
   for (unsigned k = 0; k < lr.length (); k++)
     {
@@ -8192,7 +8192,7 @@ lvx_lms_lrange_use_of (const auto_vec<lvx_lms_lrange_part *> &lr, unsigned insn,
    computation, and the only place the renaming decides anything.  */
 
 static int
-lvx_lms_lrange_reg (lvx_lms_lrange_part *g, int iteration, bool delayed)
+lms_lrange_reg (lms_lrange_part *g, int iteration, bool delayed)
 {
   int index = (iteration + (g->use_first ? 1 : 0) - (delayed ? 1 : 0))
 	      & (g->p2unroll - 1);
@@ -8204,8 +8204,8 @@ lvx_lms_lrange_reg (lvx_lms_lrange_part *g, int iteration, bool delayed)
    two would be the ambiguity this is meant to retire.  */
 
 static bool
-lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
-			const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
+			const auto_vec<lms_lrange_part *> &lr,
 			int *nrange_out, int *orphan_out, int *dup_out,
 			int *noloc_out, int *hole_out = NULL)
 {
@@ -8250,11 +8250,11 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
       bool onereg = true;
 
       if (lr[k]->effects.is_empty ()
-	  || lvx_lms_lrange_root (lr, (int) k) != (int) k)
+	  || lms_lrange_root (lr, (int) k) != (int) k)
 	continue;
       for (unsigned j = 0; j < lr.length (); j++)
 	if (!lr[j]->effects.is_empty ()
-	    && lvx_lms_lrange_root (lr, (int) j) == (int) k)
+	    && lms_lrange_root (lr, (int) j) == (int) k)
 	  {
 	    if (lo < 0)
 	      lo = (int) j;
@@ -8267,7 +8267,7 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
       for (int j = lo + 1; j < hi; j++)
 	if (!lr[j]->effects.is_empty ()
 	    && lr[j]->regno == lr[k]->regno
-	    && lvx_lms_lrange_root (lr, j) != (int) k)
+	    && lms_lrange_root (lr, j) != (int) k)
 	  {
 	    hole++;
 	    break;
@@ -8295,7 +8295,7 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
 
 	  if (r >= FIRST_PSEUDO_REGISTER)
 	    continue;
-	  slot = lvx_lms_reg_index (PATTERN (seq[i]), DF_REF_LOC (ref));
+	  slot = lms_reg_index (PATTERN (seq[i]), DF_REF_LOC (ref));
 	  if (slot < 0)
 	    {
 	      noloc++;
@@ -8306,7 +8306,7 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
 	      if (lr[k]->effects[e].insn == i
 		  && lr[k]->effects[e].slot == slot)
 		{
-		  int rt = lvx_lms_lrange_root (lr, (int) k);
+		  int rt = lms_lrange_root (lr, (int) k);
 
 		  if (root < 0)
 		    {
@@ -8330,7 +8330,7 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
 
 	  if (r >= FIRST_PSEUDO_REGISTER)
 	    continue;
-	  slot = lvx_lms_reg_index (PATTERN (seq[i]), DF_REF_LOC (ref));
+	  slot = lms_reg_index (PATTERN (seq[i]), DF_REF_LOC (ref));
 	  if (slot < 0)
 	    {
 	      noloc++;
@@ -8341,7 +8341,7 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
 	      if (lr[k]->effects[e].insn == i
 		  && lr[k]->effects[e].slot == slot)
 		{
-		  int rt = lvx_lms_lrange_root (lr, (int) k);
+		  int rt = lms_lrange_root (lr, (int) k);
 
 		  if (root < 0)
 		    {
@@ -8386,7 +8386,7 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
    WHAT THE MAP IS.  Rau's scheme, and it is one line: value V's copy for
    iteration L lives in the register given to V's name (L mod P2(V)).  Name J
    carries the iterations congruent to J modulo P2(V) -- which is exactly what
-   lvx_lms_colour's occupancy construction assumed when it built the
+   lms_colour's occupancy construction assumed when it built the
    interference graph, so the two cannot disagree without one of them being
    rewritten.  A definition in instance L of instruction OWNER(V) writes that
    register; a use in instance L of a consumer reading V across OMEGA
@@ -8395,18 +8395,18 @@ lvx_lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
 
    P2 IS NOT PASSED IN; it is the number of anodes the colouring made for the
    value.  Recomputing it from DEG and the rounding rule would be six lines
-   duplicating lvx_lms_colour, and a duplicate of a rounding rule is a thing
+   duplicating lms_colour, and a duplicate of a rounding rule is a thing
    that goes stale -- this cannot, because it counts what the allocator
    actually built.  A value with no anode has P2 == 0 and is not renamed at
    all: it keeps the register RA gave it.  */
 
 /* Value V's expansion degree as the allocator built it, and the anode index of
    its name J, or -1.  Linear in the anode count, which is bounded by
-   LVX_LMS_IG_MAX_NODES; called per operand, so the loops are the cost of not
+   LMS_IG_MAX_NODES; called per operand, so the loops are the cost of not
    keeping a parallel index that could disagree with the list it indexes.  */
 
 static int
-lvx_lms_value_p2 (const auto_vec<int> &anode_value, int v)
+lms_value_p2 (const auto_vec<int> &anode_value, int v)
 {
   int n = 0;
   for (unsigned q = 0; q < anode_value.length (); q++)
@@ -8416,7 +8416,7 @@ lvx_lms_value_p2 (const auto_vec<int> &anode_value, int v)
 }
 
 static int
-lvx_lms_anode_of (const auto_vec<int> &anode_value,
+lms_anode_of (const auto_vec<int> &anode_value,
 		  const auto_vec<int> &anode_name, int v, int name)
 {
   for (unsigned q = 0; q < anode_value.length (); q++)
@@ -8432,19 +8432,19 @@ lvx_lms_anode_of (const auto_vec<int> &anode_value,
    could be got wrong in one direction only.  */
 
 static int
-lvx_lms_rename_regno (const auto_vec<int> &anode_value,
+lms_rename_regno (const auto_vec<int> &anode_value,
 		      const auto_vec<int> &anode_name,
 		      const auto_vec<int> &anode_regno,
 		      const auto_vec<int> &vregno, int v, int l)
 {
-  int p2 = lvx_lms_value_p2 (anode_value, v);
+  int p2 = lms_value_p2 (anode_value, v);
   if (p2 <= 0)
     return v < (int) vregno.length () ? vregno[v] : -1;
   /* Floored modulo: L - OMEGA goes negative in the prologue, where a use
      reaches back past iteration zero.  C's % would give a negative name and
      index nothing.  */
   int name = ((l % p2) + p2) % p2;
-  int q = lvx_lms_anode_of (anode_value, anode_name, v, name);
+  int q = lms_anode_of (anode_value, anode_name, v, name);
   return q < 0 ? -1 : anode_regno[q];
 }
 
@@ -8460,7 +8460,7 @@ lvx_lms_rename_regno (const auto_vec<int> &anode_value,
 
    RESERVED is the hole the colouring structurally cannot see.  It must not
    skip a value whose adjusted life collapses to zero with the very test
-   lvx_lms_colour skips it with, or the counter can never fire and reports
+   lms_colour skips it with, or the counter can never fire and reports
    zero for the wrong reason.
 
    The hole is larger than that value class anyway.  The interference graph
@@ -8471,7 +8471,7 @@ lvx_lms_rename_regno (const auto_vec<int> &anode_value,
        (the consumer reads in the cycle the producer writes, which a VLIW
        permits -- so the range is empty but the write is not),
      - a definition with no reader inside the loop at all, which
-       lvx_lms_collect_values drops before the graph is built,
+       lms_collect_values drops before the graph is built,
      - every register the body merely reads: an address base, a loop-invariant,
        anything live across the loop.
 
@@ -8490,8 +8490,8 @@ lvx_lms_rename_regno (const auto_vec<int> &anode_value,
    determined and the loop must be declined rather than guessed at.  */
 
 static bool
-lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
-		       const auto_vec<lvx_lms_arc> &arcs,
+lms_verify_rename (const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<lms_arc> &arcs,
 		       const auto_vec<int> &def_, const auto_vec<int> &last_,
 		       const auto_vec<int> &nregs_, const auto_vec<int> &ec_,
 		       const auto_vec<int> &owner, const auto_vec<int> &vregno,
@@ -8511,7 +8511,7 @@ lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
   *conflicts_out = *unseen_out = *ambig_out = 0;
   *unassigned_out = *misaligned_out = *nondiv_out = 0;
   *reserved_out = *clash_out = 0;
-  if (per <= 0 || per > LVX_LMS_IG_MAX_PERIOD)
+  if (per <= 0 || per > LMS_IG_MAX_PERIOD)
     return false;
 
   /* Occupants per (cycle, register) over the unrolled period.  Rebuilt from
@@ -8525,12 +8525,12 @@ lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
      a colouring bug, which is the conflation this check exists to avoid.  */
   occ_unseen.safe_grow_cleared (per * FIRST_PSEUDO_REGISTER);
 
-  /* RESERVED comes from lvx_lms_reserved_regs, the same set the caller used
+  /* RESERVED comes from lms_reserved_regs, the same set the caller used
      to build AVAIL -- recomputing it here would let the check and the
      colouring disagree about what is held, which is the one disagreement this
      function exists to make impossible.  */
   HARD_REG_SET reserved;
-  lvx_lms_reserved_regs (seq, def_, last_, nregs_, ec_, vregno, vusefirst,
+  lms_reserved_regs (seq, def_, last_, nregs_, ec_, vregno, vusefirst,
 			 livein, &reserved);
   for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
     if (TEST_HARD_REG_BIT (reserved, r))
@@ -8539,12 +8539,12 @@ lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
   for (unsigned v = 0; v < def_.length (); v++)
     {
       int d = def_[v] - lo + (ec_[v] ? 0 : 1);
-      /* Same convention as lvx_lms_colour: [def + !earlyclobber, last].  A
+      /* Same convention as lms_colour: [def + !earlyclobber, last].  A
 	 check that models the schedule differently from the allocator tests a
 	 different program.  */
       int life = last_[v] - def_[v] + (ec_[v] ? 1 : 0);
       int nr = MAX (nregs_[v], 1);
-      int p2 = lvx_lms_value_p2 (anode_value, (int) v);
+      int p2 = lms_value_p2 (anode_value, (int) v);
 
       /* THE INVARIANT THE WHOLE SCHEME RESTS ON: P2 divides KUNROLL, so that
 	 the kernel's K-th copy is always name K mod P2.  Reported as its own
@@ -8560,7 +8560,7 @@ lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
 
 	  if (p2 > 0)
 	    {
-	      int q = lvx_lms_anode_of (anode_value, anode_name, (int) v,
+	      int q = lms_anode_of (anode_value, anode_name, (int) v,
 					k % p2);
 	      reg = q < 0 ? -1 : anode_regno[q];
 	      seen = true;
@@ -8593,7 +8593,7 @@ lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
 	  if (reg + nr > FIRST_PSEUDO_REGISTER)
 	    continue;
 
-	  /* MAX (life, 1) and the start at D, exactly as lvx_lms_colour clamps
+	  /* MAX (life, 1) and the start at D, exactly as lms_colour clamps
 	     them: a check that models the schedule differently from the
 	     allocator tests a different program.  */
 	  for (int t = 0; t < MAX (life, 1); t++)
@@ -8613,7 +8613,7 @@ lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
 			  /* WHERE, not just how many: a count cannot be
 			     checked against the schedule it describes.  */
 			  if (conflicts <= 6)
-			    lvx_lms_dump (";; lvx cms:   rename conflict"
+			    lms_dump (";; lvx cms:   rename conflict"
 					  " cycle=%d reg=r%d v=%u k=%d"
 					  " seen=%d p2=%d life=%d\n",
 					  c, reg + w, v, k, (int) seen, p2,
@@ -8623,7 +8623,7 @@ lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
 			{
 			  unseen++;
 			  if (unseen <= 4)
-			    lvx_lms_dump (";; lvx cms:   rename unseen"
+			    lms_dump (";; lvx cms:   rename unseen"
 					  " cycle=%d reg=r%d v=%u k=%d"
 					  " seen=%d p2=%d life=%d orig=r%d"
 					  " resv=%d\n", c, reg + w, v, k,
@@ -8740,7 +8740,7 @@ lvx_lms_verify_rename (const auto_vec<rtx_insn *> &seq,
    range means a higher degree and possibly more names.  */
 
 static int
-lvx_lms_tie_find (auto_vec<int> &parent, int v)
+lms_tie_find (auto_vec<int> &parent, int v)
 {
   while (parent[v] != v)
     {
@@ -8754,7 +8754,7 @@ lvx_lms_tie_find (auto_vec<int> &parent, int v)
    One arc's worth of change, asked and cancelled.  */
 
 static bool
-lvx_lms_subst_use_ok_p (rtx_insn *insn, int old, int neu)
+lms_subst_use_ok_p (rtx_insn *insn, int old, int neu)
 {
   rtx pat = PATTERN (insn);
   rtx set = single_set (insn);
@@ -8781,8 +8781,8 @@ lvx_lms_subst_use_ok_p (rtx_insn *insn, int old, int neu)
 }
 
 static void
-lvx_lms_tie_classes (const auto_vec<rtx_insn *> &seq,
-		     const auto_vec<lvx_lms_arc> &arcs,
+lms_tie_classes (const auto_vec<rtx_insn *> &seq,
+		     const auto_vec<lms_arc> &arcs,
 		     const auto_vec<int> &owner,
 		     const auto_vec<int> &vregno,
 		     const auto_vec<int> &anode_value,
@@ -8818,11 +8818,11 @@ lvx_lms_tie_classes (const auto_vec<rtx_insn *> &seq,
 	 at all; a value with one name is never renamed and cannot be tied
 	 apart from anything.  */
       int old = vregno[pv];
-      int neu = lvx_lms_rename_regno (anode_value, anode_name, anode_regno,
+      int neu = lms_rename_regno (anode_value, anode_name, anode_regno,
 				      vregno, pv, 1);
       if (old < 0 || neu < 0 || neu == old)
 	continue;
-      if (lvx_lms_subst_use_ok_p (seq[arcs[a].dst], old, neu))
+      if (lms_subst_use_ok_p (seq[arcs[a].dst], old, neu))
 	continue;
 
       /* Refused.  The consumer's own value must share this register -- and
@@ -8833,8 +8833,8 @@ lvx_lms_tie_classes (const auto_vec<rtx_insn *> &seq,
 	  orphan++;
 	  continue;
 	}
-      int rp = lvx_lms_tie_find (parent, pv);
-      int rc = lvx_lms_tie_find (parent, cv);
+      int rp = lms_tie_find (parent, pv);
+      int rc = lms_tie_find (parent, cv);
       if (rp != rc)
 	parent[rc] = rp;
     }
@@ -8843,9 +8843,9 @@ lvx_lms_tie_classes (const auto_vec<rtx_insn *> &seq,
   auto_vec<int> size;
   size.safe_grow_cleared (n);
   for (unsigned v = 0; v < n; v++)
-    size[lvx_lms_tie_find (parent, (int) v)]++;
+    size[lms_tie_find (parent, (int) v)]++;
   for (unsigned v = 0; v < n; v++)
-    if (lvx_lms_tie_find (parent, (int) v) == (int) v)
+    if (lms_tie_find (parent, (int) v) == (int) v)
       {
 	nclass++;
 	if (size[v] > biggest)
@@ -8861,7 +8861,7 @@ lvx_lms_tie_classes (const auto_vec<rtx_insn *> &seq,
 /* CAN EVERY SLOT BE RENAMED AND STILL RECOGNISE?
 
    The rename map says which register each instance's operands become and
-   lvx_lms_verify_rename says the assignment is consistent.
+   lms_verify_rename says the assignment is consistent.
    Neither asks whether the INSTRUCTION survives the substitution.  Post-RA it
    need not: an operand's constraint may admit only a subset of the register
    file, a tuple's alternative may require an aligned base, and a pattern may
@@ -8884,8 +8884,8 @@ lvx_lms_tie_classes (const auto_vec<rtx_insn *> &seq,
    substitution would pick whichever it met first.  */
 
 static bool
-lvx_lms_rename_insn_p (rtx_insn *insn, int iter,
-		       const auto_vec<lvx_lms_arc> &arcs,
+lms_rename_insn_p (rtx_insn *insn, int iter,
+		       const auto_vec<lms_arc> &arcs,
 		       const auto_vec<int> &insn2cls,
 		       const auto_vec<int> &cregno,
 		       const auto_vec<int> &anode_value,
@@ -8906,7 +8906,7 @@ lvx_lms_rename_insn_p (rtx_insn *insn, int iter,
     {
       int c = self < insn2cls.length () ? insn2cls[self] : -1;
       int old = c >= 0 ? cregno[c] : -1;
-      int neu = c >= 0 ? lvx_lms_rename_regno (anode_value, anode_name,
+      int neu = c >= 0 ? lms_rename_regno (anode_value, anode_name,
 					      anode_regno, cregno, c, iter)
 			: -1;
       if (old >= 0 && neu >= 0 && neu != old
@@ -8935,7 +8935,7 @@ lvx_lms_rename_insn_p (rtx_insn *insn, int iter,
 	 preheader left, which is the original register.  */
       if (pl < 0)
 	continue;
-      int neu = lvx_lms_rename_regno (anode_value, anode_name, anode_regno,
+      int neu = lms_rename_regno (anode_value, anode_name, anode_regno,
 				      cregno, pv, pl);
       if (neu < 0 || neu == old)
 	continue;
@@ -8954,7 +8954,7 @@ lvx_lms_rename_insn_p (rtx_insn *insn, int iter,
 	 without a locator -- DF gave no DF_REF_LOC -- cannot be rewritten
 	 precisely, and the loop is refused rather than guessed at.  */
       {
-	rtx *loc = lvx_lms_reg_at (&pat, arcs[a].useidx);
+	rtx *loc = lms_reg_at (&pat, arcs[a].useidx);
 
 	if (!loc)
 	  {
@@ -8992,8 +8992,8 @@ lvx_lms_rename_insn_p (rtx_insn *insn, int iter,
    change -- the same insn for the dry run, the emitted copy for the real
    thing.  They have to be separate arguments because copy_insn produces an
    insn DF has never seen: the references are resolved on the original and
-   applied to the copy BY POSITION, lvx_lms_reg_index giving a reference's
-   ordinal in the pattern's REG walk and lvx_lms_reg_at recovering that slot.
+   applied to the copy BY POSITION, lms_reg_index giving a reference's
+   ordinal in the pattern's REG walk and lms_reg_at recovering that slot.
 
    EVERY REFERENCE IS REWRITTEN, AND EACH FROM ITS OWN RANGE.  Rewriting only
    what an arc names -- one pass per incoming RAW arc -- would leave alone a
@@ -9016,31 +9016,31 @@ lvx_lms_rename_insn_p (rtx_insn *insn, int iter,
 
 /* Probe only: which node the emission is filling, so the
    UFREAD trace can be read per path instead of per reference.  */
-static int lvx_lms_ufread_node = -1;
-static int lvx_lms_ufread_kind = -1;
+static int lms_ufread_node = -1;
+static int lms_ufread_kind = -1;
 
 /* The ROOT of the live range G belongs to.  The renaming sites hold the part
    pointer and not its index, and only the root identifies the live range --
    a part is not the whole -- which is why this is not just `g' itself.  */
 static int
-lvx_lms_flow_root_of (const auto_vec<lvx_lms_lrange_part *> &lr,
-		      const lvx_lms_lrange_part *g)
+lms_flow_root_of (const auto_vec<lms_lrange_part *> &lr,
+		      const lms_lrange_part *g)
 {
   for (unsigned z = 0; z < lr.length (); z++)
     if (lr[z] == g)
-      return lvx_lms_lrange_root (lr, (int) z);
+      return lms_lrange_root (lr, (int) z);
   return -1;
 }
 
 static bool
-lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
-			  int iter, const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
+			  int iter, const auto_vec<lms_lrange_part *> &lr,
 			  int *nsubst, bool apply, bool trace0 = false)
 {
   /* The option enables the same trace from every call site, so the
      emission's substitutions can be compared between two runs without
      threading a flag through each caller.  */
-  bool trace = trace0 || lvx_lms_subst_trace;
+  bool trace = trace0 || lms_subst_trace;
   int base = num_validated_changes ();
   auto_vec<int> at, to;
   bool ok = true;
@@ -9056,22 +9056,22 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 						  : DF_REF_REG (ref);
       unsigned r = (rreg && REG_P (rreg)) ? REGNO (rreg)
 					  : DF_REF_REGNO (ref);
-      lvx_lms_lrange_part *g;
+      lms_lrange_part *g;
       int idx, neu, off = 0;
 
       if (r >= FIRST_PSEUDO_REGISTER)
 	continue;
-      idx = lvx_lms_reg_index (PATTERN (orig), DF_REF_LOC (ref));
-      g = lvx_lms_lrange_of (lr, self, idx, NULL, &off);
+      idx = lms_reg_index (PATTERN (orig), DF_REF_LOC (ref));
+      g = lms_lrange_of (lr, self, idx, NULL, &off);
       if (!g)
 	{
-	  if (dump_file && lvx_lms_probe)
-	    lvx_lms_dump (";; lvx cms:   RENREFUSE norange-def insn=%u"
+	  if (dump_file && lms_probe)
+	    lms_dump (";; lvx cms:   RENREFUSE norange-def insn=%u"
 			  " slot=%d\n", self, idx);
 	  ok = false;
 	  break;
 	}
-      neu = lvx_lms_lrange_reg (g, iter, false);
+      neu = lms_lrange_reg (g, iter, false);
       /* The live range names its whole span; this reference is at OFF within
 	 it, and keeps its own mode -- so its width -- below.  */
       if (neu >= 0)
@@ -9080,7 +9080,7 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 	 equal the register it already had needs no substitution and is just
 	 as much part of the dataflow, so the flow check must see it.  */
       /* ONLY THE WALK THAT EMITS.  `apply' is false for
-	 lvx_lms_rename_lr_dryrun, which the claim negotiation runs several
+	 lms_rename_lr_dryrun, which the claim negotiation runs several
 	 times per loop -- throwaway plans whose insns are never emitted and
 	 never reach the group table, and recording them would overstate the
 	 share of the dataflow the check covers.  */
@@ -9090,20 +9090,20 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 	 wide -- it reports a partial read of a tuple as a read of the whole.
 	 The residual is accepted and characterised rather than guessed at.  */
       if (apply && target != NULL && neu >= 0)
-	lvx_lms_flow_record (target, lvx_lms_flow_root_of (lr, g),
+	lms_flow_record (target, lms_flow_root_of (lr, g),
 			     neu, MAX (g->nregs, 1), true, false,
 			     g->p2unroll);
       if (neu < 0 || neu == (int) r)
 	continue;
       if (trace)
-	lvx_lms_dump (";; lvx cms:     SUBST node=%d kind=%d insn=%u iter=%d"
+	lms_dump (";; lvx cms:     SUBST node=%d kind=%d insn=%u iter=%d"
 		      " D slot=%d dly=0 r%u p2=%d uf=%d -> r%d\n",
-		      lvx_lms_ufread_node, lvx_lms_ufread_kind, self, iter,
+		      lms_ufread_node, lms_ufread_kind, self, iter,
 		      idx, r, g->p2unroll, g->use_first ? 1 : 0, neu);
       if (idx < 0)
 	{
-	  if (dump_file && lvx_lms_probe)
-	    lvx_lms_dump (";; lvx cms:   RENREFUSE noidx-def insn=%u\n",
+	  if (dump_file && lms_probe)
+	    lms_dump (";; lvx cms:   RENREFUSE noidx-def insn=%u\n",
 			  self);
 	  ok = false;
 	  break;
@@ -9120,51 +9120,51 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 						    : DF_REF_REG (ref);
 	unsigned r = (rreg && REG_P (rreg)) ? REGNO (rreg)
 					    : DF_REF_REGNO (ref);
-	lvx_lms_lrange_part *g;
+	lms_lrange_part *g;
 	bool dly = false;
 	int idx, neu, off = 0;
 
 	if (r >= FIRST_PSEUDO_REGISTER)
 	  continue;
-	idx = lvx_lms_reg_index (PATTERN (orig), DF_REF_LOC (ref));
-	g = lvx_lms_lrange_of (lr, self, idx, &dly, &off);
+	idx = lms_reg_index (PATTERN (orig), DF_REF_LOC (ref));
+	g = lms_lrange_of (lr, self, idx, &dly, &off);
 	if (!g)
 	  {
 	    /* An operand no live range claims.  With the read-modify-write
 	       operand entered once, the only way here is a reference DF gave
 	       no location for, which cannot be rewritten precisely.  */
-	    if (dump_file && lvx_lms_probe)
-	      lvx_lms_dump (";; lvx cms:   RENREFUSE norange-use insn=%u"
+	    if (dump_file && lms_probe)
+	      lms_dump (";; lvx cms:   RENREFUSE norange-use insn=%u"
 			    " slot=%d\n", self, idx);
 	    ok = false;
 	    break;
 	  }
-	neu = lvx_lms_lrange_reg (g, iter, dly);
+	neu = lms_lrange_reg (g, iter, dly);
 	/* The read side of the flow record, recorded with the offset applied
 	   just below so it names the component actually read.  */
 	if (neu >= 0)
 	  neu += off;
 	if (apply && target != NULL && neu >= 0)
-	  lvx_lms_flow_record (target, lvx_lms_flow_root_of (lr, g),
+	  lms_flow_record (target, lms_flow_root_of (lr, g),
 			       neu, MAX (g->nregs, 1), false, dly,
 			       g->p2unroll);
-	if (g->use_first && dly && lvx_lms_preheader_copy)
-	  lvx_lms_dump (";; lvx cms:     UFREAD node=%d kind=%d insn=%u"
+	if (g->use_first && dly && lms_preheader_copy)
+	  lms_dump (";; lvx cms:     UFREAD node=%d kind=%d insn=%u"
 			" slot=%d iter=%d r%u p2=%d reg0=%d -> r%d\n",
-			lvx_lms_ufread_node, lvx_lms_ufread_kind, self, idx,
+			lms_ufread_node, lms_ufread_kind, self, idx,
 			iter, r, g->p2unroll, g->reg[0], neu);
 	if (neu < 0 || neu == (int) r)
 	  continue;
 	if (trace)
-	  lvx_lms_dump (";; lvx cms:     SUBST node=%d kind=%d insn=%u iter=%d"
+	  lms_dump (";; lvx cms:     SUBST node=%d kind=%d insn=%u iter=%d"
 			" U slot=%d dly=%d r%u p2=%d uf=%d -> r%d\n",
-			lvx_lms_ufread_node, lvx_lms_ufread_kind, self, iter,
+			lms_ufread_node, lms_ufread_kind, self, iter,
 			idx, dly ? 1 : 0, r, g->p2unroll,
 			g->use_first ? 1 : 0, neu);
 	if (idx < 0)
 	  {
-	    if (dump_file && lvx_lms_probe)
-	      lvx_lms_dump (";; lvx cms:   RENREFUSE noidx-use insn=%u\n",
+	    if (dump_file && lms_probe)
+	      lms_dump (";; lvx cms:   RENREFUSE noidx-use insn=%u\n",
 			    self);
 	    ok = false;
 	    break;
@@ -9189,8 +9189,8 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 	     update -- being asked for two names, which only happens once
 	     its range EXPANDS; recog refusing is the pattern rejecting a
 	     register it was given.  */
-	  if (dump_file && lvx_lms_probe)
-	    lvx_lms_dump (";; lvx cms:   RENREFUSE rmw insn=%u slot=%d\n",
+	  if (dump_file && lms_probe)
+	    lms_dump (";; lvx cms:   RENREFUSE rmw insn=%u slot=%d\n",
 			  self, at[a]);
 	  ok = false;
 	  break;
@@ -9202,12 +9202,12 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 
       for (unsigned a = 0; a < at.length (); a++)
 	{
-	  rtx *loc = lvx_lms_reg_at (&pat, at[a]);
+	  rtx *loc = lms_reg_at (&pat, at[a]);
 
 	  if (!loc || !REG_P (*loc))
 	    {
-	      if (dump_file && lvx_lms_probe)
-		lvx_lms_dump (";; lvx cms:   RENREFUSE noloc insn=%u slot=%d\n",
+	      if (dump_file && lms_probe)
+		lms_dump (";; lvx cms:   RENREFUSE noloc insn=%u slot=%d\n",
 			      self, at[a]);
 	      ok = false;
 	      break;
@@ -9223,22 +9223,22 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
   if (ok && num_validated_changes () > base)
     {
       ok = verify_changes (base);
-      if (!ok && dump_file && lvx_lms_probe)
+      if (!ok && dump_file && lms_probe)
 	{
 	  int code = INSN_CODE (target);
 
-	  lvx_lms_dump (";; lvx cms:   RENREFUSE recog insn=%u pat=%s subst=",
+	  lms_dump (";; lvx cms:   RENREFUSE recog insn=%u pat=%s subst=",
 			self,
 			(code >= 0 ? insn_data[code].name : "unrecognised"));
 	  for (unsigned a = 0; a < at.length (); a++)
-	    lvx_lms_dump ("%sslot%d->r%d", a ? "," : "", at[a], to[a]);
+	    lms_dump ("%sslot%d->r%d", a ? "," : "", at[a], to[a]);
 
 	  /* THE CONSTRAINT GROUP, NAMED.  A late `recog' decline is a
 	     renaming rule the earlier phases did not know, so the report
 	     has to say WHICH rule: for every operand, the register it
 	     holds, the matching constraint it is under, and the register
 	     this substitution would give it.  The slot is a positional
-	     register index from lvx_lms_reg_index, not the match_operand
+	     register index from lms_reg_index, not the match_operand
 	     number, and the two do not agree (fmasf4 ties operand 3 to
 	     0, *cmov ties operand 4), so the slot numbers alone cannot
 	     name the tie.  */
@@ -9255,16 +9255,16 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 	  {
 	    df_ref r2;
 
-	    lvx_lms_dump (" refs=");
+	    lms_dump (" refs=");
 	    FOR_EACH_INSN_DEF (r2, orig)
 	      {
-		int ix = lvx_lms_reg_index (PATTERN (orig), DF_REF_LOC (r2));
+		int ix = lms_reg_index (PATTERN (orig), DF_REF_LOC (r2));
 		int off2 = 0;
-		lvx_lms_lrange_part *g2
-		  = lvx_lms_lrange_of (lr, self, ix, NULL, &off2);
-		int nm2 = g2 ? lvx_lms_lrange_reg (g2, iter, false) : -1;
+		lms_lrange_part *g2
+		  = lms_lrange_of (lr, self, ix, NULL, &off2);
+		int nm2 = g2 ? lms_lrange_reg (g2, iter, false) : -1;
 
-		lvx_lms_dump ("D%d:r%u", ix, DF_REF_REGNO (r2));
+		lms_dump ("D%d:r%u", ix, DF_REF_REGNO (r2));
 		if (g2)
 		  {
 		    int k2 = -1;
@@ -9272,26 +9272,26 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 		    for (unsigned z = 0; z < lr.length (); z++)
 		      if (lr[z] == g2)
 			k2 = (int) z;
-		    lvx_lms_dump ("[lr%d root%d p2=%d uf=%d ren=%d ->r%d]", k2,
-				  k2 >= 0 ? lvx_lms_lrange_root (lr, k2) : -1,
+		    lms_dump ("[lr%d root%d p2=%d uf=%d ren=%d ->r%d]", k2,
+				  k2 >= 0 ? lms_lrange_root (lr, k2) : -1,
 				  g2->p2unroll, g2->use_first ? 1 : 0,
 				  g2->renamed ? 1 : 0,
 				  nm2 >= 0 ? nm2 + off2 : -1);
 		  }
 		else
-		  lvx_lms_dump ("[norange]");
-		lvx_lms_dump (" ");
+		  lms_dump ("[norange]");
+		lms_dump (" ");
 	      }
 	    FOR_EACH_INSN_USE (r2, orig)
 	      {
-		int ix = lvx_lms_reg_index (PATTERN (orig), DF_REF_LOC (r2));
+		int ix = lms_reg_index (PATTERN (orig), DF_REF_LOC (r2));
 		int off2 = 0;
 		bool dly2 = false;
-		lvx_lms_lrange_part *g2
-		  = lvx_lms_lrange_of (lr, self, ix, &dly2, &off2);
-		int nm2 = g2 ? lvx_lms_lrange_reg (g2, iter, dly2) : -1;
+		lms_lrange_part *g2
+		  = lms_lrange_of (lr, self, ix, &dly2, &off2);
+		int nm2 = g2 ? lms_lrange_reg (g2, iter, dly2) : -1;
 
-		lvx_lms_dump ("U%d:r%u", ix, DF_REF_REGNO (r2));
+		lms_dump ("U%d:r%u", ix, DF_REF_REGNO (r2));
 		if (g2)
 		  {
 		    int k2 = -1;
@@ -9299,16 +9299,16 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 		    for (unsigned z = 0; z < lr.length (); z++)
 		      if (lr[z] == g2)
 			k2 = (int) z;
-		    lvx_lms_dump ("[lr%d root%d p2=%d uf=%d ren=%d dly=%d"
+		    lms_dump ("[lr%d root%d p2=%d uf=%d ren=%d dly=%d"
 				  " ->r%d]", k2,
-				  k2 >= 0 ? lvx_lms_lrange_root (lr, k2) : -1,
+				  k2 >= 0 ? lms_lrange_root (lr, k2) : -1,
 				  g2->p2unroll, g2->use_first ? 1 : 0,
 				  g2->renamed ? 1 : 0, dly2 ? 1 : 0,
 				  nm2 >= 0 ? nm2 + off2 : -1);
 		  }
 		else
-		  lvx_lms_dump ("[norange]");
-		lvx_lms_dump (" ");
+		  lms_dump ("[norange]");
+		lms_dump (" ");
 	      }
 	  }
 
@@ -9320,22 +9320,22 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 		 constraint, and the operand it names must hold the same
 		 register.  */
 	      extract_insn (target);
-	      lvx_lms_dump (" ops=");
+	      lms_dump (" ops=");
 	      for (int o = 0; o < recog_data.n_operands; o++)
 		{
 		  rtx x = *recog_data.operand_loc[o];
 
-		  lvx_lms_dump ("%so%d:", o ? " " : "", o);
+		  lms_dump ("%so%d:", o ? " " : "", o);
 		  if (x && REG_P (x))
-		    lvx_lms_dump ("r%u", REGNO (x));
+		    lms_dump ("r%u", REGNO (x));
 		  else
-		    lvx_lms_dump ("-");
-		  lvx_lms_dump ("\"%s\"",
+		    lms_dump ("-");
+		  lms_dump ("\"%s\"",
 				recog_data.constraints[o]
 				? recog_data.constraints[o] : "");
 		}
 	    }
-	  lvx_lms_dump ("\n");
+	  lms_dump ("\n");
 	}
       if (ok && apply)
 	{
@@ -9350,9 +9350,9 @@ lvx_lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
 /* Every slot, dry-run, over the ranges.  */
 
 static bool
-lvx_lms_rename_lr_dryrun (const auto_vec<rtx_insn *> &seq,
-			  const auto_vec<lvx_lms_slot> &slots,
-			  const auto_vec<lvx_lms_lrange_part *> &lr,
+lms_rename_lr_dryrun (const auto_vec<rtx_insn *> &seq,
+			  const auto_vec<lms_slot> &slots,
+			  const auto_vec<lms_lrange_part *> &lr,
 			  int *subst_out, int *fail_out,
 			  auto_vec<int> *refused = NULL)
 {
@@ -9367,7 +9367,7 @@ lvx_lms_rename_lr_dryrun (const auto_vec<rtx_insn *> &seq,
 
       if (i >= seq.length ())
 	continue;
-      if (!lvx_lms_rename_lr_insn_p (seq[i], seq[i], i, slots[q].iter, lr,
+      if (!lms_rename_lr_insn_p (seq[i], seq[i], i, slots[q].iter, lr,
 				     &n, false))
 	{
 	  fail++;
@@ -9378,14 +9378,14 @@ lvx_lms_rename_lr_dryrun (const auto_vec<rtx_insn *> &seq,
 	      int code = INSN_CODE (seq[i]);
 	      int n2 = 0;
 
-	      lvx_lms_dump (";; lvx cms:   lrrename refused insn=%u iter=%d"
+	      lms_dump (";; lvx cms:   lrrename refused insn=%u iter=%d"
 			    " uid=%u subst=%d pattern=%s\n", i, slots[q].iter,
 			    INSN_UID (seq[i]), n,
 			    code >= 0 ? get_insn_name (code) : "?");
 	      /* Trace every reference.  A refusal count says only that
 		 something was rejected; which reference took which name is
 		 what says WHY.  */
-	      lvx_lms_rename_lr_insn_p (seq[i], seq[i], i, slots[q].iter, lr,
+	      lms_rename_lr_insn_p (seq[i], seq[i], i, slots[q].iter, lr,
 					&n2, false, true);
 	    }
 	}
@@ -9401,9 +9401,9 @@ lvx_lms_rename_lr_dryrun (const auto_vec<rtx_insn *> &seq,
    how many of those the target would refuse.  */
 
 static bool
-lvx_lms_rename_dryrun (const auto_vec<rtx_insn *> &seq,
-		       const auto_vec<lvx_lms_arc> &arcs,
-		       const auto_vec<lvx_lms_slot> &slots,
+lms_rename_dryrun (const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<lms_arc> &arcs,
+		       const auto_vec<lms_slot> &slots,
 		       const auto_vec<int> &insn2cls,
 		       const auto_vec<int> &cregno,
 		       const auto_vec<int> &anode_value,
@@ -9422,7 +9422,7 @@ lvx_lms_rename_dryrun (const auto_vec<rtx_insn *> &seq,
       unsigned i = (unsigned) slots[q].insn;
       if (i >= seq.length ())
 	continue;
-      if (!lvx_lms_rename_insn_p (seq[i], slots[q].iter, arcs, insn2cls,
+      if (!lms_rename_insn_p (seq[i], slots[q].iter, arcs, insn2cls,
 				  cregno, anode_value, anode_name,
 				  anode_regno, i, &n, false))
 	{
@@ -9435,7 +9435,7 @@ lvx_lms_rename_dryrun (const auto_vec<rtx_insn *> &seq,
 	  if (fail <= 3)
 	    {
 	      int code = INSN_CODE (seq[i]);
-	      lvx_lms_dump (";; lvx cms:   rename refused insn=%u iter=%d"
+	      lms_dump (";; lvx cms:   rename refused insn=%u iter=%d"
 			    " uid=%u subst=%d pattern=%s\n", i, slots[q].iter,
 			    INSN_UID (seq[i]), n,
 			    code >= 0 ? get_insn_name (code) : "?");
@@ -9481,10 +9481,10 @@ lvx_lms_rename_dryrun (const auto_vec<rtx_insn *> &seq,
    loop-carried value as a violation.  */
 
 static bool
-lvx_lms_verify_slots (const auto_vec<rtx_insn *> &seq,
-		      const auto_vec<lvx_lms_arc> &arcs,
-		      const auto_vec<lvx_lms_slot> &slots,
-		      const auto_vec<lvx_lms_node> &nodes,
+lms_verify_slots (const auto_vec<rtx_insn *> &seq,
+		      const auto_vec<lms_arc> &arcs,
+		      const auto_vec<lms_slot> &slots,
+		      const auto_vec<lms_node> &nodes,
 		      int *undef_out, int *order_out, int *paths_out)
 {
   int undef = 0, order = 0, paths = 0;
@@ -9497,7 +9497,7 @@ lvx_lms_verify_slots (const auto_vec<rtx_insn *> &seq,
     {
       /* EP == length  is the path that stays in the kernel.  */
       bool bare = (ep == nodes.length ());
-      if (!bare && nodes[ep].kind != LVX_LMS_NODE_EPILOGUE)
+      if (!bare && nodes[ep].kind != LMS_NODE_EPILOGUE)
 	continue;
       paths++;
 
@@ -9524,7 +9524,7 @@ lvx_lms_verify_slots (const auto_vec<rtx_insn *> &seq,
 	{
 	  int nd = slots[q].node;
 	  bool is_ep = (nd >= 0 && nd < (int) nodes.length ()
-			&& nodes[nd].kind == LVX_LMS_NODE_EPILOGUE);
+			&& nodes[nd].kind == LMS_NODE_EPILOGUE);
 	  if (is_ep && (bare || nd != (int) ep))
 	    continue;
 	  if (!is_ep && !bare)
@@ -9542,7 +9542,7 @@ lvx_lms_verify_slots (const auto_vec<rtx_insn *> &seq,
 	  int t = slots[q].insn * (maxiter + 1) + slots[q].iter;
 	  pos[t] = at++;
 	  if (nd >= 0 && nd < (int) nodes.length ()
-	      && nodes[nd].kind == LVX_LMS_NODE_KERNEL)
+	      && nodes[nd].kind == LMS_NODE_KERNEL)
 	    inkernel[t] = 1;
 	}
 
@@ -9550,7 +9550,7 @@ lvx_lms_verify_slots (const auto_vec<rtx_insn *> &seq,
 	{
 	  int nd = slots[q].node;
 	  bool is_ep = (nd >= 0 && nd < (int) nodes.length ()
-			&& nodes[nd].kind == LVX_LMS_NODE_EPILOGUE);
+			&& nodes[nd].kind == LMS_NODE_EPILOGUE);
 	  if (is_ep && (bare || nd != (int) ep))
 	    continue;
 	  if (!is_ep && !bare)
@@ -9590,7 +9590,7 @@ lvx_lms_verify_slots (const auto_vec<rtx_insn *> &seq,
 		{
 		  order++;
 		  if (order <= 3)
-		    lvx_lms_dump (";; lvx cms:   slot order path=%u"
+		    lms_dump (";; lvx cms:   slot order path=%u"
 				  " cons=%d@%d/pos%d prod=%d@%d/pos%d"
 				  " omega=%u kcons=%d kprod=%d\n", ep,
 				  slots[q].insn, slots[q].iter, pos[ct],
@@ -9638,14 +9638,14 @@ lvx_lms_verify_slots (const auto_vec<rtx_insn *> &seq,
    a described site rather than eight arguments.  Raw basic blocks, with the
    edges re-derived at use: an edge pointer is CFG state and would survive, but
    re-finding it cannot go stale against a redirect elsewhere.  */
-struct lvx_lms_site
+struct lms_site
 {
   /* The loop itself, so the emission can ask which of a jump's successors
      leaves it -- a multi-exit body needs that per jump, not once.  */
   class loop *loop;
   basic_block preheader, header, latch, exit_src, exit_dest;
   int nstages;
-  struct lvx_lms_plan plan;
+  struct lms_plan plan;
   /* Whether every slot's insn survives the rename substitution and still
      recognises.  Recorded rather than gated on here: phase one
      renames nothing, so declining a loop for it would cost coverage for no
@@ -9683,7 +9683,7 @@ struct lvx_lms_site
   rtx_insn *loopdo;
   /* THE TRIP COUNT, WHEN IT IS A CONSTANT, else -1.  The
      number of loopback instances the original loop executes -- the value
-     the preheader sets the doloop counter to -- from lvx_lms_doloop_trip_count,
+     the preheader sets the doloop counter to -- from lms_doloop_trip_count,
      which reads exactly that and nothing looser.  Found before make_nodes
      splits the preheader edge, like LOOPDO above.  */
   HOST_WIDE_INT trip;
@@ -9694,7 +9694,7 @@ struct lvx_lms_site
    to another from the latch, so one SITE->EXIT_DEST cannot describe both.  */
 
 static basic_block
-lvx_lms_jump_exit_dest (const struct lvx_lms_site *site, rtx_insn *jmp)
+lms_jump_exit_dest (const struct lms_site *site, rtx_insn *jmp)
 {
   basic_block bb = BLOCK_FOR_INSN (jmp);
   edge e;
@@ -9743,12 +9743,12 @@ lvx_lms_jump_exit_dest (const struct lvx_lms_site *site, rtx_insn *jmp)
    BB_END with, and cfgbuild.h is not included here.  */
 
 static rtx_insn *
-lvx_lms_emit_at_block_end (rtx pat, basic_block bb)
+lms_emit_at_block_end (rtx pat, basic_block bb)
 {
   rtx_insn *last = BB_END (bb);
 
   /* Returns the insn it made, which the unfold's materialiser needs so it can
-     record which copy the instruction came from (lvx_lms_unfold_tag_copy).  */
+     record which copy the instruction came from (lms_unfold_tag_copy).  */
   if (last != NULL && JUMP_P (last))
     return emit_insn_before_noloc (pat, last, bb);
   return emit_insn_after_noloc (pat, last, bb);
@@ -9763,11 +9763,11 @@ lvx_lms_emit_at_block_end (rtx pat, basic_block bb)
    are unavailable and every edge manipulation here is hand-rolled by design.
    A multi-block body would need the CFG duplication that is therefore out of
    reach; a single block ending in its doloop_end latch needs only insertion
-   before that latch, which lvx_lms_emit_at_block_end already does correctly
+   before that latch, which lms_emit_at_block_end already does correctly
    for a block that ends in a jump.
 
    THE BUILT SEQUENCE IS REUSED RATHER THAN THE LOGIC REPEATED.
-   lvx_lms_unfold_build_body already produces the u copies with their
+   lms_unfold_build_body already produces the u copies with their
    displacements rewritten, the induction variables collapsed to one bump and
    the surplus latch tests dropped, and already verifies every one of them
    against recog, constrain_operands and an address read-back.  Duplicating
@@ -9781,7 +9781,7 @@ lvx_lms_emit_at_block_end (rtx pat, basic_block bb)
    APPLY=false counts what would be inserted and changes nothing.  */
 
 static bool
-lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
+lms_unfold_materialise (class loop *loop, basic_block *body,
 			    const auto_vec<rtx_insn *> &seq,
 			    const auto_vec<lvx_mem_iv> &ivs, int u,
 			    bool apply, int *nins, int *ndel,
@@ -9806,7 +9806,7 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
   if (latch == NULL || !JUMP_P (latch) || !lvx_doloop_end_p (latch))
     { *why = "no-doloop-latch"; return false; }
 
-  if (!lvx_lms_unfold_build_body (seq, ivs, u, &built, &ncoll, &nforeign,
+  if (!lms_unfold_build_body (seq, ivs, u, &built, &ncoll, &nforeign,
 				  &bwhy, 3, &ocopy))
     { *why = bwhy; return false; }
 
@@ -9827,7 +9827,7 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
     return true;
 
   /* THE LATCH IS NOT RE-EMITTED: emit_insn_before_noloc builds a plain INSN
-     from a jump PATTERN (see the note beside lvx_lms_emit_pipeline), so
+     from a jump PATTERN (see the note beside lms_emit_pipeline), so
      inserting the built sequence's copy of the doloop_end would leave the
      block with no terminator.  It does not need inserting: the ORIGINAL
      latch is already at BB_END and is excluded from the deletion below, so
@@ -9850,12 +9850,12 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
 	if (NONDEBUG_INSN_P (i))
 	  dead.safe_push (i);
       }
-    /* THE ORIGINALS ARE KEPT, as patterns, for lvx_lms_unfold_rollback: the
+    /* THE ORIGINALS ARE KEPT, as patterns, for lms_unfold_rollback: the
        body is wrong code until the pipeline that guards its last trip is
        emitted, and the emission may yet refuse.  */
-    lvx_lms_unfold_saved.truncate (0);
+    lms_unfold_saved.truncate (0);
     for (unsigned q = 0; q < dead.length (); q++)
-      lvx_lms_unfold_saved.safe_push (copy_rtx (PATTERN (dead[q])));
+      lms_unfold_saved.safe_push (copy_rtx (PATTERN (dead[q])));
 
     for (unsigned q = 0; q < built.length (); q++)
       {
@@ -9867,13 +9867,13 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
 	    continue;
 	  }
 	{
-	  rtx_insn *ni = lvx_lms_emit_at_block_end (copy_rtx (PATTERN (built[q])),
+	  rtx_insn *ni = lms_emit_at_block_end (copy_rtx (PATTERN (built[q])),
 						    bb);
 
 	  /* OCOPY[q] is which copy this instruction came from, which the guard
 	     needs and nothing downstream could otherwise recover.  */
 	  if (ni != NULL)
-	    lvx_lms_unfold_tag_copy (ni, ocopy[q]);
+	    lms_unfold_tag_copy (ni, ocopy[q]);
 	}
       }
     if (njump != 1)
@@ -9889,25 +9889,25 @@ lvx_lms_unfold_materialise (class loop *loop, basic_block *body,
    the case where a dry run passed and the apply did not.  */
 
 static void
-lvx_lms_unfold_restore_preheader (void)
+lms_unfold_restore_preheader (void)
 {
-  if (lvx_lms_unfold_init_insn != NULL && lvx_lms_unfold_init_src != NULL_RTX)
+  if (lms_unfold_init_insn != NULL && lms_unfold_init_src != NULL_RTX)
     {
-      rtx set = single_set (lvx_lms_unfold_init_insn);
+      rtx set = single_set (lms_unfold_init_insn);
       bool ok;
 
       gcc_assert (set != NULL_RTX);
-      validate_change (lvx_lms_unfold_init_insn, &SET_SRC (set),
-		       lvx_lms_unfold_init_src, 1);
+      validate_change (lms_unfold_init_insn, &SET_SRC (set),
+		       lms_unfold_init_src, 1);
       ok = apply_change_group ();
       gcc_assert (ok);
     }
-  for (unsigned q = 0; q < lvx_lms_unfold_pre.length (); q++)
-    if (lvx_lms_unfold_pre[q] != NULL)
-      delete_insn (lvx_lms_unfold_pre[q]);
-  lvx_lms_unfold_pre.truncate (0);
-  lvx_lms_unfold_init_insn = NULL;
-  lvx_lms_unfold_init_src = NULL_RTX;
+  for (unsigned q = 0; q < lms_unfold_pre.length (); q++)
+    if (lms_unfold_pre[q] != NULL)
+      delete_insn (lms_unfold_pre[q]);
+  lms_unfold_pre.truncate (0);
+  lms_unfold_init_insn = NULL;
+  lms_unfold_init_src = NULL_RTX;
 }
 
 /* UNDO THE UNFOLD.
@@ -9918,16 +9918,16 @@ lvx_lms_unfold_restore_preheader (void)
    to what it was and the loop is pipelined again at u = 1.  That is the
    ladder's "not allocatable at u, try a smaller u" in the one
    place it can be acted on -- register allocation is the only reason the
-   emission is entitled to refuse here, and lvx_lms_pipeline_loop_floored
+   emission is entitled to refuse here, and lms_pipeline_loop_floored
    reports every other one by name, because any other is a defect to fix and
    not a fallback to rely on.
 
-   The inverse of lvx_lms_unfold_materialise is the same operation with the
+   The inverse of lms_unfold_materialise is the same operation with the
    roles swapped -- delete what is before the latch, emit the saved originals
    there -- then the preheader half.  The latch itself was never touched.  */
 
 static void
-lvx_lms_unfold_rollback (class loop *loop, basic_block *body)
+lms_unfold_rollback (class loop *loop, basic_block *body)
 {
   basic_block bb = body[0];
   rtx_insn *latch = BB_END (bb);
@@ -9939,26 +9939,26 @@ lvx_lms_unfold_rollback (class loop *loop, basic_block *body)
       dead.safe_push (i);
   for (unsigned q = 0; q < dead.length (); q++)
     delete_insn (dead[q]);
-  for (unsigned q = 0; q < lvx_lms_unfold_saved.length (); q++)
+  for (unsigned q = 0; q < lms_unfold_saved.length (); q++)
     {
-      rtx_insn *ni = emit_insn_before_noloc (lvx_lms_unfold_saved[q], latch,
+      rtx_insn *ni = emit_insn_before_noloc (lms_unfold_saved[q], latch,
 					     bb);
       gcc_assert (recog_memoized (ni) >= 0);
     }
-  lvx_lms_unfold_restore_preheader ();
-  lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLD ROLLED BACK u=%d rem=%d:"
+  lms_unfold_restore_preheader ();
+  lms_dump (";; lvx cms: fn=%s loop %d UNFOLD ROLLED BACK u=%d rem=%d:"
 		" %d insns deleted, %u restored, because %s\n",
-		current_function_name (), loop->num, lvx_lms_unfold_factor,
-		lvx_lms_unfold_rem, (int) dead.length (),
-		lvx_lms_unfold_saved.length (), lvx_lms_unfold_nopipe_why);
-  lvx_lms_unfold_reset_state ();
-  lvx_lms_unfold_copyof.truncate (0);
+		current_function_name (), loop->num, lms_unfold_factor,
+		lms_unfold_rem, (int) dead.length (),
+		lms_unfold_saved.length (), lms_unfold_nopipe_why);
+  lms_unfold_reset_state ();
+  lms_unfold_copyof.truncate (0);
 }
 
 
 static int
-lvx_lms_emit_borrow_saves (const struct lvx_lms_site *site,
-			   const auto_vec<lvx_lms_node> &nodes,
+lms_emit_borrow_saves (const struct lms_site *site,
+			   const auto_vec<lms_node> &nodes,
 			   const auto_vec<basic_block> &blocks,
 			   HARD_REG_SET borrowed)
 {
@@ -9974,18 +9974,18 @@ lvx_lms_emit_borrow_saves (const struct lvx_lms_site *site,
 
       if (!TEST_HARD_REG_BIT (borrowed, r))
 	continue;
-      if (k >= lvx_lms_borrow_slots)
+      if (k >= lms_borrow_slots)
 	return -1;
       reg = gen_rtx_REG (DImode, r);
-      mem = lvx_lms_borrow_slot_mem (k);
+      mem = lms_borrow_slot_mem (k);
       /* The save: at the end of the preheader, so it precedes the prologue
 	 stages that may already be using the register.  */
-      lvx_lms_emit_at_block_end (gen_rtx_SET (mem, reg), site->preheader);
+      lms_emit_at_block_end (gen_rtx_SET (mem, reg), site->preheader);
       /* The restore: appended to every epilogue.  */
       for (unsigned q = 0; q < nodes.length () && q < blocks.length (); q++)
-	if (nodes[q].kind == LVX_LMS_NODE_EPILOGUE && blocks[q] != NULL)
-	  lvx_lms_emit_at_block_end (gen_rtx_SET (gen_rtx_REG (DImode, r),
-						  lvx_lms_borrow_slot_mem (k)),
+	if (nodes[q].kind == LMS_NODE_EPILOGUE && blocks[q] != NULL)
+	  lms_emit_at_block_end (gen_rtx_SET (gen_rtx_REG (DImode, r),
+						  lms_borrow_slot_mem (k)),
 				     blocks[q]);
       k++, n++;
     }
@@ -9999,7 +9999,7 @@ lvx_lms_emit_borrow_saves (const struct lvx_lms_site *site,
    treated like the loopback.  */
 
 static bool
-lvx_lms_jump_taken_stays_p (const struct lvx_lms_site *site, rtx_insn *jmp)
+lms_jump_taken_stays_p (const struct lms_site *site, rtx_insn *jmp)
 {
   basic_block bb = BLOCK_FOR_INSN (jmp);
   edge ft, taken = NULL;
@@ -10019,15 +10019,15 @@ lvx_lms_jump_taken_stays_p (const struct lvx_lms_site *site, rtx_insn *jmp)
 
 /* THE SKELETON BLOCKS.
 
-   This is what `lvx_lms_node' is, and the name is unfortunate because two
+   This is what `lms_node' is, and the name is unfortunate because two
    different things in LMS are called nodes:
 
-     SKELETON BLOCK   one lvx_lms_node, one BASIC BLOCK of the emitted
+     SKELETON BLOCK   one lms_node, one BASIC BLOCK of the emitted
 		      pipeline.  BLOCKS[k] is the block, NODES[k].kind says
 		      which part of the pipeline it is, and SLOTS[q].node says
 		      which block a slot is emitted into.
      ANODE            a node of the circular-arc INTERFERENCE graph, one per
-		      (value, name) pair -- lvx_lms_anode_of, counted by NN.
+		      (value, name) pair -- lms_anode_of, counted by NN.
 		      Nothing to do with blocks.
 
    A software pipeline is a chain of skeleton blocks, in this order, and this
@@ -10046,7 +10046,7 @@ lvx_lms_jump_taken_stays_p (const struct lvx_lms_site *site, rtx_insn *jmp)
 		      them.
 
    HOW MANY BLOCKS EACH PART HAS IS NOT A FUNCTION OF NSTAGES.  One rule in
-   lvx_lms_build_plan decides every boundary --
+   lms_build_plan decides every boundary --
 
      if (prev_exit || enter_kernel || nodes == 0) .. new block ..
 
@@ -10075,7 +10075,7 @@ lvx_lms_jump_taken_stays_p (const struct lvx_lms_site *site, rtx_insn *jmp)
 		      the register the copy is about to read.
 
    PATHS is the number of ways through this chain -- one per epilogue plus the
-   bare kernel path -- and lvx_lms_verify_slots checks each separately,
+   bare kernel path -- and lms_verify_slots checks each separately,
    because an instance's operands must be defined on EVERY path that reaches
    it, not merely somewhere in the schedule.
 
@@ -10091,7 +10091,7 @@ lvx_lms_jump_taken_stays_p (const struct lvx_lms_site *site, rtx_insn *jmp)
 /* EVERY BLOCK'S SUCCESSORS, so a verify_flow_info failure can be READ rather
    than guessed at.  */
 void
-lvx_lms_dump_cfg (const char *when)
+lms_dump_cfg (const char *when)
 {
   basic_block bb;
 
@@ -10130,8 +10130,8 @@ lvx_lms_dump_cfg (const char *when)
 }
 
 static bool
-lvx_lms_make_nodes (const struct lvx_lms_site *site, class loop *loop,
-		    const auto_vec<lvx_lms_node> *nodes,
+lms_make_nodes (const struct lms_site *site, class loop *loop,
+		    const auto_vec<lms_node> *nodes,
 		    auto_vec<basic_block> *blocks, const char **why)
 {
   int nstages = site->nstages;
@@ -10276,7 +10276,7 @@ lvx_lms_make_nodes (const struct lvx_lms_site *site, class loop *loop,
    class's original register is surviving, and part one already covers it.  */
 
 static bool
-lvx_lms_verify_antidep (const auto_vec<rtx_insn *> &seq,
+lms_verify_antidep (const auto_vec<rtx_insn *> &seq,
 			const auto_vec<int> &sigma, int ii,
 			const HARD_REG_SET *surviving,
 			const auto_vec<int> &classreg,
@@ -10398,11 +10398,11 @@ lvx_lms_verify_antidep (const auto_vec<rtx_insn *> &seq,
    half way through cannot be retried.  */
 
 static bool
-lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
-		    const auto_vec<lvx_lms_slot> &slots,
-		    const auto_vec<lvx_lms_lrange_part *> &lr, int loopback,
+lms_slot_order (const auto_vec<rtx_insn *> &seq,
+		    const auto_vec<lms_slot> &slots,
+		    const auto_vec<lms_lrange_part *> &lr, int loopback,
 		    auto_vec<int> &order, bool *any_rw,
-		    const auto_vec<lvx_lms_node> &nodes)
+		    const auto_vec<lms_node> &nodes)
 {
   /* ANY_RW: did ANY cycle hold a reader-writer pair on one register, cyclic
      or not?  The return value answers the CYCLIC question -- do those pairs
@@ -10430,11 +10430,11 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 	  FOR_EACH_INSN_USE (ref, seq[i])
 	    {
 	      unsigned r = DF_REF_REGNO (ref);
-	      int slot = lvx_lms_reg_index (PATTERN (seq[i]),
+	      int slot = lms_reg_index (PATTERN (seq[i]),
 					    DF_REF_LOC (ref));
 	      bool dly = false;
 	      int off = 0, wid = 1;
-	      lvx_lms_lrange_part *g = lvx_lms_lrange_of (lr, i, slot, &dly, &off,
+	      lms_lrange_part *g = lms_lrange_of (lr, i, slot, &dly, &off,
 						     &wid);
 	      /* THE EFFECT'S SPAN, NOT THE RANGE'S.  Taking the range's
 		 name and width would record a partial reference as
@@ -10442,7 +10442,7 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 		 in both directions between a wide reference and a narrow
 		 one inside it -- a spurious circuit that looks like two
 		 writers of one register.  */
-	      int neu = g ? lvx_lms_lrange_reg (g, slots[q].iter, dly) + off
+	      int neu = g ? lms_lrange_reg (g, slots[q].iter, dly) + off
 			  : (int) r;
 	      int nw = g ? wid : 1;
 
@@ -10453,12 +10453,12 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 	  FOR_EACH_INSN_DEF (ref, seq[i])
 	    {
 	      unsigned r = DF_REF_REGNO (ref);
-	      int slot = lvx_lms_reg_index (PATTERN (seq[i]),
+	      int slot = lms_reg_index (PATTERN (seq[i]),
 					    DF_REF_LOC (ref));
 	      int off = 0, wid = 1;
-	      lvx_lms_lrange_part *g = lvx_lms_lrange_of (lr, i, slot, NULL, &off,
+	      lms_lrange_part *g = lms_lrange_of (lr, i, slot, NULL, &off,
 						     &wid);
-	      int neu = g ? lvx_lms_lrange_reg (g, slots[q].iter, false) + off
+	      int neu = g ? lms_lrange_reg (g, slots[q].iter, false) + off
 			  : (int) r;
 	      int nw = g ? wid : 1;
 
@@ -10508,13 +10508,13 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 	      && slots[p].node >= 0 && slots[q].node >= 0
 	      && (unsigned) slots[p].node < nodes.length ()
 	      && (unsigned) slots[q].node < nodes.length ()
-	      && nodes[slots[p].node].kind != LVX_LMS_NODE_EPILOGUE
-	      && nodes[slots[q].node].kind != LVX_LMS_NODE_EPILOGUE)
+	      && nodes[slots[p].node].kind != LMS_NODE_EPILOGUE
+	      && nodes[slots[q].node].kind != LMS_NODE_EPILOGUE)
 	    {
 	      if (any_rw)
 		*any_rw = true;
-	      if (lvx_lms_probe)
-		lvx_lms_dump (";; lvx cms:   slot order: %d/%d on node %d"
+	      if (lms_probe)
+		lms_dump (";; lvx cms:   slot order: %d/%d on node %d"
 			      " reads a register %d/%d writes on node %d,"
 			      " date %d\n", slots[q].insn, slots[q].iter,
 			      slots[q].node, slots[p].insn, slots[p].iter,
@@ -10590,12 +10590,12 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 		{
 		  if (any_rw)
 		    *any_rw = true;
-		  if (!(lvx_cms_jump_last_on_node && jx && same))
+		  if (!(lms_cms_jump_last_on_node && jx && same))
 		    e = true;			/* 1 */
 		}
 	      if ((int) uy == loopback)
 		e = true;			/* 2 */
-	      if (lvx_cms_jump_last_on_node && jy && !jx && same)
+	      if (lms_cms_jump_last_on_node && jy && !jx && same)
 		e = true;			/* 3 */
 	      if (e)
 		{
@@ -10620,7 +10620,7 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 		   legal in a bundle, inexpressible as a sequential stream.
 		   Reporting only "cannot be linearised" would leave no way to
 		   tell an unlucky colouring from a forced one.  */
-		if (lvx_lms_probe)
+		if (lms_probe)
 		  {
 		    /* WHETHER THE CIRCUIT IS CONFINED TO ONE NODE.  A circuit whose
 		       members all share a node is one BLOCK, hence one bundle by the
@@ -10642,17 +10642,17 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 			    else if (slots[a + x].node != n0)
 			      onenode = false;
 			  }
-		      lvx_lms_dump (";; lvx cms:   LINEARSPAN %s nodes"
+		      lms_dump (";; lvx cms:   LINEARSPAN %s nodes"
 				    " date=%d\n",
 				    onenode ? "ONE" : "MANY", slots[a].date);
 		    }
-		    lvx_lms_dump (";; lvx cms:   LINEAR node%d date%d: circuit",
+		    lms_dump (";; lvx cms:   LINEAR node%d date%d: circuit",
 				  slots[a].node, slots[a].date);
 		    for (unsigned x = 0; x < n; x++)
 		      if (!done[x])
-			lvx_lms_dump (" %d/%d", slots[a + x].insn,
+			lms_dump (" %d/%d", slots[a + x].insn,
 				      slots[a + x].iter);
-		    lvx_lms_dump ("\n");
+		    lms_dump ("\n");
 		    for (unsigned x = 0; x < n; x++)
 		      if (!done[x])
 			for (unsigned y = 0; y < n; y++)
@@ -10663,7 +10663,7 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
 
 			      for (int rr = 0; rr < 64; rr++)
 				if ((m >> rr) & 1)
-				  lvx_lms_dump (";; lvx cms:     %d/%d reads"
+				  lms_dump (";; lvx cms:     %d/%d reads"
 						" r%d that %d/%d writes\n",
 						slots[a + x].insn,
 						slots[a + x].iter, rr,
@@ -10742,7 +10742,7 @@ lvx_lms_slot_order (const auto_vec<rtx_insn *> &seq,
    what lets the whole thing be two arrays and two stacks.  */
 
 static bool
-lvx_lms_seq_pcopy (const auto_vec<int> &psrc, const auto_vec<int> &pdst,
+lms_seq_pcopy (const auto_vec<int> &psrc, const auto_vec<int> &pdst,
 		   const auto_vec<machine_mode> &pmode, int scratch,
 		   auto_vec<int> *osrc, auto_vec<int> *odst,
 		   auto_vec<machine_mode> *omode)
@@ -10843,7 +10843,7 @@ lvx_lms_seq_pcopy (const auto_vec<int> &psrc, const auto_vec<int> &pdst,
    only for a doloop whose closing instance was emitted; the caller decides
    between relinking the inherited LOOPDO onto it and turning it into a
    branch loop, and needs the geometry to do either.  */
-struct lvx_lms_hwkernel
+struct lms_hwkernel
 {
   rtx_insn *closing;	/* the kernel's one doloop_end copy, or NULL */
   basic_block before;	/* the block that falls through into the kernel */
@@ -10863,20 +10863,20 @@ struct lvx_lms_hwkernel
 
 /* Whether live range G -- any part of its union -- recorded an indirect use
    at EXIT_INSN, the exit jump (a seq index) whose edge reads the register.
-   This is the per-exit record lvx_lms_capture_exit_live leaves on the range
+   This is the per-exit record lms_capture_exit_live leaves on the range
    open at each jump; EXIT_LIVE is its union over the exits.  */
 
 static bool
-lvx_lms_lrange_indirect_at (const auto_vec<lvx_lms_lrange_part *> &lr, int g,
+lms_lrange_indirect_at (const auto_vec<lms_lrange_part *> &lr, int g,
 			    unsigned exit_insn)
 {
   for (unsigned p = 0; p < lr.length (); p++)
     {
       if (lr[p]->effects.is_empty ()
-	  || lvx_lms_lrange_root (lr, (int) p) != g)
+	  || lms_lrange_root (lr, (int) p) != g)
 	continue;
       for (unsigned e = 0; e < lr[p]->effects.length (); e++)
-	if (lr[p]->effects[e].slot == LVX_LMS_SLOT_INDIRECT
+	if (lr[p]->effects[e].slot == LMS_SLOT_INDIRECT
 	    && lr[p]->effects[e].insn == exit_insn)
 	  return true;
     }
@@ -10900,7 +10900,7 @@ lvx_lms_lrange_indirect_at (const auto_vec<lvx_lms_lrange_part *> &lr, int g,
 
    The bundles of the node emitted so far are read back from their group tags
    and costed with the same resource model the schedule used
-   (lvx_lms_resources_add / lvx_lms_slot_fits_p), so "room" means exactly what
+   (lms_resources_add / lms_slot_fits_p), so "room" means exactly what
    it meant to the scheduler.  The BRANCH goes into the loopback's own cycle
    when a BCU slot is free there: it is that cycle's terminator and the block
    ends with it, so it joins the bundle rather than following it.  The
@@ -10925,10 +10925,10 @@ lvx_lms_lrange_indirect_at (const auto_vec<lvx_lms_lrange_part *> &lr, int g,
    MAY_TAG false leaves everything untagged, for the mode that hands epilogue
    blocks to SCHED2.  */
 
-static int lvx_lms_cex_placed_dec, lvx_lms_cex_placed_br, lvx_lms_cex_extra;
+static int lms_cex_placed_dec, lms_cex_placed_br, lms_cex_extra;
 
 static rtx_insn *
-lvx_lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
+lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
 			    int key, rtx_insn *decr, rtx_insn *jump,
 			    bool may_tag)
 {
@@ -10955,7 +10955,7 @@ lvx_lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
       if (NONDEBUG_INSN_P (i) && GET_CODE (PATTERN (i)) != USE
 	  && GET_CODE (PATTERN (i)) != CLOBBER)
 	{
-	  int g = lvx_lms_group_of_uid (INSN_UID (i));
+	  int g = lms_group_of_uid (INSN_UID (i));
 
 	  if (g != 0 && g == cur)
 	    glast[glast.length () - 1] = i;
@@ -10986,11 +10986,11 @@ lvx_lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
 	     member emitted by gen_move_insn -- an entry or tied copy -- has
 	     no INSN_CODE yet and would cost nothing.  */
 	  if (NONDEBUG_INSN_P (i) && recog_memoized (i) >= 0)
-	    lvx_lms_resources_add (&res, i, 0);
+	    lms_resources_add (&res, i, 0);
 	  if (i == glast[ng - 1])
 	    break;
 	}
-      if (lvx_lms_slot_fits_p (&res, jump, 0))
+      if (lms_slot_fits_p (&res, jump, 0))
 	br_in_cycle = true;
     }
 
@@ -11021,11 +11021,11 @@ lvx_lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
 	for (rtx_insn *i = gfirst[k]; ; i = NEXT_INSN (i))
 	  {
 	    if (NONDEBUG_INSN_P (i) && recog_memoized (i) >= 0)
-	      lvx_lms_resources_add (&res, i, 0);
+	      lms_resources_add (&res, i, 0);
 	    if (i == glast[k])
 	      break;
 	  }
-	if (!lvx_lms_slot_fits_p (&res, decr, 0))
+	if (!lms_slot_fits_p (&res, decr, 0))
 	  continue;
 	if (glast[k] != PREV_INSN (decr))
 	  {
@@ -11037,7 +11037,7 @@ lvx_lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
 	    if (jump == NULL)
 	      tail = after;
 	  }
-	lvx_lms_group_tag (glast[k], nd, (gtag[k] - 1) & 0xffff, key);
+	lms_group_tag (glast[k], nd, (gtag[k] - 1) & 0xffff, key);
 	dec_placed = true;
       }
 
@@ -11054,13 +11054,13 @@ lvx_lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
       for (rtx_insn *i = gfirst[ng - 1]; ; i = NEXT_INSN (i))
 	{
 	  if (NONDEBUG_INSN_P (i) && recog_memoized (i) >= 0)
-	    lvx_lms_resources_add (&res, i, 0);
+	    lms_resources_add (&res, i, 0);
 	  if (i == glast[ng - 1])
 	    break;
 	}
-      if (lvx_lms_slot_fits_p (&res, decr, 0))
+      if (lms_slot_fits_p (&res, decr, 0))
 	{
-	  lvx_lms_group_tag (after, nd, date, key);
+	  lms_group_tag (after, nd, date, key);
 	  dec_placed = true;
 	  br_in_cycle = false;
 	}
@@ -11073,35 +11073,35 @@ lvx_lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
 	 placed it stays between them, untagged, and the branch then starts a
 	 bundle of its own as before.  */
       if (PREV_INSN (jump) == after)
-	lvx_lms_group_tag (after, nd, date, key);
+	lms_group_tag (after, nd, date, key);
       else
 	br_in_cycle = false;
     }
 
   if (dec_placed)
-    lvx_lms_cex_placed_dec++;
+    lms_cex_placed_dec++;
   else if (decr)
-    lvx_lms_cex_extra++;
+    lms_cex_extra++;
   if (br_in_cycle)
-    lvx_lms_cex_placed_br++;
+    lms_cex_placed_br++;
   else if (jump)
-    lvx_lms_cex_extra++;
+    lms_cex_extra++;
   if (decr && !dec_placed)
-    lvx_lms_dump (";; lvx cms:   counted exit at node %d date %d: no bundle"
+    lms_dump (";; lvx cms:   counted exit at node %d date %d: no bundle"
 		  " with room for the decrement, one cycle added\n", nd, date);
   return tail;
 }
 
 static bool
-lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
+lms_emit_pipeline (const struct lms_site *site,
 		       const auto_vec<rtx_insn *> &seq,
-		       const auto_vec<lvx_lms_slot> &slots,
-		       const auto_vec<lvx_lms_node> &nodes,
+		       const auto_vec<lms_slot> &slots,
+		       const auto_vec<lms_node> &nodes,
 		       const auto_vec<basic_block> &blocks,
-		       const auto_vec<lvx_lms_lrange_part *> &lr,
+		       const auto_vec<lms_lrange_part *> &lr,
 		       unsigned HOST_WIDE_INT avail,
 		       int *nemit_out, const char **why,
-		       struct lvx_lms_hwkernel *hk = NULL,
+		       struct lms_hwkernel *hk = NULL,
 		       /* The register withheld from the colouring for the
 			  hardware loop's counter, or -1.  */
 		       int hwres = -1)
@@ -11274,12 +11274,12 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      than the first cycle of L's slab, and the slab whose loopback exits is
      by construction in the leftover copy.  At KUNROLL = 1 the structure is
      the same with T = M - 1 trips and a leftover of one window.  */
-  bool uguard = (lvx_lms_unfold_did && lvx_lms_unfold_rem != 0);
-  bool hwkern = (doloop && (site->kunroll > 1 || uguard) && lvx_lms_hwkern
-		 && (!data_exit || lvx_lms_hwkern_dataexit));
-  if (doloop && (site->kunroll > 1 || uguard) && lvx_lms_hwkern && data_exit
-      && !lvx_lms_hwkern_dataexit)
-    lvx_lms_dump (";; lvx cms:   hwkern declined: a data-dependent exit"
+  bool uguard = (lms_unfold_did && lms_unfold_rem != 0);
+  bool hwkern = (doloop && (site->kunroll > 1 || uguard) && lms_hwkern
+		 && (!data_exit || lms_hwkern_dataexit));
+  if (doloop && (site->kunroll > 1 || uguard) && lms_hwkern && data_exit
+      && !lms_hwkern_dataexit)
+    lms_dump (";; lvx cms:   hwkern declined: a data-dependent exit"
 		  ", the kernel stays counted\n");
   /* Every jump must have a destination outside the loop to drain to, or it is
      an intra-loop branch this emission does not model.  */
@@ -11287,12 +11287,12 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      live-range roots, which are only meaningful within a single loop's
      colouring, so each walk that emits gets its own id and the checker drops
      its OWNER map when the id changes.  */
-  lvx_lms_flow_region++;
+  lms_flow_region++;
 
   *why = "a jump has no exit out of the loop";
   for (unsigned i = 0; i < seq.length (); i++)
     if (JUMP_P (seq[i]) && (int) i != loopback
-	&& !lvx_lms_jump_exit_dest (site, seq[i]))
+	&& !lms_jump_exit_dest (site, seq[i]))
       return false;
 
   /* The first kernel node is the branch target that closes the loop, and the
@@ -11301,13 +11301,13 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      EXIT_DATE would not work: a kernel node has none, it is -1.  */
   int kfirst = -1, mainep = -1;
   for (unsigned k = 0; k < nnode; k++)
-    if (nodes[k].kind == LVX_LMS_NODE_KERNEL)
+    if (nodes[k].kind == LMS_NODE_KERNEL)
       {
 	kfirst = (int) k;
 	break;
       }
   for (unsigned k = 0; k < nnode; k++)
-    if (nodes[k].kind == LVX_LMS_NODE_EPILOGUE && nodes[k].main_epilogue)
+    if (nodes[k].kind == LMS_NODE_EPILOGUE && nodes[k].main_epilogue)
       mainep = (int) k;
   *why = "no kernel node or no main epilogue";
   if (kfirst < 0 || mainep < 0)
@@ -11370,9 +11370,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      its trips in the counter's own register.  */
   bool ctrip = false, ct_cut = false;
   /* The counted exits' software instances are PLACED into bundles with room
-     by lvx_lms_place_counted_exit, which also counts what it could not
+     by lms_place_counted_exit, which also counts what it could not
      place.  */
-  lvx_lms_cex_placed_dec = lvx_lms_cex_placed_br = lvx_lms_cex_extra = 0;
+  lms_cex_placed_dec = lms_cex_placed_br = lms_cex_extra = 0;
   /* CT_PROLOG: N <= P, the exit is a prologue instance and nothing after it
      runs -- no kernel, no hardware loop.  CT_NOHW: T <= 1, the hardware loop
      would run zero or one trips, so none is issued and the exit-free copy
@@ -11381,7 +11381,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      hardware loop counted to one is only its overhead.  */
   bool ct_prolog = false, ct_nohw = false;
   int ct_R = 0, ct_T = 0, ct_live_iter = -1, ct_nlb = 0;
-  if (lvx_lms_const_trip && doloop && site->trip > 0
+  if (lms_const_trip && doloop && site->trip > 0
       && (hwkern || site->kunroll == 1))
     {
       int ck = site->kunroll;
@@ -11397,7 +11397,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  ct_live_iter = lk - ck + ct_R;
 	  ctrip = true;
 	  ct_nohw = hwkern && ct_T <= 1;
-	  lvx_lms_dump (";; lvx cms:   const trip N=" HOST_WIDE_INT_PRINT_DEC
+	  lms_dump (";; lvx cms:   const trip N=" HOST_WIDE_INT_PRINT_DEC
 			" P=" HOST_WIDE_INT_PRINT_DEC " M="
 			HOST_WIDE_INT_PRINT_DEC " T=%d R=%d: the loopback"
 			" exits at iteration %d, %s%s\n", cn, cp, cm, ct_T, ct_R,
@@ -11413,13 +11413,13 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  ct_prolog = true;
 	  ctrip = true;
 	  hwkern = false;
-	  lvx_lms_dump (";; lvx cms:   const trip N=" HOST_WIDE_INT_PRINT_DEC
+	  lms_dump (";; lvx cms:   const trip N=" HOST_WIDE_INT_PRINT_DEC
 			" <= P=" HOST_WIDE_INT_PRINT_DEC ": the loopback exits"
 			" at prologue iteration %d, no kernel\n", cn, cp,
 			ct_live_iter);
 	}
       else
-	lvx_lms_dump (";; lvx cms:   const trip N=" HOST_WIDE_INT_PRINT_DEC
+	lms_dump (";; lvx cms:   const trip N=" HOST_WIDE_INT_PRINT_DEC
 		      " declined: P=" HOST_WIDE_INT_PRINT_DEC " kfirst=%d\n",
 		      cn, cp, kfirst);
     }
@@ -11430,12 +11430,12 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
     {
       rtx cpat = PATTERN (seq[loopback]);
       rtx cnt = SET_DEST (XVECEXP (cpat, 0, 1));
-      int cslot = lvx_lms_reg_index (cpat, &SET_DEST (XVECEXP (cpat, 0, 1)));
+      int cslot = lms_reg_index (cpat, &SET_DEST (XVECEXP (cpat, 0, 1)));
       bool cdly = false;
-      lvx_lms_lrange_part *cg = lvx_lms_lrange_of (lr, loopback, cslot, &cdly);
+      lms_lrange_part *cg = lms_lrange_of (lr, loopback, cslot, &cdly);
 
       if (REG_P (cnt) && (!cg || cg->p2unroll == 1))
-	ct_creg = cg ? lvx_lms_lrange_reg (cg, 0, cdly) : (int) REGNO (cnt);
+	ct_creg = cg ? lms_lrange_reg (cg, 0, cdly) : (int) REGNO (cnt);
     }
 
   int hwreg = -1;
@@ -11444,7 +11444,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
   basic_block hw_sbb = NULL, hw_kbb = NULL, hw_last = NULL;
   if (hwkern && kfirst == 0)
     {
-      lvx_lms_dump (";; lvx cms:   hwkern declined: no prologue to set the"
+      lms_dump (";; lvx cms:   hwkern declined: no prologue to set the"
 		    " count up from, the kernel stays counted\n");
       hwkern = false;
     }
@@ -11453,8 +11453,8 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
       unsigned HOST_WIDE_INT free_regs = ct_nohw ? 0 : avail;
       for (unsigned g = 0; g < lr.length (); g++)
 	{
-	  lvx_lms_lrange_part *q = lr[g];
-	  for (int x = 0; x < LVX_LMS_MAX_KUNROLL; x++)
+	  lms_lrange_part *q = lr[g];
+	  for (int x = 0; x < LMS_MAX_KUNROLL; x++)
 	    if (q->reg[x] >= 0 && q->reg[x] < 64)
 	      for (int t = 0; t < MAX (q->nregs, 1) && q->reg[x] + t < 64; t++)
 		free_regs &= ~((unsigned HOST_WIDE_INT) 1 << (q->reg[x] + t));
@@ -11479,7 +11479,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
       if (hwreg < 0 && ctrip && !ct_nohw && ct_creg >= 0)
 	{
 	  hwreg = ct_creg;
-	  lvx_lms_dump (";; lvx cms:   hwkern: no free register for the trip"
+	  lms_dump (";; lvx cms:   hwkern: no free register for the trip"
 			" count, the counter's own r%d serves under the"
 			" constant trip\n", ct_creg);
 	}
@@ -11488,7 +11488,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
       if ((hwreg < 0 && !ct_nohw) || ke == NULL
 	  || !(ke->flags & EDGE_FALLTHRU))
 	{
-	  lvx_lms_dump (";; lvx cms:   hwkern declined: %s, the kernel stays"
+	  lms_dump (";; lvx cms:   hwkern declined: %s, the kernel stays"
 			" counted\n",
 			hwreg < 0 ? "no free register for the trip count"
 				  : "no fall-through into the kernel");
@@ -11500,7 +11500,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
   if (ctrip && !hwkern && !ct_prolog && site->kunroll > 1)
     {
       ctrip = false;
-      lvx_lms_dump (";; lvx cms:   const trip withdrawn: the kernel stays"
+      lms_dump (";; lvx cms:   const trip withdrawn: the kernel stays"
 		    " counted\n");
     }
   if (hk)
@@ -11515,8 +11515,8 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      kernel node loops.  */
   auto owned = [&] (int n) -> bool
     {
-      return (!lvx_lms_sched2_acyclic
-	      || (nodes[n].kind == LVX_LMS_NODE_KERNEL && !hwkern));
+      return (!lms_sched2_acyclic
+	      || (nodes[n].kind == LMS_NODE_KERNEL && !hwkern));
     };
 
   /* THE UNFOLD'S GUARDS: WHAT THEY NEED, DECIDED BEFORE ANYTHING IS TOUCHED.
@@ -11532,7 +11532,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
      The refusals here are those the admission check could not ask -- a free
      register, the exit-free copy having survived its own demotions -- and
-     the one it did ask (lvx_lms_unfold_guard_feasible_p) re-asked on this
+     the one it did ask (lms_unfold_guard_feasible_p) re-asked on this
      body.  */
   int ugreg = -1, ubidx = -1, ubslot = -1, nuguard = 0, nudrop = 0;
   rtx ulimit_rtx = NULL_RTX;
@@ -11547,9 +11547,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  unsigned HOST_WIDE_INT free_regs = avail;
 
 	  *why = "the unfold's guard has no bound register";
-	  if (lvx_lms_unfold_limitreg < 0 || lvx_lms_unfold_basereg < 0)
+	  if (lms_unfold_limitreg < 0 || lms_unfold_basereg < 0)
 	    return false;
-	  ulimit_rtx = gen_rtx_REG (Pmode, lvx_lms_unfold_limitreg);
+	  ulimit_rtx = gen_rtx_REG (Pmode, lms_unfold_limitreg);
 	  /* THE FIRST READ OF THE INDUCTION VARIABLE IN BODY ORDER is what
 	     holds its value at the start of the iteration, whether the
 	     variable is a collapsed base (one bump, after the last copy) or a
@@ -11562,12 +11562,12 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	      rtx *loc = NULL;
 
 	      if (!NONDEBUG_INSN_P (seq[z])
-		  || !refers_to_regno_p ((unsigned) lvx_lms_unfold_basereg,
-					 (unsigned) lvx_lms_unfold_basereg + 1,
+		  || !refers_to_regno_p ((unsigned) lms_unfold_basereg,
+					 (unsigned) lms_unfold_basereg + 1,
 					 PATTERN (seq[z]), NULL))
 		continue;
-	      if (lvx_lms_regno_increment_p (seq[z],
-					     (unsigned) lvx_lms_unfold_basereg,
+	      if (lms_regno_increment_p (seq[z],
+					     (unsigned) lms_unfold_basereg,
 					     &c))
 		loc = &XEXP (SET_SRC (PATTERN (seq[z])), 0);
 	      else
@@ -11575,13 +11575,13 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		  subrtx_ptr_iterator::array_type array;
 		  FOR_EACH_SUBRTX_PTR (iter, array, &PATTERN (seq[z]), NONCONST)
 		    if (REG_P (**iter)
-			&& REGNO (**iter) == (unsigned) lvx_lms_unfold_basereg)
+			&& REGNO (**iter) == (unsigned) lms_unfold_basereg)
 		      { loc = *iter; break; }
 		}
 	      if (loc)
 		{
 		  ubidx = (int) z;
-		  ubslot = lvx_lms_reg_index (PATTERN (seq[z]), loc);
+		  ubslot = lms_reg_index (PATTERN (seq[z]), loc);
 		}
 	    }
 	  *why = "the unfold's guard cannot find a read of the base";
@@ -11602,8 +11602,8 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    {
 	      for (unsigned g = 0; g < lr.length (); g++)
 		{
-		  lvx_lms_lrange_part *q = lr[g];
-		  for (int x = 0; x < LVX_LMS_MAX_KUNROLL; x++)
+		  lms_lrange_part *q = lr[g];
+		  for (int x = 0; x < LMS_MAX_KUNROLL; x++)
 		    if (q->reg[x] >= 0 && q->reg[x] < 64)
 		      for (int t = 0; t < MAX (q->nregs, 1) && q->reg[x] + t < 64;
 			   t++)
@@ -11611,7 +11611,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 				       << (q->reg[x] + t));
 		}
 	      free_regs &= ~((unsigned HOST_WIDE_INT) 1
-			     << lvx_lms_unfold_limitreg);
+			     << lms_unfold_limitreg);
 	      for (int r = 0; r < 64 && ugreg < 0; r++)
 		if ((free_regs >> r) & 1)
 		  ugreg = r;
@@ -11620,12 +11620,12 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  if (ugreg < 0)
 	    return false;
 	}
-      lvx_lms_dump (";; lvx cms:   unfold guards: %s form, R=%d live_iter=%d"
+      lms_dump (";; lvx cms:   unfold guards: %s form, R=%d live_iter=%d"
 		    " scratch=r%d limit=r%d base=r%d bump=%d/%d step="
 		    HOST_WIDE_INT_PRINT_DEC "\n",
-		    ctrip ? "static" : "dynamic", lvx_lms_unfold_r,
-		    ct_live_iter, ugreg, lvx_lms_unfold_limitreg,
-		    lvx_lms_unfold_basereg, ubidx, ubslot, lvx_lms_unfold_step);
+		    ctrip ? "static" : "dynamic", lms_unfold_r,
+		    ct_live_iter, ugreg, lms_unfold_limitreg,
+		    lms_unfold_basereg, ubidx, ubslot, lms_unfold_step);
     }
 
   /* A SIDE EFFECT IN THE PROLOGUE IS NOT THE SAME AS A SPECULATED ONE.
@@ -11654,7 +11654,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
            = sigma (store) - sigma (branch) + II >= 1,
 
      STRICTLY after the branch that admits it.  The intra-cycle order
-     (lvx_lms_slot_order) forces the terminator last in its cycle, so
+     (lms_slot_order) forces the terminator last in its cycle, so
      `strictly' is what is needed: a store sharing the branch's cycle would
      be emitted before it.  Every jump instance before ITER_SLOT is emitted
      as an early exit, so when that branch is taken the loop leaves for an
@@ -11677,7 +11677,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
       if (nd < 0 || nd >= (int) nnode || i >= seq.length ())
 	continue;
-      if (nodes[nd].kind != LVX_LMS_NODE_PROLOGUE)
+      if (nodes[nd].kind != LMS_NODE_PROLOGUE)
 	continue;
 
       /* A CALL IS STILL REFUSED OUTRIGHT.  Loop eligibility declines a body
@@ -11731,7 +11731,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	     blocks; each early exit is paired with its own epilogue node by
 	     (exit_date, exit_iter, exit_insn); and that epilogue's block is
 	     redirected with `redirect_edge_and_branch_force' to
-	     `lvx_lms_jump_exit_dest', the destination the original jump had.
+	     `lms_jump_exit_dest', the destination the original jump had.
 	     So the branch really is emitted as a branch out, and a later node
 	     is on its fall-through path.
 
@@ -11749,7 +11749,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		  || j >= seq.length () || !JUMP_P (seq[j]))
 		continue;
 	      for (unsigned e = 0; e < nnode; e++)
-		if (nodes[e].kind == LVX_LMS_NODE_EPILOGUE
+		if (nodes[e].kind == LMS_NODE_EPILOGUE
 		    && !nodes[e].main_epilogue
 		    && nodes[e].exit_date == slots[r].date
 		    && nodes[e].exit_iter == slots[r].iter
@@ -11762,7 +11762,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  if (guarded)
 	    {
 	      nse0g++;
-	      lvx_lms_dump (";; lvx cms:   prologue iter0 side effect insn=%u"
+	      lms_dump (";; lvx cms:   prologue iter0 side effect insn=%u"
 			    " date=%d guarded by an earlier exit\n", i,
 			    slots[q].date);
 	      continue;
@@ -11778,7 +11778,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	     and iteration 0 begins exactly when the loop is entered.
 
 	     The prologue is where that becomes exact rather than plausible.
-	     lvx_lms_make_nodes puts every prologue block on
+	     lms_make_nodes puts every prologue block on
 	     `split_edge (find_edge (preheader, header))', so control reaches the
 	     prologue on precisely the paths that reached the header.  Performing
 	     iteration 0's ungoverned side effect there is therefore not
@@ -11786,7 +11786,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	     already performed.
 
 	     PROGRAM ORDER IS THE TEST, not the schedule's.  SEQ is ONE body copy
-	     -- lvx_lms_build_plan replicates it for KUNROLL -- so `no jump below
+	     -- lms_build_plan replicates it for KUNROLL -- so `no jump below
 	     I' is a per-iteration statement, and an insn in a later unrolled copy
 	     still has the earlier copy's jumps before it and is refused.  With
 	     JOINS refused at admission the body is a chain with exits off it, so
@@ -11814,7 +11814,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    if (!governed)
 	      {
 		nse0u++;
-		lvx_lms_dump (";; lvx cms:   prologue iter0 side effect insn=%u"
+		lms_dump (";; lvx cms:   prologue iter0 side effect insn=%u"
 			      " date=%d ungoverned, entering performs it\n", i,
 			      slots[q].date);
 		continue;
@@ -11824,7 +11824,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  if (!site->entry_admits)
 	    {
 	      *why = "the prologue would speculate iteration 0's side effect";
-	      lvx_lms_dump (";; lvx cms:   prologue iter0 side effect insn=%u"
+	      lms_dump (";; lvx cms:   prologue iter0 side effect insn=%u"
 			    " date=%d, entry does not admit it\n", i,
 			    slots[q].date);
 	      return false;
@@ -11846,7 +11846,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    admit = slots[r].date;
 	if (admit < 0 || admit >= slots[q].date)
 	  {
-	    lvx_lms_dump (";; lvx cms:   prologue side effect insn=%u iter=%d"
+	    lms_dump (";; lvx cms:   prologue side effect insn=%u iter=%d"
 			  " date=%d admit=%d\n", i, slots[q].iter,
 			  slots[q].date, admit);
 	    return false;
@@ -11857,7 +11857,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
   /* How many prologue side effects each kind of admission covered.  A zero
      NSEL means the iteration >= 1 case was not exercised, which is worth
      knowing about a path that is trusted to the arc.  */
-  lvx_lms_dump (";; lvx cms:   prologue sideeffects iter0=%d iter0guarded=%d"
+  lms_dump (";; lvx cms:   prologue sideeffects iter0=%d iter0guarded=%d"
 		" iter0ungoverned=%d iterN=%d\n", nse0, nse0g, nse0u, nsel);
 
   /* THE EPILOGUES LEAVE THE CHAIN FIRST, before any insn is emitted: once
@@ -11889,10 +11889,10 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      are noted at their site.  */
   for (unsigned g = 0; g < lr.length (); g++)
     {
-      lvx_lms_lrange_part *q = lr[g];
+      lms_lrange_part *q = lr[g];
 
       if (q->effects.is_empty () || !q->exit_live
-	  || lvx_lms_lrange_root (lr, (int) g) != (int) g
+	  || lms_lrange_root (lr, (int) g) != (int) g
 	  || !q->effects[0].is_def)
 	continue;
       /* A TUPLE IS NOT REFUSED: a tuple copy IS the parallel
@@ -11900,7 +11900,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	 the register-level sequentialisation does the rest.  */
       *why = "a live-out range's definition has no operand";
       if (q->effects[0].insn >= seq.length ()
-	  || !lvx_lms_reg_at (&PATTERN (seq[q->effects[0].insn]),
+	  || !lms_reg_at (&PATTERN (seq[q->effects[0].insn]),
 			      q->effects[0].slot))
 	return false;
     }
@@ -11915,7 +11915,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
      THE CONDITION IS NOT TWO BRANCHES IN A CYCLE, even when two jumps share a
      date.  The node carries ONE jump slot and the blocked slot is an
-     ORDINARY instruction: a node spans a range of dates, lvx_lms_slot_order
+     ORDINARY instruction: a node spans a range of dates, lms_slot_order
      puts the terminator last only WITHIN A CYCLE, and an ordinary slot at a
      later date in the same node therefore follows it.  Two branches in one
      cycle is a real and separate question -- the architecture allows it, BCU
@@ -11924,7 +11924,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
      SO THE TEST IS THE EMITTER'S OWN: walk the order emission will walk, and
      refuse if any slot follows a jump on its node.  Asking
-     lvx_lms_slot_order here rather than reasoning about dates means the check
+     lms_slot_order here rather than reasoning about dates means the check
      cannot drift from the order it is checking.
 
      AND IT IS TAKEN HERE rather than inside the emit loop: by then the
@@ -11937,7 +11937,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
     auto_vec<bool> closed;
 
     *why = "a cycle's reads and writes cannot be linearised";
-    if (!lvx_lms_slot_order (seq, slots, lr, loopback, probe_order, NULL,
+    if (!lms_slot_order (seq, slots, lr, loopback, probe_order, NULL,
 			     nodes))
       return false;
 
@@ -11961,10 +11961,10 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  {
 	    /* WHICH slot followed WHICH terminator, and on what node.  The
 	       node boundaries were assigned by the plan walk in (date, iter)
-	       order; this check walks lvx_lms_slot_order, the order emission
+	       order; this check walks lms_slot_order, the order emission
 	       uses.  Where the two disagree a slot can land after its own
 	       node's jump, and only the pair tells which it was.  */
-	    lvx_lms_dump (";; lvx cms:   TWOTERM node=%d kind=%d blocked"
+	    lms_dump (";; lvx cms:   TWOTERM node=%d kind=%d blocked"
 			  " insn=%u date=%d iter=%d jmp=%d, closed by insn=%d"
 			  " date=%d\n", nd, (int) nodes[nd].kind, i,
 			  slots[q].date, slots[q].iter,
@@ -11990,12 +11990,12 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	 belong to the latch.  */
       basic_block dest = site->exit_dest;
 
-      if (nodes[k].kind != LVX_LMS_NODE_EPILOGUE)
+      if (nodes[k].kind != LMS_NODE_EPILOGUE)
 	continue;
       if (!nodes[k].main_epilogue && nodes[k].exit_insn >= 0
 	  && nodes[k].exit_insn < (int) seq.length ())
 	{
-	  dest = lvx_lms_jump_exit_dest (site, seq[nodes[k].exit_insn]);
+	  dest = lms_jump_exit_dest (site, seq[nodes[k].exit_insn]);
 	  if (!dest)
 	    return false;
 	}
@@ -12024,15 +12024,15 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
   auto_vec<int> order;
 
   *why = "a cycle's reads and writes cannot be linearised";
-  if (!lvx_lms_slot_order (seq, slots, lr, loopback, order, NULL, nodes))
+  if (!lms_slot_order (seq, slots, lr, loopback, order, NULL, nodes))
     return false;
   for (unsigned oq = 0; oq < order.length (); oq++)
     {
       unsigned q = (unsigned) order[oq];
       int nd = slots[q].node;
       unsigned i = (unsigned) slots[q].insn;
-      lvx_lms_ufread_node = nd;
-      lvx_lms_ufread_kind = (nd >= 0 && nd < (int) nnode) ? nodes[nd].kind : -1;
+      lms_ufread_node = nd;
+      lms_ufread_kind = (nd >= 0 && nd < (int) nnode) ? nodes[nd].kind : -1;
       if (nd < 0 || nd >= (int) nnode || i >= seq.length ())
 	continue;
       basic_block bb = blocks[nd];
@@ -12045,9 +12045,9 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	 entered.  Neither is emitted; the caller deletes the blocks.  */
       if (ctrip)
 	{
-	  if (ct_cut && nodes[nd].kind != LVX_LMS_NODE_EPILOGUE)
+	  if (ct_cut && nodes[nd].kind != LMS_NODE_EPILOGUE)
 	    continue;
-	  if (nodes[nd].kind == LVX_LMS_NODE_EPILOGUE
+	  if (nodes[nd].kind == LMS_NODE_EPILOGUE
 	      && nodes[nd].exit_insn == loopback
 	      && nodes[nd].exit_iter != ct_live_iter)
 	    continue;
@@ -12077,7 +12077,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	 verifier rejects outright ("flow control insn inside a basic block",
 	 rtl_verify_bb_insns).
 
-	 lvx_lms_slot_order puts the terminator last, but it does so WITHIN A
+	 lms_slot_order puts the terminator last, but it does so WITHIN A
 	 CYCLE, and that is not the same thing: in a multi-exit body a
 	 data-dependent exit can be scheduled in an earlier cycle than other
 	 slots on its own path, and then the order is correct per cycle and
@@ -12131,7 +12131,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		 JUMP_LABEL is left as it was set above: delete_insn reads it
 		 to drop the LABEL_NUSES this emission had just claimed.  */
 	      delete_insn (j);
-	      lvx_lms_dump (";; lvx cms:   closing branch dropped, the"
+	      lms_dump (";; lvx cms:   closing branch dropped, the"
 			    " remainder copy falls into the drain\n");
 	      continue;
 	    }
@@ -12171,19 +12171,19 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		 it has not got.  */
 	      int ep = -1;
 	      rtx cnt = SET_DEST (XVECEXP (PATTERN (seq[i]), 0, 1));
-	      int cslot = lvx_lms_reg_index (PATTERN (seq[i]),
+	      int cslot = lms_reg_index (PATTERN (seq[i]),
 					     &SET_DEST (XVECEXP (PATTERN
 								   (seq[i]),
 								 0, 1)));
 	      bool cdly = false;
-	      lvx_lms_lrange_part *cg = lvx_lms_lrange_of (lr, i, cslot, &cdly);
-	      int creg = cg ? lvx_lms_lrange_reg (cg, slots[q].iter, cdly)
+	      lms_lrange_part *cg = lms_lrange_of (lr, i, cslot, &cdly);
+	      int creg = cg ? lms_lrange_reg (cg, slots[q].iter, cdly)
 			    : (REG_P (cnt) ? (int) REGNO (cnt) : -1);
 	      machine_mode cm = GET_MODE (cnt);
 	      rtx creg_rtx;
 
 	      for (unsigned e = 0; e < nnode; e++)
-		if (nodes[e].kind == LVX_LMS_NODE_EPILOGUE
+		if (nodes[e].kind == LMS_NODE_EPILOGUE
 		    && !nodes[e].main_epilogue
 		    && nodes[e].exit_date == slots[q].date
 		    && nodes[e].exit_iter == slots[q].iter
@@ -12203,7 +12203,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	      /* Under hwkern the plan's kernel is the REMAINDER copy, run at
 		 most once after the hardware loop, so its counted exits are
 		 outside the loop and do not forbid it.  */
-	      if (hk && nodes[nd].kind == LVX_LMS_NODE_KERNEL && !hwkern)
+	      if (hk && nodes[nd].kind == LMS_NODE_KERNEL && !hwkern)
 		hk->kernel_exits++;
 	      /* Under a constant trip, a counted exit whose outcome is known.
 		 In the prologue it cannot fire, so only its decrement is kept -- the
@@ -12214,7 +12214,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		 would have left it, the fall-through into the rest of the
 		 copy removed.  The closing instance at R = K is the hwkern
 		 drop above, so it never reaches here.  */
-	      if (ctrip && ct_prolog && nodes[nd].kind == LVX_LMS_NODE_PROLOGUE
+	      if (ctrip && ct_prolog && nodes[nd].kind == LMS_NODE_PROLOGUE
 		  && slots[q].iter == ct_live_iter)
 		{
 		  /* N <= P: this instance is the exit.  Its decrement brings
@@ -12240,43 +12240,43 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      edge ne = make_edge (bb, blocks[ep], 0);
 		      ne->probability = profile_probability::always ();
 		    }
-		  tail[nd] = lvx_lms_place_counted_exit (bb, nd, after,
+		  tail[nd] = lms_place_counted_exit (bb, nd, after,
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, di, uj,
 							 owned (nd));
 		  nemit += 2;
 		  ct_cut = true;
-		  lvx_lms_dump (";; lvx cms:   const trip: prologue counted"
+		  lms_dump (";; lvx cms:   const trip: prologue counted"
 				" exit insn=%u iter=%d is THE exit -> node %d,"
 				" nothing after it is emitted\n", i,
 				slots[q].iter, ep);
 		  continue;
 		}
-	      if (ctrip && nodes[nd].kind == LVX_LMS_NODE_PROLOGUE)
+	      if (ctrip && nodes[nd].kind == LMS_NODE_PROLOGUE)
 		{
 		  rtx decr = (cm == SImode
 			      ? gen_addsi3 (creg_rtx, creg_rtx, constm1_rtx)
 			      : gen_adddi3 (creg_rtx, creg_rtx, constm1_rtx));
 		  rtx_insn *di = emit_insn_after_noloc (decr, after, NULL);
 
-		  tail[nd] = lvx_lms_place_counted_exit (bb, nd, after,
+		  tail[nd] = lms_place_counted_exit (bb, nd, after,
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, di, NULL,
 							 owned (nd));
 		  nemit++;
-		  lvx_lms_dump (";; lvx cms:   const trip: prologue counted"
+		  lms_dump (";; lvx cms:   const trip: prologue counted"
 				" exit insn=%u iter=%d cannot fire, decrement"
 				" kept\n", i, slots[q].iter);
 		  continue;
 		}
-	      if (ctrip && nodes[nd].kind == LVX_LMS_NODE_KERNEL)
+	      if (ctrip && nodes[nd].kind == LMS_NODE_KERNEL)
 		{
 		  ct_nlb++;
 		  if (ct_nlb < ct_R)
 		    {
-		      lvx_lms_dump (";; lvx cms:   const trip: leftover"
+		      lms_dump (";; lvx cms:   const trip: leftover"
 				    " counted exit insn=%u iter=%d cannot"
 				    " fire, not emitted\n", i, slots[q].iter);
 		      continue;
@@ -12301,14 +12301,14 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      edge ne = make_edge (bb, blocks[ep], 0);
 		      ne->probability = profile_probability::always ();
 		    }
-		  tail[nd] = lvx_lms_place_counted_exit (bb, nd, after,
+		  tail[nd] = lms_place_counted_exit (bb, nd, after,
 							 slots[q].date,
 							 slots[q].iter * 65536
 							 + (int) i, zi, uj,
 							 owned (nd));
 		  nemit += 2;
 		  ct_cut = true;
-		  lvx_lms_dump (";; lvx cms:   const trip: leftover counted"
+		  lms_dump (";; lvx cms:   const trip: leftover counted"
 				" exit insn=%u iter=%d is THE exit -> node %d,"
 				" the copy is cut here\n", i, slots[q].iter,
 				ep);
@@ -12340,16 +12340,16 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      fe->probability = profile_probability::even ();
 		  }
 		/* An insn of a node LMS does not own is left untagged, which
-		   is what leaves its block to SCHED2 -- lvx_lms_own_blocks
+		   is what leaves its block to SCHED2 -- lms_own_blocks
 		   derives BB_DISABLE_SCHEDULE from these tags, and the group
 		   invariant must not be asserted over a block LMS no longer
 		   owns.  */
-		tail[nd] = lvx_lms_place_counted_exit
+		tail[nd] = lms_place_counted_exit
 			     (bb, nd, after, slots[q].date,
 			      slots[q].iter * 65536 + (int) i, di, cj,
 			      owned (nd));
 		nemit++;
-		lvx_lms_dump (";; lvx cms:   doloop early exit insn=%u iter=%d"
+		lms_dump (";; lvx cms:   doloop early exit insn=%u iter=%d"
 			      " counter=r%d -> node %d\n", i, slots[q].iter,
 			      creg, ep);
 		continue;
@@ -12364,7 +12364,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		 same one.  */
 	      int ep = -1;
 	      for (unsigned e = 0; e < nnode; e++)
-		if (nodes[e].kind == LVX_LMS_NODE_EPILOGUE
+		if (nodes[e].kind == LMS_NODE_EPILOGUE
 		    && !nodes[e].main_epilogue
 		    && nodes[e].exit_date == slots[q].date
 		    && nodes[e].exit_iter == slots[q].iter
@@ -12380,7 +12380,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		 loopback does, so leaving has to become the taken direction.
 		 A top test does not -- it already exits when taken -- and
 		 inverting it would send the CONTINUING case to the drain.  */
-	      if (lvx_lms_jump_taken_stays_p (site, seq[i]))
+	      if (lms_jump_taken_stays_p (site, seq[i]))
 		{
 		  /* AND ONLY ONE WHOSE CONDITION EXISTS.  `invert_jump'
 		     ASSERTS rather than returning false when the pattern's
@@ -12388,7 +12388,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		     invert_jump_1 does `gcc_assert (ok)' on invert_exp_1 --
 		     so an unconditional jump reaching here is an ICE in the
 		     mach pass and not the refusal this code is written to
-		     take.  lvx_lms_jump_taken_stays_p says true when the
+		     take.  lms_jump_taken_stays_p says true when the
 		     block has no non-fallthru successor, which is exactly
 		     that case.  */
 		  if (!any_condjump_p (jj)
@@ -12420,7 +12420,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	     substitution walks only REGs.  */
 	  {
 	    int n = 0;
-	    if (!lvx_lms_rename_lr_insn_p (seq[i], j, i, slots[q].iter, lr,
+	    if (!lms_rename_lr_insn_p (seq[i], j, i, slots[q].iter, lr,
 					   &n, true))
 	      {
 		*why = "the renamed branch does not recognise";
@@ -12444,7 +12444,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    }
 	  /* As above: an insn of a node LMS does not own carries no group.  */
 	  if (owned (nd))
-	    lvx_lms_group_tag (after, nd, slots[q].date,
+	    lms_group_tag (after, nd, slots[q].date,
 			       slots[q].iter * 65536 + (int) i);
 	  tail[nd] = j;
 	  nemit++;
@@ -12456,7 +12456,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	 instance reaching here is outside the hardware loop -- the exit-free
 	 copy is emitted by its own walk below -- so a prefix here costs the
 	 loop once, not per trip.  */
-      int ucopy = uguard ? lvx_lms_unfold_copy_of (seq[i]) : -1;
+      int ucopy = uguard ? lms_unfold_copy_of (seq[i]) : -1;
       bool ugd = (ucopy >= 1 && !lvx_speculatable_p (seq[i]));
       rtx_insn *uafter = after;
 
@@ -12465,10 +12465,10 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  /* THE STATIC FORM: the exiting iteration is known, so a surplus
 	     copy's instance of it is not emitted at all, and every other
 	     instance is a real one.  */
-	  if (slots[q].iter == ct_live_iter && ucopy >= lvx_lms_unfold_r)
+	  if (slots[q].iter == ct_live_iter && ucopy >= lms_unfold_r)
 	    {
 	      nudrop++;
-	      lvx_lms_dump (";; lvx cms:   unfold: surplus copy %d insn=%u"
+	      lms_dump (";; lvx cms:   unfold: surplus copy %d insn=%u"
 			    " iter=%d node %d not emitted\n", ucopy, i,
 			    slots[q].iter, nd);
 	      continue;
@@ -12478,15 +12478,15 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
       if (ugd)
 	{
 	  /* THE DYNAMIC FORM.  The two computations are untagged on purpose:
-	     an untagged insn starts its own bundle (lvx_lms_own_blocks), so
+	     an untagged insn starts its own bundle (lms_own_blocks), so
 	     the chain g1 -> g2 -> GUARD is sequential, as the doloop early
 	     exit's decrement-then-branch already is.  */
 	  bool bdly = false;
-	  lvx_lms_lrange_part *bg
-	    = lvx_lms_lrange_of (lr, (unsigned) ubidx, ubslot, &bdly, NULL,
+	  lms_lrange_part *bg
+	    = lms_lrange_of (lr, (unsigned) ubidx, ubslot, &bdly, NULL,
 				 NULL);
-	  int bname = bg ? lvx_lms_lrange_reg (bg, slots[q].iter, bdly)
-			 : lvx_lms_unfold_basereg;
+	  int bname = bg ? lms_lrange_reg (bg, slots[q].iter, bdly)
+			 : lms_unfold_basereg;
 	  rtx g = gen_rtx_REG (Pmode, ugreg);
 	  rtx_insn *g1, *g2;
 
@@ -12502,7 +12502,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  g2 = emit_insn_after_noloc (gen_rtx_SET (g,
 						  gen_rtx_PLUS (Pmode, g,
 								GEN_INT ((HOST_WIDE_INT) ucopy
-									 * lvx_lms_unfold_step))),
+									 * lms_unfold_step))),
 				      g1, NULL);
 	  *why = "the unfold's guard arithmetic does not recognise";
 	  if (recog_memoized (g1) < 0 || recog_memoized (g2) < 0)
@@ -12517,8 +12517,8 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
       /* RESOLVED ON THE ORIGINAL, APPLIED TO THE COPY.  copy_insn produces an
 	 insn DF has never seen, so the references are looked up on SEQ[I] and
 	 written to C by operand position.  */
-      if (!lvx_lms_rename_lr_insn_p (seq[i], c, i, slots[q].iter, lr, &n,
-				     true, lvx_lms_probe != 0))
+      if (!lms_rename_lr_insn_p (seq[i], c, i, slots[q].iter, lr, &n,
+				     true, lms_probe != 0))
 	{
 	  *why = "the renamed copy does not recognise";
 	  return false;
@@ -12538,19 +12538,19 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    return false;
 	}
       if (owned (nd))
-	lvx_lms_group_tag (uafter, nd, slots[q].date,
+	lms_group_tag (uafter, nd, slots[q].date,
 			   slots[q].iter * 65536 + (int) i);
       tail[nd] = c;
       nemit++;
     }
   if (uguard)
-    lvx_lms_dump (";; lvx cms:   unfold guards: %d instances guarded, %d"
+    lms_dump (";; lvx cms:   unfold guards: %d instances guarded, %d"
 		  " surplus instances dropped\n", nuguard, nudrop);
-  if (lvx_lms_cex_placed_dec + lvx_lms_cex_placed_br + lvx_lms_cex_extra > 0)
-    lvx_lms_dump (";; lvx cms:   counted exits: %d decrements and %d branches"
+  if (lms_cex_placed_dec + lms_cex_placed_br + lms_cex_extra > 0)
+    lms_dump (";; lvx cms:   counted exits: %d decrements and %d branches"
 		  " placed in bundles with room, %d bundles added\n",
-		  lvx_lms_cex_placed_dec, lvx_lms_cex_placed_br,
-		  lvx_lms_cex_extra);
+		  lms_cex_placed_dec, lms_cex_placed_br,
+		  lms_cex_extra);
 
   /* THE EPILOGUE COPIES FOR THE LIVE-OUT LIVE RANGES.
 
@@ -12563,7 +12563,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      Which name is known exactly and needs no analysis -- it is
      reg[(L + use_first - delayed) & (p2unroll - 1)] with L the greatest
      iteration whose heading definition appears on the path into this
-     epilogue, taken with the same path filter lvx_lms_verify_slots uses so
+     epilogue, taken with the same path filter lms_verify_slots uses so
      the two agree about what a path is.  If no definition appears at all the
      live-out value is the preheader's, which a USE_FIRST live range's pinned
      name 0 already holds, and nothing is copied.
@@ -12582,7 +12582,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
       int scratch = -1;
       rtx_insn *after;
 
-      if (nodes[k].kind != LVX_LMS_NODE_EPILOGUE)
+      if (nodes[k].kind != LMS_NODE_EPILOGUE)
 	continue;
       /* Under a constant trip, a drain nothing enters gets no copies
 	 either.  */
@@ -12592,13 +12592,13 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
       for (unsigned g = 0; g < lr.length (); g++)
 	{
-	  lvx_lms_lrange_part *q = lr[g];
+	  lms_lrange_part *q = lr[g];
 	  unsigned dins;
 	  int dslot, best = -1, nm, nr;
 	  rtx *dloc;
 
 	  if (q->effects.is_empty () || !q->exit_live
-	      || lvx_lms_lrange_root (lr, (int) g) != (int) g
+	      || lms_lrange_root (lr, (int) g) != (int) g
 	      || !q->effects[0].is_def)
 	    continue;
 	  dins = q->effects[0].insn;
@@ -12622,7 +12622,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	     the filter.  The effects stay on the part that recorded them
 	     when parts are unioned, so every part of the union is asked.  */
 	  if (nodes[k].exit_insn >= 0
-	      && !lvx_lms_lrange_indirect_at (lr, (int) g,
+	      && !lms_lrange_indirect_at (lr, (int) g,
 					      (unsigned) nodes[k].exit_insn))
 	    continue;
 
@@ -12652,7 +12652,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	      if (nd < 0 || nd >= (int) nnode
 		  || (unsigned) slots[z].insn != dins)
 		continue;
-	      is_ep = (nodes[nd].kind == LVX_LMS_NODE_EPILOGUE);
+	      is_ep = (nodes[nd].kind == LMS_NODE_EPILOGUE);
 	      if (is_ep && nd != (int) k)
 		continue;
 	      if (!is_ep
@@ -12669,7 +12669,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    }
 	  if (best < 0 && want >= 0 && latest >= 0)
 	    {
-	      lvx_lms_dump (";; lvx cms:   LOINST node%u r%u wants instance %d"
+	      lms_dump (";; lvx cms:   LOINST node%u r%u wants instance %d"
 			    " of insn %u, path has up to %d: using the"
 			    " latest\n", k, q->regno, want, dins, latest);
 	      best = latest;
@@ -12692,14 +12692,14 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		 the rotation.  A body with several use-headed ranges and
 		 many exit paths out of its prologue has most of its drains
 		 in exactly this case.  */
-	      if (!lvx_lms_preheader_copy || !(lvx_lms_ph_parts & 1)
+	      if (!lms_preheader_copy || !(lms_ph_parts & 1)
 		  || !q->use_first || !q->renamed
 		  || q->reg[0] < 0 || q->reg[0] == (int) q->regno)
 		continue;
 	      nm = q->reg[0];
 	    }
 	  else
-	    nm = lvx_lms_lrange_reg (q, best, q->effects[0].delayed);
+	    nm = lms_lrange_reg (q, best, q->effects[0].delayed);
 	  if (nm < 0 || nm == (int) q->regno)
 	    continue;		/* already in the architectural register */
 	  nr = MAX (q->nregs, 1);
@@ -12707,7 +12707,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	     these are the same conditions, asserted rather than decided,
 	     so that a change on one side cannot silently reintroduce a
 	     late refusal.  */
-	  dloc = lvx_lms_reg_at (&PATTERN (seq[dins]), dslot);
+	  dloc = lms_reg_at (&PATTERN (seq[dins]), dslot);
 	  gcc_checking_assert (dloc && *dloc && REG_P (*dloc));
 	  if (!dloc || !*dloc || !REG_P (*dloc))
 	    continue;
@@ -12748,7 +12748,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	 each name would leave the other registers of a 2- or 4-register value
 	 looking free, and the scratch could be chosen INSIDE a live tuple.  */
       for (unsigned g = 0; g < lr.length (); g++)
-	for (int x = 0; x < LVX_LMS_MAX_KUNROLL; x++)
+	for (int x = 0; x < LMS_MAX_KUNROLL; x++)
 	  if (lr[g]->reg[x] >= 0 && lr[g]->reg[x] < 64)
 	    for (int t = 0; t < MAX (lr[g]->nregs, 1)
 			    && lr[g]->reg[x] + t < 64; t++)
@@ -12767,7 +12767,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  }
 
       *why = "a live-out parallel copy cannot be sequentialised";
-      if (!lvx_lms_seq_pcopy (psrc, pdst, pmode, scratch, &osrc, &odst,
+      if (!lms_seq_pcopy (psrc, pdst, pmode, scratch, &osrc, &odst,
 			      &omode))
 	return false;
 
@@ -12799,16 +12799,16 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  tail[k] = mv;
 	  nemit++;
 	}
-      lvx_lms_dump (";; lvx cms:   live-out node%u bb%d: %u parallel copies"
+      lms_dump (";; lvx cms:   live-out node%u bb%d: %u parallel copies"
 		    " -> %u sequential, scratch r%d\n", k, blocks[k]->index,
 		    psrc.length (), osrc.length (), scratch);
-      if (lvx_lms_preheader_copy)
+      if (lms_preheader_copy)
        for (unsigned z = 0; z < psrc.length (); z++)
-	lvx_lms_dump (";; lvx cms:     LOCOPY node%u kind=%d r%d <- r%d\n",
+	lms_dump (";; lvx cms:     LOCOPY node%u kind=%d r%d <- r%d\n",
 		      k, (int) nodes[k].kind, pdst[z], psrc[z]);
-      if (lvx_lms_preheader_copy)
+      if (lms_preheader_copy)
        for (unsigned z = 0; z < osrc.length (); z++)
-	lvx_lms_dump (";; lvx cms:     LOSEQ  node%u kind=%d r%d <- r%d\n",
+	lms_dump (";; lvx cms:     LOSEQ  node%u kind=%d r%d <- r%d\n",
 		      k, (int) nodes[k].kind, odst[z], osrc[z]);
     }
 
@@ -12832,7 +12832,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      separates it from -mlms-tied-copy, which puts a copy in the BODY for
      every constraint group.  The set is a PARALLEL copy -- two use-headed
      ranges can want each other's registers -- so it goes through
-     lvx_lms_seq_pcopy and the scratch machinery the drain already uses,
+     lms_seq_pcopy and the scratch machinery the drain already uses,
      componentwise over tuple spans since a loop-carried value can be a
      register tuple.
 
@@ -12841,7 +12841,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      the case the phase exists for; where the kernel comes first there is no
      prologue to hide it in and the copy would execute every iteration, so
      the loop is refused instead of being given a copy in the wrong place.  */
-  if (lvx_lms_preheader_copy && (lvx_lms_ph_parts & 1))
+  if (lms_preheader_copy && (lms_ph_parts & 1))
     {
       auto_vec<int> psrc, pdst, osrc, odst;
       auto_vec<machine_mode> pmode, omode;
@@ -12851,7 +12851,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
       for (unsigned g = 0; g < lr.length (); g++)
 	{
-	  lvx_lms_lrange_part *q = lr[g];
+	  lms_lrange_part *q = lr[g];
 	  rtx *uloc;
 	  int nr, nm;
 
@@ -12859,10 +12859,10 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	     which is the use-headed case and equally the invariant one -- every
 	     reference a read, so nothing in the body ever writes it.  */
 	  if (q->effects.is_empty ()
-	      || lvx_lms_lrange_root (lr, (int) g) != (int) g
+	      || lms_lrange_root (lr, (int) g) != (int) g
 	      || !q->renamed
 	      || !(q->use_first
-		   || lvx_lms_lrange_invariant_p (lr, (int) g)))
+		   || lms_lrange_invariant_p (lr, (int) g)))
 	    continue;
 	  nm = q->reg[0];
 	  /* Nothing to do where the colouring took the architected register
@@ -12871,13 +12871,13 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	  if (nm < 0 || nm == (int) q->regno)
 	    continue;
 	  if (q->effects[0].insn >= seq.length ()
-	      || q->effects[0].slot == LVX_LMS_SLOT_INDIRECT)
+	      || q->effects[0].slot == LMS_SLOT_INDIRECT)
 	    {
 	      *why = "a range from outside the loop has no operand to copy"
 		     " through";
 	      return false;
 	    }
-	  uloc = lvx_lms_reg_at (&PATTERN (seq[q->effects[0].insn]),
+	  uloc = lms_reg_at (&PATTERN (seq[q->effects[0].insn]),
 				 q->effects[0].slot);
 	  if (!uloc || !*uloc || !REG_P (*uloc))
 	    {
@@ -12904,7 +12904,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    return false;
 
 	  for (unsigned g = 0; g < lr.length (); g++)
-	    for (int x = 0; x < LVX_LMS_MAX_KUNROLL; x++)
+	    for (int x = 0; x < LMS_MAX_KUNROLL; x++)
 	      if (lr[g]->reg[x] >= 0 && lr[g]->reg[x] < 64)
 		for (int t = 0; t < MAX (lr[g]->nregs, 1)
 				&& lr[g]->reg[x] + t < 64; t++)
@@ -12923,7 +12923,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	      }
 
 	  *why = "an entry parallel copy cannot be sequentialised";
-	  if (!lvx_lms_seq_pcopy (psrc, pdst, pmode, scratch, &osrc, &odst,
+	  if (!lms_seq_pcopy (psrc, pdst, pmode, scratch, &osrc, &odst,
 				  &omode))
 	    return false;
 
@@ -12981,7 +12981,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      bitmap_set_bit (seen, e->dest->index);
 		      if (bitmap_bit_p (pipe, e->dest->index))
 			{
-			  lvx_lms_dump (";; lvx cms:   ENTRYBYPASS bb%d"
+			  lms_dump (";; lvx cms:   ENTRYBYPASS bb%d"
 					" reached without bb%d\n",
 					e->dest->index, blocks[0]->index);
 			  bad++;
@@ -12993,14 +12993,14 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	    if (bad)
 	      return false;
 	  }
-	  lvx_lms_dump (";; lvx cms:   entry bb%d: %u parallel copies -> %u"
+	  lms_dump (";; lvx cms:   entry bb%d: %u parallel copies -> %u"
 			" sequential, scratch r%d\n", blocks[0]->index,
 			psrc.length (), osrc.length (), scratch);
 	  for (unsigned z = 0; z < psrc.length (); z++)
-	    lvx_lms_dump (";; lvx cms:     ENTRYCOPY r%d <- r%d\n",
+	    lms_dump (";; lvx cms:     ENTRYCOPY r%d <- r%d\n",
 			  pdst[z], psrc[z]);
 	  for (unsigned z = 0; z < osrc.length (); z++)
-	    lvx_lms_dump (";; lvx cms:     ENTRYSEQ  r%d <- r%d\n",
+	    lms_dump (";; lvx cms:     ENTRYSEQ  r%d <- r%d\n",
 			  odst[z], osrc[z]);
 	}
     }
@@ -13026,18 +13026,18 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      INCOMING_DEST must be the head) and which also gives (lvx_hwloop_optimize)
      the dedicated preheader it looks for the counter's SET in.  */
   if (ctrip && hwkern && ct_T == 0)
-    lvx_lms_dump (";; lvx cms:   const trip: T=0, no hardware loop and no"
+    lms_dump (";; lvx cms:   const trip: T=0, no hardware loop and no"
 		  " exit-free copy, the prologue falls into the leftover"
 		  " copy\n");
   if (hwkern && !(ctrip && ct_T == 0))
     {
       rtx cpat = PATTERN (seq[loopback]);
       rtx cnt = SET_DEST (XVECEXP (cpat, 0, 1));
-      int cslot = lvx_lms_reg_index (cpat, &SET_DEST (XVECEXP (cpat, 0, 1)));
+      int cslot = lms_reg_index (cpat, &SET_DEST (XVECEXP (cpat, 0, 1)));
       bool cdly = false;
-      lvx_lms_lrange_part *cg = lvx_lms_lrange_of (lr, loopback, cslot, &cdly);
+      lms_lrange_part *cg = lms_lrange_of (lr, loopback, cslot, &cdly);
       machine_mode cm = GET_MODE (cnt);
-      int creg = cg ? lvx_lms_lrange_reg (cg, 0, cdly)
+      int creg = cg ? lms_lrange_reg (cg, 0, cdly)
 		    : (REG_P (cnt) ? (int) REGNO (cnt) : -1);
       int k2 = site->kunroll, logk = 0;
       rtx cnt_rtx, hw_rtx;
@@ -13132,7 +13132,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	*why = "no NOTE_INSN_BASIC_BLOCK in the exit-free kernel";
 	if (!at || !NOTE_INSN_BASIC_BLOCK_P (at))
 	  return false;
-	lvx_lms_dump (";; lvx cms:   K0 trace (exit-free copy):");
+	lms_dump (";; lvx cms:   K0 trace (exit-free copy):");
 	for (unsigned oq = 0; oq < order.length (); oq++)
 	  {
 	    unsigned q = (unsigned) order[oq];
@@ -13143,7 +13143,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
 	    if (nd < 0 || nd >= (int) nnode || i >= seq.length ())
 	      continue;
-	    if (nodes[nd].kind != LVX_LMS_NODE_KERNEL)
+	    if (nodes[nd].kind != LMS_NODE_KERNEL)
 	      continue;
 
 	    if (JUMP_P (seq[i]))
@@ -13156,7 +13156,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		if ((int) i == loopback)
 		  continue;		/* no counted instance at all */
 		for (unsigned z = 0; z < nnode; z++)
-		  if (nodes[z].kind == LVX_LMS_NODE_EPILOGUE
+		  if (nodes[z].kind == LMS_NODE_EPILOGUE
 		      && !nodes[z].main_epilogue
 		      && nodes[z].exit_date == slots[q].date
 		      && nodes[z].exit_iter == slots[q].iter
@@ -13173,7 +13173,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		if (JUMP_LABEL (j) && LABEL_P (JUMP_LABEL (j)))
 		  LABEL_NUSES (JUMP_LABEL (j))++;
 		jj = as_a <rtx_jump_insn *> (j);
-		if (lvx_lms_jump_taken_stays_p (site, seq[i]))
+		if (lms_jump_taken_stays_p (site, seq[i]))
 		  {
 		    /* See the companion site above: invert_jump asserts on a
 		       jump with no condition, so ask first.  */
@@ -13189,7 +13189,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		      return false;
 		  }
 		*why = "the renamed branch does not recognise";
-		if (!lvx_lms_rename_lr_insn_p (seq[i], j, i, slots[q].iter,
+		if (!lms_rename_lr_insn_p (seq[i], j, i, slots[q].iter,
 					       lr, &n, true))
 		  return false;
 		if (!find_edge (cur, target))
@@ -13202,13 +13202,13 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		    if (fe)
 		      fe->probability = profile_probability::even ();
 		  }
-		lvx_lms_dump (" bb%d:%u/%d@%dX->bb%d", cur->index, i,
+		lms_dump (" bb%d:%u/%d@%dX->bb%d", cur->index, i,
 			      slots[q].iter, slots[q].date, target->index);
 		/* THE EXIT-FREE COPY IS OWNED.  Its instances carry their kernel
-		   node and cycle like the counted kernel's, so lvx_lms_own_blocks
+		   node and cycle like the counted kernel's, so lms_own_blocks
 		   marks its blocks and the modulo schedule's cycles are its
 		   bundles: the unrolled kernel must not be rescheduled by SCHED2.  */
-		lvx_lms_group_tag (at, nd, slots[q].date,
+		lms_group_tag (at, nd, slots[q].date,
 				   slots[q].iter * 65536 + (int) i);
 		nemit++;
 		nx++;
@@ -13229,18 +13229,18 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
 	    c = emit_insn_after_noloc (copy_insn (PATTERN (seq[i])), at, NULL);
 	    *why = "the renamed copy does not recognise";
-	    if (!lvx_lms_rename_lr_insn_p (seq[i], c, i, slots[q].iter, lr,
+	    if (!lms_rename_lr_insn_p (seq[i], c, i, slots[q].iter, lr,
 					   &n, true))
 	      return false;
-	    lvx_lms_dump (" bb%d:%u/%d@%d", cur->index, i, slots[q].iter,
+	    lms_dump (" bb%d:%u/%d@%d", cur->index, i, slots[q].iter,
 			  slots[q].date);
-	    lvx_lms_group_tag (at, nd, slots[q].date,
+	    lms_group_tag (at, nd, slots[q].date,
 			       slots[q].iter * 65536 + (int) i);	/* owned, as above */
 	    at = c;
 	    nemit++;
 	    nk++;
 	  }
-	lvx_lms_dump ("\n");
+	lms_dump ("\n");
 	hw_last = cur;
 	*why = "the exit-free kernel came out empty";
 	if (nk == 0)
@@ -13252,7 +13252,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 	       falls through into the leftover copy, and with no closing
 	       doloop_end the caller drops the inherited LOOPDO.  */
 	    de = NULL;
-	    lvx_lms_dump (";; lvx cms:   const trip: T=1, the exit-free copy"
+	    lms_dump (";; lvx cms:   const trip: T=1, the exit-free copy"
 			  " runs once in straight line, no LOOPDO\n");
 	  }
 	else
@@ -13276,7 +13276,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 		  fe->probability = profile_probability::even ();
 	      }
 	  }
-	lvx_lms_dump (";; lvx cms:   hwloop kernel bb%d..bb%d: %d insns,"
+	lms_dump (";; lvx cms:   hwloop kernel bb%d..bb%d: %d insns,"
 		      " %d data exits, counter r%d, trips (M-1)>>%d,"
 		      " leftover in r%d bb%d\n", kbb->index, cur->index, nk,
 		      nx, hwreg, logk, creg, blocks[kfirst]->index);
@@ -13321,7 +13321,7 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
       hk->exit = blocks[mainep];
       hk->bytes = 0;
       for (unsigned k = 0; k < nnode; k++)
-	if (nodes[k].kind == LVX_LMS_NODE_KERNEL)
+	if (nodes[k].kind == LMS_NODE_KERNEL)
 	  {
 	    rtx_insn *bi;
 	    FOR_BB_INSNS (blocks[k], bi)
@@ -13334,14 +13334,14 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
      be traced against the plan rather than reasoned about.
      One line per node: its kind, its block, and every (insn/iteration@date)
      it holds in emission order, with X marking a jump.  */
-  if (lvx_lms_probe)
+  if (lms_probe)
     for (unsigned k = 0; k < nnode; k++)
       {
-	const char *kind = (nodes[k].kind == LVX_LMS_NODE_PROLOGUE ? "pro"
-			    : nodes[k].kind == LVX_LMS_NODE_KERNEL ? "ker"
+	const char *kind = (nodes[k].kind == LMS_NODE_PROLOGUE ? "pro"
+			    : nodes[k].kind == LMS_NODE_KERNEL ? "ker"
 			    : nodes[k].main_epilogue ? "mainep" : "exitep");
 
-	lvx_lms_dump (";; lvx cms:   trace node%u %s bb%d:", k, kind,
+	lms_dump (";; lvx cms:   trace node%u %s bb%d:", k, kind,
 		      blocks[k]->index);
 	for (unsigned oq = 0; oq < order.length (); oq++)
 	  {
@@ -13349,32 +13349,32 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
 
 	    if (slots[q].node != (int) k)
 	      continue;
-	    lvx_lms_dump (" %d/%d@%d%s", slots[q].insn, slots[q].iter,
+	    lms_dump (" %d/%d@%d%s", slots[q].insn, slots[q].iter,
 			  slots[q].date,
 			  (slots[q].insn >= 0
 			   && (unsigned) slots[q].insn < seq.length ()
 			   && JUMP_P (seq[slots[q].insn])) ? "X" : "");
 	  }
-	lvx_lms_dump ("\n");
+	lms_dump ("\n");
       }
 
   /* THE CFG AS BUILT, printed rather than inferred from the assembly:
      the edges are what an emission fault is about, so they are what
      gets dumped.  */
-  if (lvx_lms_probe)
+  if (lms_probe)
     for (unsigned k = 0; k < nnode; k++)
       {
 	edge e;
 	edge_iterator ei;
-	const char *kind = (nodes[k].kind == LVX_LMS_NODE_PROLOGUE ? "pro"
-			    : nodes[k].kind == LVX_LMS_NODE_KERNEL ? "ker"
+	const char *kind = (nodes[k].kind == LMS_NODE_PROLOGUE ? "pro"
+			    : nodes[k].kind == LMS_NODE_KERNEL ? "ker"
 			    : nodes[k].main_epilogue ? "mainep" : "exitep");
-	lvx_lms_dump (";; lvx cms:   cfg node%u %s bb%d ->", k, kind,
+	lms_dump (";; lvx cms:   cfg node%u %s bb%d ->", k, kind,
 		      blocks[k]->index);
 	FOR_EACH_EDGE (e, ei, blocks[k]->succs)
-	  lvx_lms_dump (" bb%d%s", e->dest->index,
+	  lms_dump (" bb%d%s", e->dest->index,
 			(e->flags & EDGE_FALLTHRU) ? "f" : "");
-	lvx_lms_dump ("\n");
+	lms_dump ("\n");
       }
 
   /* EVERYTHING BUILT IS MARKED AS BUILT, whether or not it is owned for
@@ -13385,19 +13385,19 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
     {
       rtx_insn *bi;
       FOR_BB_INSNS (blocks[k], bi)
-	lvx_lms_mark_pipelined (bi);
+	lms_mark_pipelined (bi);
     }
   if (hw_sbb)
     {
       rtx_insn *bi;
       FOR_BB_INSNS (hw_sbb, bi)
-	lvx_lms_mark_pipelined (bi);
+	lms_mark_pipelined (bi);
     }
   for (basic_block b = hw_kbb; b; b = b->next_bb)
     {
       rtx_insn *bi;
       FOR_BB_INSNS (b, bi)
-	lvx_lms_mark_pipelined (bi);
+	lms_mark_pipelined (bi);
       if (b == hw_last)
 	break;
     }
@@ -13427,18 +13427,18 @@ lvx_lms_emit_pipeline (const struct lvx_lms_site *site,
    copy, which the frame pays for and the register file does not, so it does
    not enter this test.  */
 
-#define LVX_LMS_RELOAD_LATENCY 3
+#define LMS_RELOAD_LATENCY 3
 
 static int
-lvx_lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
-				const auto_vec<lvx_lms_arc> &arcs,
+lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
+				const auto_vec<lms_arc> &arcs,
 				const auto_vec<int> &sigma,
 				const struct lvx_sched_resources *demand,
 				int ii, int lo, int *spill_out, int *nodes_out,
 				int *spill0_out)
 {
   auto_vec<int> cdef, clast, cdeg, cnr, cec, cown;
-  lvx_lms_collect_values (seq, arcs, sigma, ii, cdef, clast, cdeg, cnr, cec,
+  lms_collect_values (seq, arcs, sigma, ii, cdef, clast, cdeg, cnr, cec,
 			  &cown);
 
   auto_vec<int> tiny, lsu;
@@ -13448,7 +13448,7 @@ lvx_lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
     {
       struct lvx_sched_resources one;
       memset (&one, 0, sizeof (one));
-      lvx_lms_resources_add (&one, seq[i]);
+      lms_resources_add (&one, seq[i]);
       tiny[(sigma[i] - lo) % ii] += (int) one.tiny_count;
       lsu[(sigma[i] - lo) % ii] += (int) one.lsu_count;
     }
@@ -13465,7 +13465,7 @@ lvx_lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
   for (int attempt = 0; attempt <= 8; attempt++)
     {
       int nn, ne, msq, spl, per, kun;
-      lvx_lms_colour (cdef, clast, cdeg, cnr, cec, ii, lo,
+      lms_colour (cdef, clast, cdeg, cnr, cec, ii, lo,
 		      &nn, &ne, &msq, &spl, &per, &kun);
       if (attempt == 0)
 	*spill0_out = spl;
@@ -13533,9 +13533,9 @@ lvx_lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
 	  continue;
 	}
 
-      int latd = MAX (1, lvx_lms_latency (seq[i]));
+      int latd = MAX (1, lms_latency (seq[i]));
       int ts = (gp == d) ? d + latd : gp + 1;
-      int tr = gq - LVX_LMS_RELOAD_LATENCY;
+      int tr = gq - LMS_RELOAD_LATENCY;
       if (tr <= ts)
 	{
 	  why_nogap++;
@@ -13547,8 +13547,8 @@ lvx_lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
       dem2.tiny_count += added_tiny;
       dem2.lsu_count += added_lsu;
       dem2.ninsns_count += added_tiny;
-      if (!lvx_lms_repair_fits_ii_p (seq, arcs, &dem2, i, ii,
-				     LVX_LMS_RELOAD_LATENCY, 2 * nr,
+      if (!lms_repair_fits_ii_p (seq, arcs, &dem2, i, ii,
+				     LMS_RELOAD_LATENCY, 2 * nr,
 				     2 * nr, nr))
 	{
 	  why_ii++;
@@ -13590,7 +13590,7 @@ lvx_lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
 
    Each split replaces one value by two -- definition.copy and copy.last use
    -- and costs one COPYD per register at the copy's cycle.  A candidate is
-   taken only if it keeps the II (lvx_lms_repair_fits_ii_p: the extra TINY must
+   taken only if it keeps the II (lms_repair_fits_ii_p: the extra TINY must
    fit the resource budget and the extra cycle of latency must not push the
    parametric period past the II), and only if a cycle exists inside the
    producer-latency window with a free TINY in the cumulative table.
@@ -13602,15 +13602,15 @@ lvx_lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
    splits, after Ruttenberg's cap on escalation.  */
 
 static int
-lvx_lms_split_until_colourable (const auto_vec<rtx_insn *> &seq,
-				const auto_vec<lvx_lms_arc> &arcs,
+lms_split_until_colourable (const auto_vec<rtx_insn *> &seq,
+				const auto_vec<lms_arc> &arcs,
 				const auto_vec<int> &sigma,
 				const struct lvx_sched_resources *demand,
 				int ii, int lo, int *spill_out, int *nodes_out,
 				int *spill0_out)
 {
   auto_vec<int> cdef, clast, cdeg, cnr, cec, cown;
-  lvx_lms_collect_values (seq, arcs, sigma, ii, cdef, clast, cdeg, cnr, cec,
+  lms_collect_values (seq, arcs, sigma, ii, cdef, clast, cdeg, cnr, cec,
 			  &cown);
 
   /* Modulo TINY occupancy of the schedule, which the copies draw down.  */
@@ -13621,7 +13621,7 @@ lvx_lms_split_until_colourable (const auto_vec<rtx_insn *> &seq,
     {
       struct lvx_sched_resources one;
       memset (&one, 0, sizeof (one));
-      lvx_lms_resources_add (&one, seq[i]);
+      lms_resources_add (&one, seq[i]);
       tiny[(sigma[i] - lo) % ii] += (int) one.tiny_count;
     }
   int tinycap = (int) lvx_issue_availability.tiny;
@@ -13640,7 +13640,7 @@ lvx_lms_split_until_colourable (const auto_vec<rtx_insn *> &seq,
   for (int attempt = 0; attempt <= 8; attempt++)
     {
       int nn, ne, msq, spl, per, kun;
-      lvx_lms_colour (cdef, clast, cdeg, cnr, cec, ii, lo,
+      lms_colour (cdef, clast, cdeg, cnr, cec, ii, lo,
 		      &nn, &ne, &msq, &spl, &per, &kun);
       /* The colouring BEFORE any split, over the complete value list,
 	 reported so the caller can compare it with the count the report
@@ -13674,14 +13674,14 @@ lvx_lms_split_until_colourable (const auto_vec<rtx_insn *> &seq,
       struct lvx_sched_resources dem2 = *demand;
       dem2.tiny_count += added_tiny;
       dem2.ninsns_count += added_tiny;
-      if (!lvx_lms_repair_fits_ii_p (seq, arcs, &dem2, i, ii, 1, nr))
+      if (!lms_repair_fits_ii_p (seq, arcs, &dem2, i, ii, 1, nr))
 	{
 	  declined[best] = true;	/* look at the next one */
 	  continue;
 	}
 
       /* A cycle in the producer-latency window with NR free TINY.  */
-      int lat = MAX (1, lvx_lms_latency (seq[i]));
+      int lat = MAX (1, lms_latency (seq[i]));
       int t = -1;
       for (int c = d + lat; c <= last - 1 && t < 0; c++)
 	if (tiny[(c - lo) % ii] + nr <= tinycap)
@@ -13710,26 +13710,26 @@ lvx_lms_split_until_colourable (const auto_vec<rtx_insn *> &seq,
 }
 
 int
-lvx_lms_latency (rtx_insn *insn)
+lms_latency (rtx_insn *insn)
 {
   if (lvx_doloop_end_p (insn))
     return 1;
   return MAX (1, insn_default_latency (insn)
-		 + lvx_lms_load_latency_delta (insn));
+		 + lms_load_latency_delta (insn));
 }
 
 bool
-lvx_lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
+lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
 		     int when)
 {
   struct lvx_sched_resources trial = *slot;
-  lvx_lms_resources_add (&trial, insn, when);
+  lms_resources_add (&trial, insn, when);
 
   if (trial.ninsns_count > (unsigned) lvx_sched_issue_rate ())
     return false;
-#define LVX_LMS_FITS(R)							  if (trial.R##_count > (unsigned) lvx_issue_availability.R)		    return false;
-  LVX_ISSUE_RESOURCES (LVX_LMS_FITS)
-#undef LVX_LMS_FITS
+#define LMS_FITS(R)							  if (trial.R##_count > (unsigned) lvx_issue_availability.R)		    return false;
+  LVX_ISSUE_RESOURCES (LMS_FITS)
+#undef LMS_FITS
   return true;
 }
 
@@ -13741,7 +13741,7 @@ lvx_lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
    O_{n+1} depending at latency ZERO on every other is scheduled at the last
    ISSUE date, and the makespan as a length is that plus the resource dangle
    of the last task, one cycle on LVX where an instruction occupies its issue
-   slot and nothing more.  That quantity is lvx_lms_sigma_span (hi - lo + 1),
+   slot and nothing more.  That quantity is lms_sigma_span (hi - lo + 1),
    and a stage count must come from it and not from here: an iteration is in
    flight in the kernel from its first issue to its last issue, and the
    latency still in the pipe is paid by the consumer, in the consumer's own
@@ -13754,12 +13754,12 @@ lvx_lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
    here alone so that every consumer uses the same quantity.  */
 
 int
-lvx_lms_makespan (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap)
+lms_makespan (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap)
 {
   int makespan = 1;
 
   for (unsigned i = 0; i < seq.length () && i < asap.length (); i++)
-    makespan = MAX (makespan, asap[i] + lvx_lms_latency (seq[i]));
+    makespan = MAX (makespan, asap[i] + lms_latency (seq[i]));
   return makespan;
 }
 
@@ -13774,8 +13774,8 @@ lvx_lms_makespan (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap)
    TOSINK descending issues the critical path first.  */
 
 void
-lvx_lms_path_metrics (const auto_vec<rtx_insn *> &seq,
-		      const auto_vec<lvx_lms_arc> &arcs,
+lms_path_metrics (const auto_vec<rtx_insn *> &seq,
+		      const auto_vec<lms_arc> &arcs,
 		      const auto_vec<int> &asap,
 		      auto_vec<int> &tosink, auto_vec<int> &slack)
 {
@@ -13787,7 +13787,7 @@ lvx_lms_path_metrics (const auto_vec<rtx_insn *> &seq,
   slack.safe_grow_cleared (n);
 
   for (unsigned i = 0; i < n; i++)
-    tosink[i] = lvx_lms_latency (seq[i]);
+    tosink[i] = lms_latency (seq[i]);
 
   /* Reverse relaxation.  An omega = 0 arc runs forward in chain order, so one
      reverse sweep settles it; a second costs nothing at these sizes and makes
@@ -13802,7 +13802,7 @@ lvx_lms_path_metrics (const auto_vec<rtx_insn *> &seq,
 	      tosink[i] = cand;
 	  }
 
-  int makespan = lvx_lms_makespan (seq, asap);
+  int makespan = lms_makespan (seq, asap);
   for (unsigned i = 0; i < n; i++)
     slack[i] = (makespan - tosink[i]) - asap[i];
 }
@@ -13823,13 +13823,13 @@ lvx_lms_path_metrics (const auto_vec<rtx_insn *> &seq,
    reads.  */
 
 const char *
-lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
-		  const auto_vec<lvx_lms_arc> &arcs,
+lms_accept_p (const auto_vec<rtx_insn *> &seq,
+		  const auto_vec<lms_arc> &arcs,
 		  int ii, const auto_vec<int> &sigma, bitmap livein,
 		  auto_vec<int> *blame, auto_vec<int> *culprit)
 {
   unsigned n = seq.length ();
-  const char *bad = lvx_lms_verify (seq, arcs, ii, sigma);
+  const char *bad = lms_verify (seq, arcs, ii, sigma);
 
   if (bad)
     return bad;
@@ -13846,7 +13846,7 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
      both verifies and allocates.  Only when the budget runs out
      does the II rise, by the ordinary path.  */
   const char *why = NULL;
-  if (lvx_lms_regalloc_feasible)
+  if (lms_regalloc_feasible)
     {
       /* ONE MODEL FOR THE SEARCH AND FOR CODEGEN.
 
@@ -13861,16 +13861,16 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
 	 per candidate II, and it raises II where the registers are
 	 genuinely not there, which is the honest answer: the lower
 	 II was not achievable, it was only unmeasured.  */
-      auto_vec<lvx_lms_lrange_part *> flr;
+      auto_vec<lms_lrange_part *> flr;
       auto_vec<int> fstuck;
       HARD_REG_SET fresv;
       unsigned HOST_WIDE_INT favail = 0;
       int fnn = 0, fst = 0, fmx = -1, fkun = 1;
       int fpin = 0, fpinf = 0, fwide = 0;
 
-      lvx_lms_build_lranges (seq, flr, NULL, NULL, NULL);
-      lvx_lms_set_lrange_dates (seq, flr, sigma, ii, NULL);
-      lvx_lms_lrange_reserved (seq, flr, livein, &fresv);
+      lms_build_lranges (seq, flr, NULL, NULL, NULL);
+      lms_set_lrange_dates (seq, flr, sigma, ii, NULL);
+      lms_lrange_reserved (seq, flr, livein, &fresv);
       for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
 	if (!TEST_HARD_REG_BIT (fresv, r))
 	  favail |= (unsigned HOST_WIDE_INT) 1 << r;
@@ -13891,9 +13891,9 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
       HARD_REG_SET fborrowable, fborrowed;
       int fnborrow = 0;
 
-      lvx_lms_borrowable_regs (seq, livein, &fborrowable);
-      if (!lvx_lms_colour_borrowing (seq, flr, ii,
-				     lvx_lms_sigma_min (sigma),
+      lms_borrowable_regs (seq, livein, &fborrowable);
+      if (!lms_colour_borrowing (seq, flr, ii,
+				     lms_sigma_min (sigma),
 				     favail, fborrowable, &fnn, &fst, &fmx,
 				     &fkun, &fpin, &fpinf, &fwide,
 				     /* THE CLAIM, SO ACCEPTANCE PREDICTS THE
@@ -13910,8 +13910,8 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
 					on, so it is the honest value to
 					assume before the negotiation has
 					run.  */
-				     lvx_lms_acceptance_claim
-				     ? (int) lvx_lms_claim_floor : 0,
+				     lms_acceptance_claim
+				     ? (int) lms_claim_floor : 0,
 				     &fstuck, 0, NULL,
 				     &fborrowed, &fnborrow))
 	{
@@ -13922,8 +13922,8 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
 	     with a pressure that just misses the pool and one that is multiples
 	     of it, and those call for opposite remedies -- borrow a couple of
 	     registers, or abandon the schedule.  */
-	  if (dump_file && lvx_lms_probe)
-	    lvx_lms_dump (";; lvx cms:   NOCOLOUR fn=%s ii=%d nodes=%d"
+	  if (dump_file && lms_probe)
+	    lms_dump (";; lvx cms:   NOCOLOUR fn=%s ii=%d nodes=%d"
 			  " stuck=%d maxreg=%d avail=%d kunroll=%d"
 			  " pinned=%d\n", current_function_name (), ii,
 			  fnn, fst, fmx,
@@ -13953,7 +13953,7 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
       /* HELD AGAINST HELD, ASKED HERE INSTEAD OF AFTER EMISSION.
 
 	 A held range is excluded from the colouring's interference graph
-	 entirely -- lvx_lms_colour_lranges skips every root that is not
+	 entirely -- lms_colour_lranges skips every root that is not
 	 renamed -- and its register is kept out of AVAIL instead.  That
 	 protects RENAMED ranges from landing on it and is all it does: two
 	 HELD ranges are invisible to each other, since neither is a node and
@@ -13967,7 +13967,7 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
 	 Asked here, the ladder absorbs it: this interval is refused and the
 	 next is tried, which is what already happens for `the live ranges do
 	 not colour'.  Asked only after emission is planned -- where
-	 lvx_lms_verify_lr_antidep also runs -- the loop is lost instead.
+	 lms_verify_lr_antidep also runs -- the loop is lost instead.
 	 A CHECK MOVING EARLIER, NOT A DEPENDENCE MOVING LATER: the graph is
 	 untouched, so RecMII is computed from the same arc set and no earlier
 	 decision is invalidated.  That distinction is what makes this sound
@@ -13986,21 +13986,21 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
 	 verifier and the colouring both use [def + !earlyclobber, last], and
 	 a check that models the schedule differently from the allocator tests
 	 a different program.  */
-      if (why == NULL && lvx_lms_held_interfere)
+      if (why == NULL && lms_held_interfere)
 	{
 	  int hnconf = 0, hca = -1, hcb = -1, hcreg = -1, hccyc = -1;
 	  int hnheld = 0, hninv = 0, hnocc = 0;
 
-	  if (!lvx_lms_verify_lr_antidep (seq, flr, ii,
-					  lvx_lms_sigma_min (sigma),
+	  if (!lms_verify_lr_antidep (seq, flr, ii,
+					  lms_sigma_min (sigma),
 					  fkun > 0 ? fkun : 1, &hnconf,
 					  &hca, &hcb, &hcreg, &hccyc,
 					  &hnheld, &hninv, &hnocc)
 	      && hnheld > 0 && hca != hcb)
 	    {
 	      why = "two held live ranges share a register";
-	      if (dump_file && lvx_lms_probe)
-		lvx_lms_dump (";; lvx cms:   HELDSHARE fn=%s ii=%d lr%d/lr%d"
+	      if (dump_file && lms_probe)
+		lms_dump (";; lvx cms:   HELDSHARE fn=%s ii=%d lr%d/lr%d"
 			      " r%d@%d held=%d inv=%d occ=%d\n",
 			      current_function_name (), ii, hca, hcb, hcreg,
 			      hccyc, hnheld, hninv, hnocc);
@@ -14024,8 +14024,8 @@ lvx_lms_accept_p (const auto_vec<rtx_insn *> &seq,
    II cycles the same slot comes round.  */
 
 const char *
-lvx_lms_verify (const auto_vec<rtx_insn *> &seq,
-		const auto_vec<lvx_lms_arc> &arcs,
+lms_verify (const auto_vec<rtx_insn *> &seq,
+		const auto_vec<lms_arc> &arcs,
 		int ii, const auto_vec<int> &sigma,
 		auto_vec<int> *guilty)
 {
@@ -14061,7 +14061,7 @@ lvx_lms_verify (const auto_vec<rtx_insn *> &seq,
 	 two of this row's ops share a GUARD only when they are one cycle of
 	 one iteration.  The same key the CMS clock walk uses, so the two
 	 cannot disagree.  */
-      if (!lvx_lms_slot_fits_p (&slot[at], seq[i], sigma[i]))
+      if (!lms_slot_fits_p (&slot[at], seq[i], sigma[i]))
 	{
 	  /* THE SQUEAK, NAMED.  An overflow is a COMPETITION
 	     for one residue, so everything already standing in it is as guilty
@@ -14074,7 +14074,7 @@ lvx_lms_verify (const auto_vec<rtx_insn *> &seq,
 	      (*guilty)[j]++;
 	  return "modulo reservation overflows";
 	}
-      lvx_lms_resources_add (&slot[at], seq[i], sigma[i]);
+      lms_resources_add (&slot[at], seq[i], sigma[i]);
     }
   return NULL;
 }
@@ -14091,12 +14091,12 @@ lvx_lms_verify (const auto_vec<rtx_insn *> &seq,
    passing through the unfold's probe.  */
 
 static bool
-lvx_lms_build_graph (class loop *loop, basic_block *body,
+lms_build_graph (class loop *loop, basic_block *body,
 		     auto_vec<rtx_insn *> &seq,
-		     auto_vec<lvx_lms_arc> &arcs,
+		     auto_vec<lms_arc> &arcs,
 		     auto_vec<int> &height,
 		     int *dropped_safelen, int *lrdrop_out /* [4] */ = NULL,
-		    const auto_vec<lvx_lms_prop> *prop = NULL,
+		    const auto_vec<lms_prop> *prop = NULL,
 		    const char **why = NULL)
 {
   /* EVERY EXIT NAMES ITSELF, so that two different declines stay
@@ -14118,7 +14118,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 
   if (maxtrip <= 0)
     {
-      maxtrip = lvx_lms_doloop_trip_count (loop, body);
+      maxtrip = lms_doloop_trip_count (loop, body);
       tripsrc = maxtrip > 0 ? "doloop" : "none";
     }
 
@@ -14165,12 +14165,12 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
   /* Addresses as affine functions of the iteration, for the stride test that
      the memory arcs below use to disprove what the alias oracle cannot.  */
   auto_vec<lvx_mem_iv> mivs;
-  lvx_lms_collect_mem_ivs (loop, seq, mivs);
+  lms_collect_mem_ivs (loop, seq, mivs);
 
   /* Simple inductions, for inductive relaxation below.  */
   auto_vec<HOST_WIDE_INT> ivdelta;
   auto_bitmap inductions;
-  lvx_lms_find_simple_inductions (seq, ivdelta, inductions);
+  lms_find_simple_inductions (seq, ivdelta, inductions);
 
   /* The intra-iteration arcs, kept to compute the dependence height.  */
   height.safe_grow_cleared (n);
@@ -14220,19 +14220,19 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     carries several values, and for a loop-carried read the reader
 	     precedes the copy, so the nearest earlier definition is generally
 	     not the one that fed it.  */
-	  const lvx_lms_prop *pe
-	    = lvx_lms_prop_lookup (prop, q,
-				   lvx_lms_reg_index (PATTERN (seq[q]),
+	  const lms_prop *pe
+	    = lms_prop_lookup (prop, q,
+				   lms_reg_index (PATTERN (seq[q]),
 						      DF_REF_LOC (use)));
 	  if (pe)
 	    {
 	      int lat = lvx_arc_latency (seq[pe->producer], seq[q],
 					 REG_DEP_TRUE);
 
-	      lvx_lms_push_arc (arcs, pe->producer, q, lat, pe->omega,
+	      lms_push_arc (arcs, pe->producer, q, lat, pe->omega,
 				LVX_ARC_REG_RAW);
 	      arcs.last ().useidx
-		= lvx_lms_reg_index (PATTERN (seq[q]), DF_REF_LOC (use));
+		= lms_reg_index (PATTERN (seq[q]), DF_REF_LOC (use));
 	      if (pe->omega == 0 && height[q] < height[pe->producer] + lat)
 		height[q] = height[pe->producer] + lat;
 	      continue;
@@ -14266,7 +14266,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     remainder comes from the previous iteration, which is what the
 	     `p < 0' path below already handles, so the loop-carried arc is
 	     left to it.  */
-	  if (partial_def && lvx_lms_partial_arcs)
+	  if (partial_def && lms_partial_arcs)
 	    {
 	      bool full_seen = false;
 	      int nc = 0;
@@ -14280,10 +14280,10 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 		  {
 		    int lat2 = lvx_arc_latency (seq[i], seq[q], REG_DEP_TRUE);
 
-		    lvx_lms_push_arc (arcs, (unsigned) i, q, lat2, 0,
+		    lms_push_arc (arcs, (unsigned) i, q, lat2, 0,
 				      LVX_ARC_REG_RAW);
 		    arcs.last ().useidx
-		      = lvx_lms_reg_index (PATTERN (seq[q]), DF_REF_LOC (use));
+		      = lms_reg_index (PATTERN (seq[q]), DF_REF_LOC (use));
 		    if (height[q] < height[i] + lat2)
 		      height[q] = height[i] + lat2;
 		    nc++;
@@ -14294,8 +14294,8 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 		      break;
 		    }
 		}
-	      if (dump_file && lvx_lms_probe)
-		lvx_lms_dump (";; lvx cms:   PARTIALARCS r%u use=%u arcs=%d"
+	      if (dump_file && lms_probe)
+		lms_dump (";; lvx cms:   PARTIALARCS r%u use=%u arcs=%d"
 			      " full=%d\n", regno, q, nc, full_seen ? 1 : 0);
 	      /* Covered by the contributors above, or by the previous
 		 iteration if no full definition was found -- which the
@@ -14308,7 +14308,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	      if (why)
 		*why = "a partial definition reaches a use";
 	      if (dump_file)
-		lvx_lms_dump (";; lvx cms: fn=%s loop %d declined, partial"
+		lms_dump (";; lvx cms: fn=%s loop %d declined, partial"
 			      " definition of r%u reaches a use\n",
 			      current_function_name (), loop->num, regno);
 	      return false;
@@ -14334,26 +14334,26 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     definition.  Dropping the arc is only sound if codegen then adjusts
 	     that displacement, which is why this is behind a flag and not on by
 	     default.  */
-	  if (lvx_lms_inductive_relaxation
+	  if (lms_inductive_relaxation
 	      && regno < FIRST_PSEUDO_REGISTER
 	      && bitmap_bit_p (inductions, regno)
-	      && lvx_lms_relaxed_base_use_p (seq[q], regno, ivdelta[regno]))
+	      && lms_relaxed_base_use_p (seq[q], regno, ivdelta[regno]))
 	    {
 	      nrelaxed++;
 	      continue;
 	    }
 
 	  int lat = lvx_arc_latency (seq[p], seq[q], REG_DEP_TRUE);
-	  lvx_lms_push_arc (arcs, (unsigned) p, q, lat, w, LVX_ARC_REG_RAW);
+	  lms_push_arc (arcs, (unsigned) p, q, lat, w, LVX_ARC_REG_RAW);
 	  arcs.last ().useidx
-	    = lvx_lms_reg_index (PATTERN (seq[q]), DF_REF_LOC (use));
+	    = lms_reg_index (PATTERN (seq[q]), DF_REF_LOC (use));
 	  if (w == 0 && height[q] < height[p] + lat)
 	    height[q] = height[p] + lat;
 	}
     }
 
-  if (dump_file && lvx_lms_probe)
-    lvx_lms_dump (";; lvx cms: fn=%s loop %d, %u simple inductions,"
+  if (dump_file && lms_probe)
+    lms_dump (";; lvx cms: fn=%s loop %d, %u simple inductions,"
 		  " %u relaxed arcs dropped\n", current_function_name (), loop->num,
 		  (unsigned) bitmap_count_bits (inductions), nrelaxed);
 
@@ -14361,11 +14361,11 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
      below are made from it.  It needs the body and nothing
      else -- no schedule, no arcs -- which is exactly why it can come first.
      Dates and the expansion degree are set later, by
-     lvx_lms_set_lrange_dates, once SIGMA exists.  */
-  auto_vec<lvx_lms_lrange_part *> lrange;
+     lms_set_lrange_dates, once SIGMA exists.  */
+  auto_vec<lms_lrange_part *> lrange;
   int ndrop = 0, awhy[3] = { 0, 0, 0 };
 
-  lvx_lms_build_lranges (seq, lrange, NULL, NULL, NULL);
+  lms_build_lranges (seq, lrange, NULL, NULL, NULL);
 
   /* WAR, to the KILLING definition only -- the same correction RAW needs, and
      for the same reason.  A use is anti-dependent on the definition that
@@ -14392,9 +14392,9 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     built: otherwise nothing stops a later writer of rS being
 	     scheduled in between.  */
 	  {
-	    const lvx_lms_prop *pq
-	      = lvx_lms_prop_lookup (prop, q,
-				     lvx_lms_reg_index (PATTERN (seq[q]),
+	    const lms_prop *pq
+	      = lms_prop_lookup (prop, q,
+				     lms_reg_index (PATTERN (seq[q]),
 							DF_REF_LOC (use)));
 	    if (pq)
 	      regno = pq->regno;
@@ -14437,7 +14437,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 		if (wpartial)
 		  {
 		    awhy[2]++;
-		    lvx_lms_push_arc (arcs, q, (unsigned) p,
+		    lms_push_arc (arcs, q, (unsigned) p,
 				      lvx_arc_latency (seq[q], seq[p],
 						       REG_DEP_ANTI),
 				      w, LVX_ARC_REG_WAR);
@@ -14448,20 +14448,20 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	      /* Only where renaming cannot remove it, which is a question about
 		 the LIVE RANGES the two references belong to and not about the
 		 killing instruction's shape.  */
-	      if (!lvx_lms_antidep_real_p
+	      if (!lms_antidep_real_p
 		     (lrange,
-		      lvx_lms_lrange_of (lrange, q,
-					 lvx_lms_reg_index (PATTERN (seq[q]),
+		      lms_lrange_of (lrange, q,
+					 lms_reg_index (PATTERN (seq[q]),
 							    DF_REF_LOC (use)),
 					 NULL),
-		      lvx_lms_lrange_def_of (lrange, (unsigned) p, regno),
+		      lms_lrange_def_of (lrange, (unsigned) p, regno),
 		      awhy, w, q, (unsigned) p))
 		{
 		  ndrop++;
 		  continue;
 		}
 
-	      lvx_lms_push_arc (arcs, q, (unsigned) p,
+	      lms_push_arc (arcs, q, (unsigned) p,
 				lvx_arc_latency (seq[q], seq[p], REG_DEP_ANTI),
 				w, LVX_ARC_REG_WAR);
 	      break;
@@ -14509,16 +14509,16 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 		 write still keeps its arc unconditionally -- it leaves part of the
 		 old value in place, which no live range question captures.  */
 	      if (!partial
-		  && !lvx_lms_antidep_real_p
-			(lrange, lvx_lms_lrange_def_of (lrange, p, regno),
-			 lvx_lms_lrange_def_of (lrange, (unsigned) q, regno),
+		  && !lms_antidep_real_p
+			(lrange, lms_lrange_def_of (lrange, p, regno),
+			 lms_lrange_def_of (lrange, (unsigned) q, regno),
 			 awhy, w, p, (unsigned) q, true))
 		{
 		  ndrop++;
 		  continue;
 		}
 
-	      lvx_lms_push_arc (arcs, p, (unsigned) q,
+	      lms_push_arc (arcs, p, (unsigned) q,
 				lvx_arc_latency (seq[p], seq[q],
 						 REG_DEP_OUTPUT),
 				w, LVX_ARC_REG_WAW);
@@ -14532,7 +14532,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
      anti, output, input -- not the register one, and the distinction matters:
      dropping a register anti- or output dependence is sound only where
      MODULO VARIABLE EXPANSION'S OWN renaming removes it, which is why every
-     such drop is gated per arc on `lvx_lms_antidep_real_p' and the live-range
+     such drop is gated per arc on `lms_antidep_real_p' and the live-range
      test above rather than on a pass having run; whereas nothing renames
      memory, so flow, anti and output are all kept.  Input dependences, read
      after read, constrain nothing and are not built.
@@ -14563,7 +14563,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	  if (q > p && !lvx_mems_disjoint_p (seq, p, q))
 	    {
 	      int lat = 0;
-	      if (lvx_lms_mem_independent_p (mivs[p], mivs[q], 0))
+	      if (lms_mem_independent_p (mivs[p], mivs[q], 0))
 		continue;
 
 	      bool have = false;
@@ -14575,7 +14575,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 		lat = lvx_arc_latency (a, b, REG_DEP_ANTI), have = true;
 	      if (have)
 		{
-		  lvx_lms_push_arc (arcs, p, q, lat, 0, LVX_ARC_MEM_INTRA);
+		  lms_push_arc (arcs, p, q, lat, 0, LVX_ARC_MEM_INTRA);
 		  if (height[q] < height[p] + lat)
 		    height[q] = height[p] + lat;
 		}
@@ -14610,17 +14610,17 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     run after this kind test so that a pair of two READS -- an input
 	     dependence, which constrains nothing and is not built -- is not
 	     reported as a dropped dependence whenever the stride test cannot
-	     place it within LVX_LMS_MAX_DELTA.  The predicate is the arc kinds
+	     place it within LMS_MAX_DELTA.  The predicate is the arc kinds
 	     pushed below, exactly, so it changes no arc; only the report.  */
 	  if (!((a_w && b_r)
 		|| (a_w && b_w && p != q)
 		|| (a_r && b_w && p != q)))
 	    continue;
 
-	  int sl = lvx_lms_assume_ivdep ? INT_MAX
+	  int sl = lms_assume_ivdep ? INT_MAX
 		   : (loop->safelen > 1 ? loop->safelen : 1);
 
-	  if (sl > LVX_LMS_MAX_DELTA)
+	  if (sl > LMS_MAX_DELTA)
 	    /* Farther away than the iterations this scheduler ever keeps in
 	       flight, so it cannot bind and is dropped rather than carried as
 	       a huge distance -- which would be arcs that never bind, and
@@ -14655,8 +14655,8 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     nstages -- the same check that already guards the SL > MAX_DELTA
 	     case above.  */
 	  HOST_WIDE_INT mw = sl;
-	  while (mw <= LVX_LMS_MAX_DELTA
-		 && lvx_lms_mem_independent_p (mivs[p], mivs[q], mw))
+	  while (mw <= LMS_MAX_DELTA
+		 && lms_mem_independent_p (mivs[p], mivs[q], mw))
 	    mw++;
 
 	  /* THE TRIP-COUNT RULE.
@@ -14692,7 +14692,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	      continue;
 	    }
 
-	  if (mw > LVX_LMS_MAX_DELTA)
+	  if (mw > LMS_MAX_DELTA)
 	    {
 	      if (*dropped_safelen == 0 || *dropped_safelen > mw)
 		*dropped_safelen = mw;
@@ -14700,19 +14700,19 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	    }
 
 	  if (a_w && b_r)
-	    lvx_lms_push_arc (arcs, p, q,
+	    lms_push_arc (arcs, p, q,
 			 lvx_arc_latency (a, b, REG_DEP_TRUE), mw,
 			 LVX_ARC_MEM_CROSS);
 	  else if (a_w && b_w && p != q)
-	    lvx_lms_push_arc (arcs, p, q,
+	    lms_push_arc (arcs, p, q,
 			 lvx_arc_latency (a, b, REG_DEP_OUTPUT), mw,
 			 LVX_ARC_MEM_CROSS);
 	  else if (a_r && b_w && p != q)
 	    {
-	      lvx_lms_push_arc (arcs, p, q,
+	      lms_push_arc (arcs, p, q,
 			   lvx_arc_latency (a, b, REG_DEP_ANTI), mw,
 			   LVX_ARC_MEM_CROSS);
-	      lvx_lms_push_arc (arcs, q, p,
+	      lms_push_arc (arcs, q, p,
 			   lvx_arc_latency (b, a, REG_DEP_TRUE), mw,
 			   LVX_ARC_MEM_CROSS);
 	    }
@@ -14723,8 +14723,8 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
      are printed before the memory arcs exist.  MAXTRIP is reported even
      when nothing was dropped, because an unknown bound is itself a
      finding.  */
-  if (dump_file && lvx_lms_probe)
-    lvx_lms_dump (";; lvx cms: fn=%s loop %d maxtrip="
+  if (dump_file && lms_probe)
+    lms_dump (";; lvx cms: fn=%s loop %d maxtrip="
 		  HOST_WIDE_INT_PRINT_DEC " tripsrc=%s tripdrop=%u\n",
 		  current_function_name (), loop->num, maxtrip, tripsrc,
 		  ntripdrop);
@@ -14796,7 +14796,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
   int npinned = 0;
   /* The body's own definitions -- what makes a load's address
      loop-variant, and so makes it one LMS is going to promote to `.s'.  The
-     same set lvx_lms_force_speculative_loads builds; built again here because
+     same set lms_force_speculative_loads builds; built again here because
      the fixpoint below runs BEFORE that promotion and has to judge a load by
      what it is going to be rather than by what it still is.  */
   auto_bitmap bodydef;
@@ -14816,7 +14816,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
   pinned_load.safe_grow_cleared (n);
   for (unsigned i = 0; i < n; i++)
     taint_via[i] = -1;
-  if (lvx_lms_pin_tainted_loads)
+  if (lms_pin_tainted_loads)
     {
       bool changed = true;
 
@@ -14842,7 +14842,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 			continue;
 
 		      taints = (tainted[j]
-				|| !lvx_lms_speculatable_after_promotion_p
+				|| !lms_speculatable_after_promotion_p
 				     (seq[j], bodydef));
 
 		      /* A consumer that constraint (1) has ALREADY pinned does
@@ -14864,7 +14864,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 			 tainted[j] still propagates: an exempt consumer
 			 that is itself tainted stays conservative.  */
 		      if (taints && !tainted[j]
-			  && !lvx_lms_taint_through_stores
+			  && !lms_taint_through_stores
 			  && (lvx_mem_write_insn_p (seq[j])
 			      || volatile_insn_p (PATTERN (seq[j]))))
 			taints = false;
@@ -14923,7 +14923,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	 to zero on the grounds that it costs loops -- the loops it costs
 	 are the ones whose groups would be split.  */
       if (prev_branch >= 0)
-	lvx_lms_push_arc (arcs, prev_branch, p, 1, 0, LVX_ARC_CTRL_ORDER);
+	lms_push_arc (arcs, prev_branch, p, 1, 0, LVX_ARC_CTRL_ORDER);
       else
 	first_branch = (int) p;
       prev_branch = (int) p;
@@ -14964,19 +14964,19 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     a speculated one read.  */
 	  if ((lvx_mem_write_insn_p (seq[q])
 	       || volatile_insn_p (PATTERN (seq[q]))
-	       || (lvx_lms_pin_tainted_loads && tainted[q]
+	       || (lms_pin_tainted_loads && tainted[q]
 		   && lvx_mem_read_insn_p (seq[q])
 		   && !lvx_mem_write_insn_p (seq[q])))
 	      && BLOCK_FOR_INSN (seq[q]) == nextbb)
 	    {
-	      if (lvx_lms_pin_tainted_loads && tainted[q]
+	      if (lms_pin_tainted_loads && tainted[q]
 		  && lvx_mem_read_insn_p (seq[q])
 		  && !lvx_mem_write_insn_p (seq[q]))
 		{
 		  npinned++;
 		  pinned_load[q] = true;
 		}
-	      lvx_lms_push_arc (arcs, p, q, 1, w, LVX_ARC_CTRL_STORE);
+	      lms_push_arc (arcs, p, q, 1, w, LVX_ARC_CTRL_STORE);
 	    }
 
 	  /* (2) */
@@ -14991,7 +14991,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	     far: a wrong program, not a faster one.  The lever exists to
 	     size the OPPORTUNITY, and lvx_option_override refuses it with
 	     codegen.  */
-	  if (lvx_lms_drop_liveout_arcs)
+	  if (lms_drop_liveout_arcs)
 	    continue;
 	  /* THE SPLIT, WHICH THE RENAMING ALREADY PERFORMS.
 
@@ -15013,7 +15013,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	    if (DF_REF_REGNO (def) < FIRST_PSEUDO_REGISTER
 		&& bitmap_bit_p (df_get_live_in (exitbb), DF_REF_REGNO (def)))
 	      {
-		lvx_lms_push_arc (arcs, p, q, 1, w, LVX_ARC_CTRL_LIVEOUT);
+		lms_push_arc (arcs, p, q, 1, w, LVX_ARC_CTRL_LIVEOUT);
 		/* Whether this arc is DROPPED is decided after the bounds,
 		   not here -- it turns on RecMII exceeding ResMII, and
 		   neither exists yet.  What is decided here is whether it
@@ -15033,7 +15033,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
      assumption.  Printed even at zero: "no load in this loop feeds a
      branch or a store" is the finding for most loops, and the number only
      means something against the loops where it is not.  */
-  if (dump_file && lvx_lms_probe && lvx_lms_pin_tainted_loads)
+  if (dump_file && lms_probe && lms_pin_tainted_loads)
     {
       int ntaint = 0, nloads = 0;
 
@@ -15044,7 +15044,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	  if (pinned_load[i])
 	    nloads++;
 	}
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d PINNED loads=%d arcs=%d of %d"
+      lms_dump (";; lvx cms: fn=%s loop %d PINNED loads=%d arcs=%d of %d"
 		    " tainted insns, body=%u\n", current_function_name (),
 		    loop->num, nloads, npinned, ntaint, n);
 
@@ -15067,7 +15067,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	    int qcode = INSN_CODE (seq[q]), rcode;
 
 	    while (root >= 0 && guard++ < n
-		   && !strcmp (lvx_lms_unspec_reason (seq[root], bodydef),
+		   && !strcmp (lms_unspec_reason (seq[root], bodydef),
 			       "speculatable"))
 	      {
 		prev = root;
@@ -15076,12 +15076,12 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
 	    if (root < 0)
 	      root = prev;
 	    rcode = INSN_CODE (seq[root]);
-	    lvx_lms_dump (";; lvx cms:   PINWHY fn=%s loop %d load uid=%d %s"
+	    lms_dump (";; lvx cms:   PINWHY fn=%s loop %d load uid=%d %s"
 			  " <- uid=%d %s %s\n", current_function_name (),
 			  loop->num, INSN_UID (seq[q]),
 			  qcode >= 0 ? insn_data[qcode].name : "?",
 			  INSN_UID (seq[root]),
-			  lvx_lms_unspec_reason (seq[root], bodydef),
+			  lms_unspec_reason (seq[root], bodydef),
 			  rcode >= 0 ? insn_data[rcode].name : "?");
 	  }
     }
@@ -15095,7 +15095,7 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
      theta one every branch instance has its own date, so the one the
      rotation puts last really is the latest.  */
   if (first_branch >= 0 && prev_branch > first_branch)
-    lvx_lms_push_arc (arcs, prev_branch, first_branch, 1, 1,
+    lms_push_arc (arcs, prev_branch, first_branch, 1, 1,
 		      LVX_ARC_CTRL_BACKEDGE);
 
   for (unsigned k = 0; k < lrange.length (); k++)
@@ -15124,9 +15124,9 @@ lvx_lms_build_graph (class loop *loop, basic_block *body,
    recurrence bound unknown and so the lower bound unknown.  */
 
 bool
-lvx_lms_bounds (class loop *loop, basic_block *body,
+lms_bounds (class loop *loop, basic_block *body,
 		const auto_vec<rtx_insn *> &seq,
-		const auto_vec<lvx_lms_arc> &arcs,
+		const auto_vec<lms_arc> &arcs,
 		const auto_vec<int> &height, int *pm, int *pr, int *pk,
 		auto_vec<int> *crit)
 {
@@ -15136,7 +15136,7 @@ lvx_lms_bounds (class loop *loop, basic_block *body,
   /* M, the MAKESPAN of one iteration with no overlap: the last
      instruction's start date plus its own processing time, not plus one.
      HEIGHT[i] is a start date, so a schedule is finished when every
-     instruction has had its processing time, which is what lvx_lms_latency
+     instruction has had its processing time, which is what lms_latency
      gives -- an issue slot is what an instruction takes, but a multi-cycle
      result is not ready when the slot closes.  Adding 1 instead would
      measure the span as if every instruction retired in the cycle it
@@ -15144,12 +15144,12 @@ lvx_lms_bounds (class loop *loop, basic_block *body,
      reduction's FP add.  */
   int m = 1;
   for (unsigned i = 0; i < n; i++)
-    m = MAX (m, height[i] + lvx_lms_latency (seq[i]));
+    m = MAX (m, height[i] + lms_latency (seq[i]));
 
   /* R, from the machine description.  */
   struct lvx_sched_resources resources;
   /* And the same counters with the doloop_end charged NOTHING, to measure
-     what charging it costs.  lvx_lms_resources_add charges a doloop_end as
+     what charging it costs.  lms_resources_add charges a doloop_end as
      ISSUE_TINY + ISSUE_BCU_BRRP -- a decrement and a branch -- but if
      reorg_loops maps the loop, that insn emits `# loopdo end' and occupies
      no slot at all, so the charge is an OVERCHARGE for exactly the loops
@@ -15164,9 +15164,9 @@ lvx_lms_bounds (class loop *loop, basic_block *body,
   for (unsigned i = 0; i < loop->num_nodes; i++)
     FOR_BB_INSNS (body[i], insn)
       {
-	lvx_lms_resources_add (&resources, insn);
+	lms_resources_add (&resources, insn);
 	if (!lvx_doloop_end_p (insn))
-	  lvx_lms_resources_add (&nodl, insn);
+	  lms_resources_add (&nodl, insn);
       }
   int r = (int) lvx_sched_resources_full_bundles (&resources);
   r = r ? r : 1;
@@ -15174,15 +15174,15 @@ lvx_lms_bounds (class loop *loop, basic_block *body,
     int rnodl = (int) lvx_sched_resources_full_bundles (&nodl);
 
     rnodl = rnodl ? rnodl : 1;
-    if (dump_file && lvx_lms_probe && rnodl != r)
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d ResMII=%d, uncharged doloop_end"
+    if (dump_file && lms_probe && rnodl != r)
+      lms_dump (";; lvx cms: fn=%s loop %d ResMII=%d, uncharged doloop_end"
 		    " would give %d\n", current_function_name (), loop->num,
 		    r, rnodl);
   }
 
   /* K, the recurrence bound.  The solver wants node 0 as its root and node
      i + 1 as SEQ[i], with a root arc to every node so each is reachable.  */
-  lvx_plc plc;
+  lms_plc plc;
   for (unsigned i = 0; i <= n; i++)
     plc.add_node ();
   for (unsigned i = 0; i < n; i++)
@@ -15190,7 +15190,7 @@ lvx_lms_bounds (class loop *loop, basic_block *body,
   for (unsigned i = 0; i < arcs.length (); i++)
     plc.add_arc (arcs[i].src + 1, arcs[i].dst + 1, arcs[i].theta,
 		 arcs[i].omega);
-  if (plc.solve (1) != LVX_PLC_SOLVED)
+  if (plc.solve (1) != LMS_PLC_SOLVED)
     return false;
 
   /* The circuit that last forced the period up is the one that sets K.  Map
@@ -15280,9 +15280,9 @@ lvx_lms_bounds (class loop *loop, basic_block *body,
 
 /* RECOMPUTE THE DEPENDENCE HEIGHTS FROM THE ARCS.
 
-   lvx_lms_build_graph fills HEIGHT as it walks the body, in one forward pass
+   lms_build_graph fills HEIGHT as it walks the body, in one forward pass
    (`height[q] = height[p] + lat' for every intra-iteration arc), and
-   lvx_lms_bounds then READS it to form M.  Redirecting an arc therefore leaves
+   lms_bounds then READS it to form M.  Redirecting an arc therefore leaves
    HEIGHT describing the graph as it was -- and since a redirection only ever
    shortens a path, the stale value over-states M rather than under-stating it,
    which is conservative and still wrong.
@@ -15291,7 +15291,7 @@ lvx_lms_bounds (class loop *loop, basic_block *body,
    suffice because that subgraph is acyclic.  */
 
 static void
-lvx_lms_recompute_heights (const auto_vec<lvx_lms_arc> &arcs,
+lms_recompute_heights (const auto_vec<lms_arc> &arcs,
 			   auto_vec<int> &height)
 {
   unsigned n = height.length ();
@@ -15341,9 +15341,9 @@ lvx_lms_recompute_heights (const auto_vec<lvx_lms_arc> &arcs,
    dead copy still occupies its slot until emission omits it.  */
 
 static int
-lvx_lms_find_copy_prop (const auto_vec<rtx_insn *> &seq,
-			const auto_vec<lvx_lms_arc> &arcs,
-			auto_vec<lvx_lms_prop> *prop)
+lms_find_copy_prop (const auto_vec<rtx_insn *> &seq,
+			const auto_vec<lms_arc> &arcs,
+			auto_vec<lms_prop> *prop)
 {
   int ndone = 0;
 
@@ -15368,19 +15368,19 @@ lvx_lms_find_copy_prop (const auto_vec<rtx_insn *> &seq,
 	{
 	  if (arcs[a].src != c || arcs[a].kind != LVX_ARC_REG_RAW)
 	    continue;
-	  if (lvx_lms_operand_tied_p (seq[arcs[a].dst], arcs[a].useidx))
+	  if (lms_operand_tied_p (seq[arcs[a].dst], arcs[a].useidx))
 	    continue;
 	  /* ONE OPERAND, ONE ANSWER.  Two arcs reaching one operand from
 	     different copies is the graph describing something this rewrite
 	     cannot express, and the lookup would answer with whichever was
 	     recorded first.  Decline the second rather than lose it.  */
-	  if (lvx_lms_prop_lookup (prop, arcs[a].dst, arcs[a].useidx))
+	  if (lms_prop_lookup (prop, arcs[a].dst, arcs[a].useidx))
 	    continue;
 	  /* One iteration back is all DELAYED can say.  */
 	  if (arcs[a].omega + arcs[pidx].omega > 1)
 	    continue;
 	  {
-	    lvx_lms_prop pe;
+	    lms_prop pe;
 
 	    pe.insn = arcs[a].dst;
 	    pe.slot = arcs[a].useidx;
@@ -15392,7 +15392,7 @@ lvx_lms_find_copy_prop (const auto_vec<rtx_insn *> &seq,
 	    pe.delayed = pe.omega != 0;
 	    prop->safe_push (pe);
 	  }
-	  lvx_lms_dump (";; lvx cms:   cprop insn %u slot %d: r%u<-r%u"
+	  lms_dump (";; lvx cms:   cprop insn %u slot %d: r%u<-r%u"
 			" from insn %u omega %d\n",
 			arcs[a].dst, arcs[a].useidx,
 			REGNO (SET_DEST (set)), REGNO (SET_SRC (set)),
@@ -15405,8 +15405,8 @@ lvx_lms_find_copy_prop (const auto_vec<rtx_insn *> &seq,
 }
 
 static void
-lvx_lms_count_copy_prop (const auto_vec<rtx_insn *> &seq,
-			 const auto_vec<lvx_lms_arc> &arcs,
+lms_count_copy_prop (const auto_vec<rtx_insn *> &seq,
+			 const auto_vec<lms_arc> &arcs,
 			 int *ncand_out, int *ntied_out, int *nmultidef_out,
 			 int *nmultip_out, int *nwide_out)
 {
@@ -15448,7 +15448,7 @@ lvx_lms_count_copy_prop (const auto_vec<rtx_insn *> &seq,
 	{
 	  if (arcs[a].src != c || arcs[a].kind != LVX_ARC_REG_RAW)
 	    continue;
-	  if (lvx_lms_operand_tied_p (seq[arcs[a].dst], arcs[a].useidx))
+	  if (lms_operand_tied_p (seq[arcs[a].dst], arcs[a].useidx))
 	    ntied++;
 	  else
 	    ncand++;
@@ -15474,7 +15474,7 @@ lvx_lms_count_copy_prop (const auto_vec<rtx_insn *> &seq,
    complete because no new pairs exist to test: reference a in copy i IS a (k)
    for some k, so a dependence absent before unfolding is absent between the
    instances, and one present at omega comes back at the divided distance.  In
-   particular NO memory disambiguation runs here; lvx_lms_mem_independent_p is
+   particular NO memory disambiguation runs here; lms_mem_independent_p is
    called once, when the original graph is built.
 
    RENAME drops exactly the register anti-arcs the retiming made intra-body --
@@ -15492,26 +15492,26 @@ lvx_lms_count_copy_prop (const auto_vec<rtx_insn *> &seq,
    with *WHY_OUT the last refusal.  */
 
 static int
-lvx_lms_unfold_at (class loop *loop,
+lms_unfold_at (class loop *loop,
 		   const auto_vec<rtx_insn *> &seq,
-		   const auto_vec<lvx_lms_arc> &arcs,
+		   const auto_vec<lms_arc> &arcs,
 		   const auto_vec<bool> &exitlive,
-		   const struct lvx_lms_problem &prob,
-		   const struct lvx_lms_engine *eng,
+		   const struct lms_problem &prob,
+		   const struct lms_engine *eng,
 		   int k, int u, bool rename, int rungs,
 		   int *lower_out, int *span_out, const char **why_out,
 		   bool report, auto_vec<rtx_insn *> *useq_out = NULL,
 		   auto_vec<int> *sigma_out = NULL,
 		   bool *undecided_out = NULL, int *ndrop_out = NULL,
-		   auto_vec<lvx_lms_arc> *uarcs_out = NULL)
+		   auto_vec<lms_arc> *uarcs_out = NULL)
 {
   unsigned n = seq.length ();
   auto_vec<rtx_insn *> useq;
-  auto_vec<lvx_lms_arc> uarcs;
+  auto_vec<lms_arc> uarcs;
   auto_vec<int> uheight, ucrit;
   auto_vec<bool> uexit;
   auto_vec<int> usigma;
-  struct lvx_lms_problem uprob;
+  struct lms_problem uprob;
   struct lvx_sched_resources udem;
   const char *ubad = NULL;
   int upasses = 0, ufound = 0, ulower;
@@ -15560,7 +15560,7 @@ lvx_lms_unfold_at (class loop *loop,
   for (unsigned a = 0; a < arcs.length (); a++)
     for (int c = 0; c < u; c++)
       {
-	struct lvx_lms_arc e = arcs[a];
+	struct lms_arc e = arcs[a];
 	HOST_WIDE_INT t = (HOST_WIDE_INT) c + e.omega;
 	HOST_WIDE_INT dc, dw;
 	int s, d;
@@ -15591,17 +15591,17 @@ lvx_lms_unfold_at (class loop *loop,
      copies of the u = 1 schedule prove one exists.  A heuristic failing
      where a solution is exhibitable is a defect in what it was handed, not
      a hard instance.  */
-  lvx_lms_recompute_heights (uarcs, uheight);
+  lms_recompute_heights (uarcs, uheight);
 
   memset (&udem, 0, sizeof (udem));
   for (unsigned i = 0; i < useq.length (); i++)
-    lvx_lms_resources_add (&udem, useq[i]);
+    lms_resources_add (&udem, useq[i]);
   ulower = MAX (u * k, (int) lvx_sched_resources_full_bundles (&udem));
 
   memset (&uprob, 0, sizeof (uprob));
   uprob.seq = &useq, uprob.arcs = &uarcs, uprob.height = &uheight;
   uprob.crit = &ucrit, uprob.livein = prob.livein;
-  uprob.delta = lvx_lms_delta (uarcs);
+  uprob.delta = lms_delta (uarcs);
   uprob.lower = ulower;
   uprob.exitlive = &uexit;
   uprob.pool = prob.pool;
@@ -15618,7 +15618,7 @@ lvx_lms_unfold_at (class loop *loop,
       else if (ubad != NULL && strstr (ubad, "unknown") != NULL
 	       && undecided_out != NULL)
 	/* UNDECIDED IS NOT INFEASIBLE, and keeping them apart is the whole
-	   point of lvx-rcms.cc's own `undecided' counter: "Only the first lets
+	   point of lms-rcms.cc's own `undecided' counter: "Only the first lets
 	   the ladder's step up be read as a fact about the loop."  Feasibility
 	   at a fixed interval is NP-complete, so past -mlms-rcms-seconds the
 	   answer is UNKNOWN; a ladder that reads that as a refusal reports a
@@ -15627,7 +15627,7 @@ lvx_lms_unfold_at (class loop *loop,
 	   when an earlier one was not.  */
 	*undecided_out = true;
       if (!ufound && report)
-	lvx_lms_dump (";; lvx cms:   UNFOLDII fn=%s loop %d u=%d"
+	lms_dump (";; lvx cms:   UNFOLDII fn=%s loop %d u=%d"
 		      " ii=%d (%.2f/iter) refused: %s\n",
 		      current_function_name (), loop->num, u, t,
 		      (double) t / u, ubad ? ubad : "?");
@@ -15637,14 +15637,14 @@ lvx_lms_unfold_at (class loop *loop,
   if (lower_out != NULL)
     *lower_out = ulower;
   if (span_out != NULL)
-    *span_out = ufound ? lvx_lms_sigma_span (usigma) : 0;
+    *span_out = ufound ? lms_sigma_span (usigma) : 0;
   if (why_out != NULL)
     *why_out = ubad;
   /* The schedule itself, for the caller that wants to PLAN it.  USEQ holds
      u copies of the original insn pointers, which is all
-     lvx_lms_build_plan reads -- it looks for JUMP_P and otherwise works
+     lms_build_plan reads -- it looks for JUMP_P and otherwise works
      off the dates.  Emission needs real copies, which
-     lvx_lms_unfold_build_body makes.  */
+     lms_unfold_build_body makes.  */
   /* safe_splice, NOT splice: splice assumes the destination already has
      room and reaches through its storage to find out, which on an empty
      auto_vec segfaults in vec::space.  */
@@ -15660,16 +15660,16 @@ lvx_lms_unfold_at (class loop *loop,
 }
 
 static void
-lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
+lms_pipeline_loop (class loop *loop, basic_block *body)
 {
   /* BISECTING A WRONG ANSWER DOWN TO ONE LOOP.  Scoping LMS to one
      translation unit is as fine as the flags go, and a function with
      several pipelined loops then gives one verdict for all of them.
      Numbered by loop->num, which is what every dump line already prints,
      so a dump and a bisect arm name the same loop.  */
-  if (lvx_lms_only_loop != 0 && loop->num != (int) lvx_lms_only_loop)
+  if (lms_only_loop != 0 && loop->num != (int) lms_only_loop)
     {
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d skipped by -mlms-only-loop\n",
+      lms_dump (";; lvx cms: fn=%s loop %d skipped by -mlms-only-loop\n",
 		    current_function_name (), loop->num);
       return;
     }
@@ -15678,17 +15678,17 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      cost then sits inside the bounds the II search respects, which is the
      same discipline as the live-out arc drop: bound, transform, re-bound --
      and not a promise emission has to keep afterwards.  */
-  if (lvx_lms_tied_copy)
+  if (lms_tied_copy)
     {
-      int nc = lvx_lms_tied_copies (loop, body);
+      int nc = lms_tied_copies (loop, body);
 
-      if (nc && dump_file && lvx_lms_probe)
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d %d tied copy(ies) inserted\n",
+      if (nc && dump_file && lms_probe)
+	lms_dump (";; lvx cms: fn=%s loop %d %d tied copy(ies) inserted\n",
 		      current_function_name (), loop->num, nc);
     }
 
   auto_vec<rtx_insn *> seq;
-  auto_vec<lvx_lms_arc> arcs;
+  auto_vec<lms_arc> arcs;
   auto_vec<int> height;
   int dropped_safelen = 0;
   /* Whether the CTRL_LIVEOUT drop was actually applied to THIS loop, which
@@ -15700,10 +15700,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   {
     const char *gwhy = "the body graph cannot be built";
 
-    if (!lvx_lms_build_graph (loop, body, seq, arcs, height, &dropped_safelen,
+    if (!lms_build_graph (loop, body, seq, arcs, height, &dropped_safelen,
 			      lrdropped, NULL, &gwhy))
       {
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d declined, %s\n",
+	lms_dump (";; lvx cms: fn=%s loop %d declined, %s\n",
 		      current_function_name (), loop->num, gwhy);
 	return;
       }
@@ -15724,14 +15724,14 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      One description of the dependences, derived once, with the flow arc
      and the anti-dependences both coming out of the same walks -- and
      HEIGHT out of the rebuild rather than needing its own repair.  */
-  auto_vec<lvx_lms_prop> prop;
-  if (lvx_lms_copy_prop && lvx_lms_find_copy_prop (seq, arcs, &prop))
+  auto_vec<lms_prop> prop;
+  if (lms_copy_prop && lms_find_copy_prop (seq, arcs, &prop))
     {
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d cprop found=%u, rebuilding\n",
+      lms_dump (";; lvx cms: fn=%s loop %d cprop found=%u, rebuilding\n",
 		    current_function_name (), loop->num, prop.length ());
       arcs.truncate (0);
       height.truncate (0);
-      if (!lvx_lms_build_graph (loop, body, seq, arcs, height,
+      if (!lms_build_graph (loop, body, seq, arcs, height,
 				&dropped_safelen, lrdropped, &prop))
 	{
 	  /* The propagated graph need not walk where the original did: the
@@ -15739,7 +15739,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	     intra-iteration arc runs backward.  Declining is correct -- and
 	     it is a decline, not a different graph, because the producer is
 	     pinned rather than searched for.  */
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d declined, the propagated"
+	  lms_dump (";; lvx cms: fn=%s loop %d declined, the propagated"
 			" graph does not walk\n",
 			current_function_name (), loop->num);
 	  return;
@@ -15748,7 +15748,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
   /* THE HEIGHTS, SEPARATELY.
 
-     The propagation needs these recomputed -- lvx_lms_bounds READS HEIGHT
+     The propagation needs these recomputed -- lms_bounds READS HEIGHT
      rather than deriving it, so a redirected arc would otherwise leave the
      makespan describing the graph as it was.  But the recompute does not agree
      with construction even when nothing is redirected: construction fills
@@ -15761,21 +15761,21 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      read against a baseline that shares it.  Whether construction's
      under-estimate is worth fixing on its own account is a separate
      question with its own answer -- M feeds the stage count and the span.  */
-  if (lvx_lms_recompute_heights_p)
-    lvx_lms_recompute_heights (arcs, height);
+  if (lms_recompute_heights_p)
+    lms_recompute_heights (arcs, height);
 
   /* IS THIS LOOP A HARDWARE LOOP?  Set before the bounds, because ResMII is the
      first thing that reads it.  Cleared on every exit from this function, so no
-     other caller of lvx_lms_resources_add inherits it.  */
-  lvx_lms_loop_is_hwloop = (lvx_lms_find_loopdo (loop) != NULL);
-  struct lvx_lms_hwloop_scope { ~lvx_lms_hwloop_scope ()
-    { lvx_lms_loop_is_hwloop = false; } } hwloop_scope;
+     other caller of lms_resources_add inherits it.  */
+  lms_loop_is_hwloop = (lms_find_loopdo (loop) != NULL);
+  struct lms_hwloop_scope { ~lms_hwloop_scope ()
+    { lms_loop_is_hwloop = false; } } hwloop_scope;
 
   int m, r, k;
   auto_vec<int> crit;
-  if (!lvx_lms_bounds (loop, body, seq, arcs, height, &m, &r, &k, &crit))
+  if (!lms_bounds (loop, body, seq, arcs, height, &m, &r, &k, &crit))
     {
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d declined, the recurrence"
+      lms_dump (";; lvx cms: fn=%s loop %d declined, the recurrence"
 		    " bound did not solve\n", current_function_name (), loop->num);
       return;
     }
@@ -15801,39 +15801,39 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
      Kept only if the bound STRICTLY improves.  Equal is the perturbation
      without the gain.  */
-  if (lvx_lms_liveout_split && k > r)
+  if (lms_liveout_split && k > r)
     {
-      auto_vec<lvx_lms_arc> kept;
+      auto_vec<lms_arc> kept;
       auto_vec<int> crit2;
-      auto_vec<lvx_lms_lrange_part *> dlr;
+      auto_vec<lms_lrange_part *> dlr;
       int m2, r2, k2, ndrop = 0;
 
       /* The same function on the same body: the drop must read the
 	 partition the drain will act on, not a different description of
 	 the program.  Only EXIT_LIVE, EFFECTS[0] and USE_FIRST are
-	 consulted, all of which lvx_lms_build_lranges settles without
+	 consulted, all of which lms_build_lranges settles without
 	 dates.  */
       /* DID THIS LOOP ACTUALLY DROP ANYTHING?  The commitment verifier is
 	 gated on LOSPLIT_APPLIED and not on the OPTION: a loop that
 	 considers the drop and declines it -- because it does not improve
 	 the bounds -- has made no promise and must not be refused for
 	 breaking one.  */
-      lvx_lms_build_lranges (seq, dlr, NULL, NULL, NULL, NULL, NULL, &prop);
+      lms_build_lranges (seq, dlr, NULL, NULL, NULL, NULL, NULL, &prop);
 
       for (unsigned a = 0; a < arcs.length (); a++)
 	{
 	  /* BOTH keeps express the same pin, so the lever has to lift both
-	     or it measures nothing.  LVX_LMS_LIVEOUT_ARC_PINNED_P keeps
+	     or it measures nothing.  LMS_LIVEOUT_ARC_PINNED_P keeps
 	     the arc of an insn defining a register live-in at the loop
 	     HEADER -- the loop-carried case, which is the use-headed case
 	     -- so a lever that only relaxed RECONCILED_P's USE_FIRST
 	     clause would be unreachable for exactly the arcs it means to
 	     free.  */
 	  if (arcs[a].kind == LVX_ARC_CTRL_LIVEOUT
-	      && (lvx_lms_usefirst_unpinned
-		  || (lvx_lms_preheader_copy && (lvx_lms_ph_parts & 4))
-		  || !lvx_lms_liveout_arc_pinned_p (loop, seq, arcs[a].dst))
-	      && lvx_lms_liveout_arc_reconciled_p (dlr, arcs[a].dst))
+	      && (lms_usefirst_unpinned
+		  || (lms_preheader_copy && (lms_ph_parts & 4))
+		  || !lms_liveout_arc_pinned_p (loop, seq, arcs[a].dst))
+	      && lms_liveout_arc_reconciled_p (dlr, arcs[a].dst))
 	    {
 	      ndrop++;
 	      continue;
@@ -15844,11 +15844,11 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	delete dlr[z];
       dlr.truncate (0);
       if (ndrop
-	  && lvx_lms_bounds (loop, body, seq, kept, height, &m2, &r2, &k2,
+	  && lms_bounds (loop, body, seq, kept, height, &m2, &r2, &k2,
 			     &crit2)
 	  && MAX (k2, r2) < MAX (k, r))
 	{
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d liveout split: dropped %d"
+	  lms_dump (";; lvx cms: fn=%s loop %d liveout split: dropped %d"
 			" arc(s), lower %d -> %d\n", current_function_name (),
 			loop->num, ndrop, MAX (k, r), MAX (k2, r2));
 	  losplit_applied = true;
@@ -15862,7 +15862,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	}
     }
 
-  int delta = lvx_lms_delta (arcs);
+  int delta = lms_delta (arcs);
   int lower = MAX (k, r);
 
   /* How tight the resource bound is at LOWER: for the most-demanded counter,
@@ -15877,12 +15877,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     {
       rtx_insn *bi;
       FOR_BB_INSNS (body[i], bi)
-	lvx_lms_resources_add (&rdem, bi);
+	lms_resources_add (&rdem, bi);
     }
   const char *tight_name = "none";
   int tight_dem = 0, tight_cap = 0;
   double tight_frac = 0.0;
-#define LVX_LMS_TIGHT(R)						\
+#define LMS_TIGHT(R)						\
   {									\
     unsigned avail = lvx_issue_availability.R;				\
     if (avail > 0 && rdem.R##_count > 0)				\
@@ -15898,8 +15898,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  }								\
       }									\
   }
-  LVX_ISSUE_RESOURCES (LVX_LMS_TIGHT)
-#undef LVX_LMS_TIGHT
+  LVX_ISSUE_RESOURCES (LMS_TIGHT)
+#undef LMS_TIGHT
 
   /* WOULD UNROLLING LOWER THE II PER ITERATION?
      MEASUREMENT ONLY: this decides nothing, it sizes the opportunity.
@@ -15988,7 +15988,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* A HARD REGISTER FOR THE GUARD'S INVARIANT BOUND, asked of the loop rather
      than inferred from a colouring.  A colouring says the kernel leaves
      registers free; an emitter needs the stronger answer -- WHICH register --
-     and lvx_lms_free_hard_reg already gives it, accounting for live-in and
+     and lms_free_hard_reg already gives it, accounting for live-in and
      live-out across every block of the loop, every def and use in it, the
      fixed and global registers, mode validity and multi-register clashes.
 
@@ -15999,7 +15999,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      allocates like any other.  Captured with the rest: the walk reads the
      loop's blocks, which stop being the loop's blocks once the pipeline is
      emitted.  */
-  const int ubndreg = lvx_lms_free_hard_reg (loop, body, Pmode);
+  const int ubndreg = lms_free_hard_reg (loop, body, Pmode);
   /* WHAT the non-IV bases actually are, by RTL code.  Whether the
      offending sub-expression is a scaled add leaves most of them
      unidentified; the code is already recorded per reference, so naming
@@ -16030,7 +16030,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	bindmax = (rdem.ninsns_count + rate - 1) / rate;
 	bind = "issue";
       }
-#define LVX_LMS_UBIND(R)						\
+#define LMS_UBIND(R)						\
     {									\
       unsigned avail = lvx_issue_availability.R;			\
       if (avail > 0 && rdem.R##_count > 0)				\
@@ -16040,8 +16040,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    bindmax = need, bind = #R;					\
 	}								\
     }
-    LVX_ISSUE_RESOURCES (LVX_LMS_UBIND)
-#undef LVX_LMS_UBIND
+    LVX_ISSUE_RESOURCES (LMS_UBIND)
+#undef LMS_UBIND
     ulsu = (!strcmp (bind, "lsu") || !strcmp (bind, "memw"));
     ubind_name = bind;
 
@@ -16078,7 +16078,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     if (uroll > 1 || ulsu)
       {
 	auto_vec<lvx_mem_iv> uivs;
-	lvx_lms_collect_mem_ivs (loop, seq, uivs);
+	lms_collect_mem_ivs (loop, seq, uivs);
 	for (unsigned i = 0; i < seq.length () && i < uivs.length (); i++)
 	  {
 	    const struct lvx_mem_iv *iv = &uivs[i];
@@ -16176,11 +16176,11 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
 	if (uroll > 1)
 	  {
-	    lvx_lms_unfold_materialise (loop, body, seq, uivs, uroll, false,
+	    lms_unfold_materialise (loop, body, seq, uivs, uroll, false,
 					&umins, &umdels, &umwhy);
-	    lvx_lms_unfold_emit_limit (loop, body, seq, uivs, ubndreg, false,
+	    lms_unfold_emit_limit (loop, body, seq, uivs, ubndreg, false,
 				       &ulimstep, &ulimwhy);
-	    lvx_lms_unfold_round_up (loop, body, uroll, false, &uroundwhy);
+	    lms_unfold_round_up (loop, body, uroll, false, &uroundwhy);
 	    /* WHICH register the collapsed base IS, so the question of whether
 	       modulo expansion renames it can be answered against the rename
 	       map rather than reasoned about.  */
@@ -16197,13 +16197,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	   unfold's analysis that ALLOCATES RTL rather than reading it, so
 	   `assembly identical with and without' has to be checkable from one
 	   compiler rather than argued from the fact that nothing is inserted.  */
-	if (lvx_lms_unfold_build && uroll > 1)
+	if (lms_unfold_build && uroll > 1)
 	  {
 	    auto_vec<rtx_insn *> ubody;
 
-	    if (lvx_lms_unfold_build_body (seq, uivs, uroll, &ubody,
+	    if (lms_unfold_build_body (seq, uivs, uroll, &ubody,
 					   &ufbcoll, &ufbforeign, &ufbwhy,
-					   lvx_lms_unfold_build))
+					   lms_unfold_build))
 	      ufbuild = (int) ubody.length ();
 	  }
       }
@@ -16221,7 +16221,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      question the ordinary search cannot: when two schedulers disagree only
      because one of them had to take a larger II, comparing them needs both to
      be at the SAME larger II.  */
-  int first_ii = MAX (lower + (int) lvx_lms_ii_bias, lvx_lms_ii_floor);
+  int first_ii = MAX (lower + (int) lms_ii_bias, lms_ii_floor);
 
   /* THE LADDER, AND IT IS ALL THE DRIVER DOES.
 
@@ -16233,10 +16233,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      holds the per-loop work that must not be redone per interval, which for
      LMS is its path metrics and for SMS will be the node ordering its cost
      argument rests on.  */
-  const struct lvx_lms_engine *eng
-    = (lvx_lms_which_engine == 2 ? &lvx_rcms_engine
-       : lvx_lms_which_engine == 1 ? &lvx_sms_engine : &lvx_cms_engine);
-  struct lvx_lms_problem prob;
+  const struct lms_engine *eng
+    = (lms_which_engine == 2 ? &lms_rcms_engine
+       : lms_which_engine == 1 ? &lms_sms_engine : &lms_cms_engine);
+  struct lms_problem prob;
 
   /* The loop's first exit block, and which operations' destinations are
      live into it: the test MaxLive applies below, shared with RCMS.  */
@@ -16271,9 +16271,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   const char *uguardwhy = "notrun";
   int uguardn = 0;
   const bool uguardok
-    = lvx_lms_unfold_guard_feasible_p (seq, exitlive, lvx_lms_unfold_did,
+    = lms_unfold_guard_feasible_p (seq, exitlive, lms_unfold_did,
 				       &uguardwhy, &uguardn);
-  /* The pool, as lvx_lms_lrange_reserved reserves before it knows the
+  /* The pool, as lms_lrange_reserved reserves before it knows the
      renaming: fixed registers, call-saved ones never touched, and anything
      live into the header -- less what the body defines, since those are the
      loop's own values and the pressure rows count them.  */
@@ -16333,9 +16333,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   for (int try_ii = first_ii; try_ii <= first_ii + 8 && !found; try_ii++)
     for (int borrow = 0; borrow <= 1 && !found; borrow++)
       {
-	if (borrow && !lvx_lms_borrow_livethrough)
+	if (borrow && !lms_borrow_livethrough)
 	  break;
-	lvx_lms_borrow_allowed = (borrow != 0);
+	lms_borrow_allowed = (borrow != 0);
 	if (eng->schedule_at_ii (est, try_ii, sigma, &last_bad, &passes))
 	  found = try_ii, found_borrowing = (borrow != 0);
       }
@@ -16365,9 +16365,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  top_ii = try_ii;
 	  for (int borrow = 0; borrow <= 1 && !found; borrow++)
 	    {
-	      if (borrow && !lvx_lms_borrow_livethrough)
+	      if (borrow && !lms_borrow_livethrough)
 		break;
-	      lvx_lms_borrow_allowed = (borrow != 0);
+	      lms_borrow_allowed = (borrow != 0);
 	      if (eng->schedule_at_ii (est, try_ii, sigma, &last_bad, &passes))
 		found = try_ii, found_borrowing = (borrow != 0);
 	    }
@@ -16376,12 +16376,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  try_ii = next;
 	}
       if (found)
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d CONTINUED past II=%d:"
+	lms_dump (";; lvx cms: fn=%s loop %d CONTINUED past II=%d:"
 		      " colourable at II=%d (lower=%d M=%d)%s\n",
 		      current_function_name (), loop->num, first_ii + 8, found,
 		      lower, m, found_borrowing ? " with a loan" : "");
       else
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d CONTINUED past II=%d to %d"
+	lms_dump (";; lvx cms: fn=%s loop %d CONTINUED past II=%d to %d"
 		      " (M=%d): nothing colourable below the makespan\n",
 		      current_function_name (), loop->num, first_ii + 8, top_ii,
 		      m);
@@ -16394,7 +16394,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      borrowing must not be allowed one later, or the spurious loans this
      two-pass structure exists to remove would come back at the second
      colouring instead of the first.  */
-  lvx_lms_borrow_allowed = found_borrowing;
+  lms_borrow_allowed = found_borrowing;
   eng->finish (est);
 
   /* No counter is blamed for the displacement across the search: that
@@ -16412,19 +16412,19 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   bool hw = lvx_loop_has_doloop_p (loop);
   /* And whether the mapping has ALREADY happened, which is what decides
      whether the doloop_end costs anything.  */
-  rtx_insn *loopdo = lvx_lms_find_loopdo (loop);
+  rtx_insn *loopdo = lms_find_loopdo (loop);
 
   if (!found)
     {
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d NO schedule through II=%d"
+      lms_dump (";; lvx cms: fn=%s loop %d NO schedule through II=%d"
 		    " (lower=%d delta=%d M=%d passes=%d, %u nodes %u arcs)%s%s%s\n",
 		    current_function_name (), loop->num, top_ii, lower, delta, m,
 		    passes,
 		    seq.length (), arcs.length (), hw ? " hwloop" : "",
 		    last_bad ? " -- converged but unverified: " : "",
 		    last_bad ? last_bad : "");
-      if (lvx_lms_relaxed_p ())
-	lvx_lms_retry_wanted = true;
+      if (lms_relaxed_p ())
+	lms_retry_wanted = true;
       return;
     }
 
@@ -16466,7 +16466,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
      THE REGISTER POOL IS MODELLED.  schedule_at_ii colours the kernel's live
      ranges against the real 64 hard registers less the reserved ones
-     (lvx_lms_lrange_reserved over livein) and refuses the II outright when
+     (lms_lrange_reserved over livein) and refuses the II outright when
      they do not fit -- and it builds those ranges by POSITION in the sequence,
      so the u copies each open their own range on the same hard register, which
      is exactly the post-RA truth.  So ufii/ufiir are not optimistic about
@@ -16479,7 +16479,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      anti-dependence-limited.  */
   /* THE REGISTERS RESERVED ONLY BECAUSE THEY PASS THROUGH.  MEASUREMENT ONLY.
 
-     lvx_lms_lrange_reserved excludes from the pool, besides the fixed ones and
+     lms_lrange_reserved excludes from the pool, besides the fixed ones and
      the call-saved ones this function never touches, EVERY register live into
      the loop header -- unconditionally, with no test for whether the body
      mentions it.  Such a register holds a value some consumer after the loop
@@ -16566,7 +16566,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      runs for every loop.  */
   HOST_WIDE_INT utripn = -1;
   int utripcode = 0;
-  const char *utrip = lvx_lms_unfold_trip (loop, body, &utripn, &utripcode);
+  const char *utrip = lms_unfold_trip (loop, body, &utripn, &utripcode);
   /* THE LOOP'S EXIT EDGES, counted exactly.  PLEXEP cannot stand in for
      this: it counts non-loopback jump INSTANCES across the iterations in
      flight -- the loopback's own prologue instances among them -- so it
@@ -16595,7 +16595,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      the dump the PIPELINE HAS BEEN EMITTED and has taken over the source
      body's blocks (plan.blocks_reused), so a walk there no longer finds the
      latch it is looking for and answers `nocounter' or `noentry' where the
-     gate says `ok'.  Both this and lvx_lms_unfold_trip read the loop through
+     gate says `ok'.  Both this and lms_unfold_trip read the loop through
      lvx_hwloop_pattern_reg, which only answers while the source body is still
      the body.
 
@@ -16625,7 +16625,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     CLEAR_HARD_REG_SET (got);
     for (int q = 0; q < want; q++)
       {
-	int r = lvx_lms_free_hard_reg (loop, body, Pmode, &got);
+	int r = lms_free_hard_reg (loop, body, Pmode, &got);
 
 	if (r < 0)
 	  break;
@@ -16634,10 +16634,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       }
   }
 
-  if (lvx_lms_unfold_ladder)
-    lvx_lms_unfold_divide_trip (loop, body, 2, false, &utwas, &utnow,
+  if (lms_unfold_ladder)
+    lms_unfold_divide_trip (loop, body, 2, false, &utwas, &utnow,
 				&utdivwhy);
-  if (lvx_lms_unfold_probe && found > 0 && uroll > 1
+  if (lms_unfold_probe && found > 0 && uroll > 1
       && seq.length () * (unsigned) uroll <= 4096)
     {
       int u = uroll;
@@ -16646,19 +16646,19 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       /* Both arms, through the one helper the ladder also uses.  The gap
 	 between them IS the cost of renaming across copies, and it seldom
 	 binds.  */
-      ufii = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
-				false, lvx_lms_unfold_probe, NULL, &ufspan,
-				&ufiiwhy, lvx_lms_unfold_probe > 8);
-      ufiir = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
-				 true, lvx_lms_unfold_probe, NULL, &ufrspan,
-				 &ufiirwhy, lvx_lms_unfold_probe > 8);
+      ufii = lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
+				false, lms_unfold_probe, NULL, &ufspan,
+				&ufiiwhy, lms_unfold_probe > 8);
+      ufiir = lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
+				 true, lms_unfold_probe, NULL, &ufrspan,
+				 &ufiirwhy, lms_unfold_probe > 8);
       /* UFNS is the unfolded kernel's stage count, ceil (span / II) over the
 	 WHOLE unfolded body, so it counts unfolded iterations in flight -- u
 	 original ones each -- which is what modulo variable expansion will
 	 have to find names for.  Printed beside the span rather than left to
 	 the reader because the two are divided by the unfolded II and not by
 	 the original one.  */
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLD u=%d II=%d -> %d/%d"
+      lms_dump (";; lvx cms: fn=%s loop %d UNFOLD u=%d II=%d -> %d/%d"
 		    " (per iter %.2f -> %.2f no-rename, %.2f renamed)"
 		    " ufspan=%d ufns=%d ufrspan=%d ufrns=%d%s%s%s%s\n",
 		    current_function_name (), loop->num, u, found, ufii, ufiir,
@@ -16705,7 +16705,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
      The ladder only chooses: the factor is reported here and applied
      below, once the gate on the trip count and the guard admits it.  */
-  if (lvx_lms_unfold_ladder && found > 0)
+  if (lms_unfold_ladder && found > 0)
     {
       double best = (double) found;
       /* THE GATE IS THE BOUNDS, NOT THE ENGINE.  Whether unfolding can help is
@@ -16745,7 +16745,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  if (seq.length () * (unsigned) u > 4096)
 	    { uladwhy = "body-too-large"; break; }
 	  rung_undecided = false;
-	  ii = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
+	  ii = lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k, u,
 				  false, 8, &ulower, &uspan, &why, false,
 				  NULL, NULL, &rung_undecided);
 	  if (u == 2)
@@ -16768,7 +16768,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  /* THE DROPPED SAFELEN IS IN ORIGINAL ITERATIONS, AND UNFOLDING
 	     WIDENS THE WINDOW IN THOSE UNITS.  Acceptance carries a dropped
 	     safelen when the original scan proved independence only out to
-	     LVX_LMS_MAX_DELTA, and clears the schedule on `dropped_safelen >=
+	     LMS_MAX_DELTA, and clears the schedule on `dropped_safelen >=
 	     nstageslat' -- nstages of the UNFOLDED schedule is ceil (uspan /
 	     ii) UNFOLDED iterations, each of them u original ones, so the
 	     window to clear is u * ufns and not ufns.  Getting this wrong is
@@ -16798,9 +16798,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  climb = (u < 4);
 	}
       /* CAN THE CHOSEN SCHEDULE BE PLANNED?  The question
-	 lvx_lms_unfold_build_body asks of the BODY, asked of the SCHEDULE, and
-	 it is the emitter's actual input: lvx_lms_emit_pipeline consumes the
-	 slots and nodes lvx_lms_build_plan produces, and build_plan is pure
+	 lms_unfold_build_body asks of the BODY, asked of the SCHEDULE, and
+	 it is the emitter's actual input: lms_emit_pipeline consumes the
+	 slots and nodes lms_build_plan produces, and build_plan is pure
 	 data -- seq, sigma, ii, kunroll, nstages -- with no CFG in it, so the
 	 unfolded schedule can be planned without any surgery.  If it cannot be
 	 planned there is nothing to emit however well the body builds.
@@ -16815,7 +16815,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	 THE SURPLUS LATCH TESTS MUST BE GONE FIRST.  A correct unfold
 	 tests the loop ONCE per unfolded iteration, so copies 0 . u-2 have
 	 their latch test DELETED rather than retargeted -- which
-	 lvx_lms_unfold_at does.  Were USEQ u copies of the whole body it
+	 lms_unfold_at does.  Were USEQ u copies of the whole body it
 	 would hold u copies of the LATCH JUMP, build_plan would take the
 	 last as the loopback and treat the other u - 1 as early exits --
 	 once per stage each -- and a single-exit loop would report a dozen
@@ -16825,23 +16825,23 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	{
 	  auto_vec<rtx_insn *> pseq;
 	  auto_vec<int> psigma;
-	  auto_vec<lvx_lms_arc> parcs;
+	  auto_vec<lms_arc> parcs;
 	  int plower = 0, pspan = 0;
 	  const char *pwhy = NULL;
-	  int pii = lvx_lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k,
+	  int pii = lms_unfold_at (loop, seq, arcs, exitlive, prob, eng, k,
 				       uladu, false, 8, &plower, &pspan, &pwhy,
 				       false, &pseq, &psigma, NULL, NULL,
 				       &parcs);
 
 	  if (pii > 0 && !psigma.is_empty ())
 	    {
-	      struct lvx_lms_plan upl;
+	      struct lms_plan upl;
 	      int uns = (pspan + pii - 1) / pii;
 	      int ukun = 1;
 
 	      while (ukun < uns)
 		ukun *= 2;
-	      lvx_lms_build_plan (pseq, psigma, pii, ukun, uns,
+	      lms_build_plan (pseq, psigma, pii, ukun, uns,
 				  loop->num_nodes, &upl);
 
 	      /* AND COLOUR IT, because the headroom question is about the
@@ -16874,9 +16874,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		for (unsigned q = 1; q < psigma.length (); q++)
 		  if (psigma[q] < ulo)
 		    ulo = psigma[q];
-		lvx_lms_collect_values (pseq, parcs, psigma, pii, ud, ul, ug,
+		lms_collect_values (pseq, parcs, psigma, pii, ud, ul, ug,
 					un, ue, &uo, &ur, &uuf);
-		lvx_lms_colour (ud, ul, ug, un, ue, pii, ulo,
+		lms_colour (ud, ul, ug, un, ue, pii, ulo,
 				&unn, &une, &umsq, &uspill, &uper, &ukun2,
 				NULL, &uav, &uan, &uar, &umaxreg,
 				~(unsigned HOST_WIDE_INT) 0, &ur, &uuf,
@@ -16894,7 +16894,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    uplanwhy = "no-schedule";
 	}
 
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d LADDER u=%d ii=%d"
+      lms_dump (";; lvx cms: fn=%s loop %d LADDER u=%d ii=%d"
 		    " (%.2f/iter vs %.2f at u=1) rungs=%d/%d/%d why=%s"
 		    " plan=%s slots=%d newblocks=%d exep=%d kun=%d undec=%d"
 		    " ufree=%d\n",
@@ -16915,7 +16915,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     ufactorwhy
       = (uladu <= 1 ? "no-factor"
 	 : strcmp (ufbwhy, "ok") != 0 ? "body"
-	 : !lvx_lms_loop_is_hwloop ? "not-mapped"
+	 : !lms_loop_is_hwloop ? "not-mapped"
 	 : !utripdiv ? "nocounter"
 	 : (uneedguard && !uguardok) ? uguardwhy
 	 : (uconst && utripn < uladu) ? "ok-below-u"
@@ -16939,7 +16939,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      replaced by its u copies with NOTHING ADDED TO IT.  The surplus copies of
      the last trip are suppressed by the pipeline's emission, in the prologue,
      the leftover copy and the drains, never in the kernel the hardware loop
-     runs (lvx_lms_emit_pipeline, "the unfold's guards").  So the body that
+     runs (lms_emit_pipeline, "the unfold's guards").  So the body that
      is scheduled is exactly the unfolded body, and the kernel carries no
      guard code and no predicate computation.
 
@@ -16948,15 +16948,15 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      changed unless every step will succeed -- the apply follows in the
      preheader's order (bound, then count, then body), and if the re-analysis
      emits no pipeline the caller rolls the whole thing back and pipelines the
-     original at u = 1 (lvx_lms_unfold_rollback).
+     original at u = 1 (lms_unfold_rollback).
 
      AND THEN THIS ATTEMPT IS ABANDONED, not continued.  Everything analysed
      above -- seq, the arcs, the schedule, the plan -- describes the body that
      has just been deleted.  The caller re-runs the loop from scratch, where
      the gain test will see a body with no rounding left to divide and choose
-     u = 1, so there is no recursion; lvx_lms_unfold_did guards that reasoning
+     u = 1, so there is no recursion; lms_unfold_did guards that reasoning
      rather than trusting it.  */
-  if (lvx_lms_unfold_emit && ufactor > 1 && !lvx_lms_unfold_did)
+  if (lms_unfold_emit && ufactor > 1 && !lms_unfold_did)
     {
       HOST_WIDE_INT dwas = -1, dnow = -1;
       const char *dwhy = "notrun", *mwhy = "notrun", *lwhy = "notrun";
@@ -16969,17 +16969,17 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	 a fresh call cannot go stale against an edit in between.  */
       auto_vec<lvx_mem_iv> amivs;
 
-      lvx_lms_collect_mem_ivs (loop, seq, amivs);
-      lvx_lms_unfold_reset_state ();
+      lms_collect_mem_ivs (loop, seq, amivs);
+      lms_unfold_reset_state ();
 
       /* DRY RUNS.  */
-      ok = lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor, false,
+      ok = lms_unfold_materialise (loop, body, seq, amivs, ufactor, false,
 				       &mins, &mdels, &mwhy);
       if (ok)
 	ok = (uconst2
-	      ? lvx_lms_unfold_divide_trip (loop, body, ufactor, false, &dwas,
+	      ? lms_unfold_divide_trip (loop, body, ufactor, false, &dwas,
 					    &dnow, &dwhy)
-	      : lvx_lms_unfold_round_up (loop, body, ufactor, false, &rwhy));
+	      : lms_unfold_round_up (loop, body, ufactor, false, &rwhy));
       /* The bound is needed whenever the last trip can be partial: always
 	 for a run-time count, for a constant one unless it is a multiple.
 	 For the constant case it is kept even where the emission will
@@ -16987,7 +16987,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	 declined and the dynamic form is then what remains.  */
       needlimit = ok && (!uconst2 || (dwas % ufactor) != 0);
       if (ok && needlimit)
-	ok = lvx_lms_unfold_emit_limit (loop, body, seq, amivs, ubndreg, false,
+	ok = lms_unfold_emit_limit (loop, body, seq, amivs, ubndreg, false,
 					&lstep, &lwhy, &lbase);
 
       /* APPLY, in the order the preheader needs: the bound reads the count
@@ -16998,31 +16998,31 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
 	  if (needlimit)
 	    {
-	      ok = lvx_lms_unfold_emit_limit (loop, body, seq, amivs, ubndreg,
+	      ok = lms_unfold_emit_limit (loop, body, seq, amivs, ubndreg,
 					      true, &lstep, &lwhy, &lbase, &li);
 	      if (li)
-		lvx_lms_unfold_pre.safe_push (li);
+		lms_unfold_pre.safe_push (li);
 	    }
 	  if (ok)
 	    ok = (uconst2
-		  ? lvx_lms_unfold_divide_trip (loop, body, ufactor, true,
+		  ? lms_unfold_divide_trip (loop, body, ufactor, true,
 						&dwas, &dnow, &dwhy)
-		  : lvx_lms_unfold_round_up (loop, body, ufactor, true, &rwhy,
+		  : lms_unfold_round_up (loop, body, ufactor, true, &rwhy,
 					     &ra, &rb));
 	  if (ra)
-	    lvx_lms_unfold_pre.safe_push (ra);
+	    lms_unfold_pre.safe_push (ra);
 	  if (rb)
-	    lvx_lms_unfold_pre.safe_push (rb);
+	    lms_unfold_pre.safe_push (rb);
 	  if (ok)
-	    ok = lvx_lms_unfold_materialise (loop, body, seq, amivs, ufactor,
+	    ok = lms_unfold_materialise (loop, body, seq, amivs, ufactor,
 					     true, &mins, &mdels, &mwhy);
 	  if (!ok)
 	    {
 	      /* A dry run passed and the apply did not.  The body is either
 		 untouched (the materialiser refuses before inserting) or
 		 fully rewritten, never half; the preheader is put back.  */
-	      lvx_lms_unfold_restore_preheader ();
-	      lvx_lms_unfold_saved.truncate (0);
+	      lms_unfold_restore_preheader ();
+	      lms_unfold_saved.truncate (0);
 	    }
 	}
       if (ok)
@@ -17033,30 +17033,30 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	     guard silently predicating the wrong instances.  */
 	  int ntagged = 0;
 
-	  for (unsigned q = 0; q < lvx_lms_unfold_copyof.length (); q++)
-	    if (lvx_lms_unfold_copyof[q] >= 0)
+	  for (unsigned q = 0; q < lms_unfold_copyof.length (); q++)
+	    if (lms_unfold_copyof[q] >= 0)
 	      ntagged++;
-	  lvx_lms_unfold_factor = ufactor;
-	  lvx_lms_unfold_rem = (!uconst2 ? 2 : (dwas % ufactor) != 0 ? 1 : 0);
-	  lvx_lms_unfold_r = (uconst2
+	  lms_unfold_factor = ufactor;
+	  lms_unfold_rem = (!uconst2 ? 2 : (dwas % ufactor) != 0 ? 1 : 0);
+	  lms_unfold_r = (uconst2
 			      ? (int) (dwas - (dnow - 1) * (HOST_WIDE_INT) ufactor)
 			      : 0);
-	  lvx_lms_unfold_limitreg = needlimit ? ubndreg : -1;
-	  lvx_lms_unfold_basereg = lbase;
-	  lvx_lms_unfold_step = lstep;
-	  lvx_lms_unfold_did = true;
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d UNFOLDED u=%d trip %s "
+	  lms_unfold_limitreg = needlimit ? ubndreg : -1;
+	  lms_unfold_basereg = lbase;
+	  lms_unfold_step = lstep;
+	  lms_unfold_did = true;
+	  lms_dump (";; lvx cms: fn=%s loop %d UNFOLDED u=%d trip %s "
 			HOST_WIDE_INT_PRINT_DEC " -> " HOST_WIDE_INT_PRINT_DEC
 			" rem=%d R=%d limit=r%d base=r%d step=%d body %d -> %d"
 			" insns (%d tagged) -- re-analysing\n",
 			current_function_name (), loop->num, ufactor,
 			uconst2 ? "const" : "runtime", dwas, dnow,
-			lvx_lms_unfold_rem, lvx_lms_unfold_r,
-			lvx_lms_unfold_limitreg, lbase, lstep, mdels, mins,
+			lms_unfold_rem, lms_unfold_r,
+			lms_unfold_limitreg, lbase, lstep, mdels, mins,
 			ntagged);
 	  return;
 	}
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d unfold NOT applied:"
+      lms_dump (";; lvx cms: fn=%s loop %d unfold NOT applied:"
 		    " body=%s trip=%s roundup=%s limit=%s\n",
 		    current_function_name (), loop->num, mwhy, dwhy, rwhy,
 		    lwhy);
@@ -17073,7 +17073,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      THE CYCLIC MAKESPAN DOES NOT CARRY THE LAST INSTRUCTION'S LATENCY: a
      makespan runs from the first schedule date to the last cycle a RESOURCE is
      in use, and under LMS's model every reservation occupies exactly one cycle
-     (lvx_lms_slot_fits_p tests a single cycle's counters), so that last cycle
+     (lms_slot_fits_p tests a single cycle's counters), so that last cycle
      is the last ISSUE and the makespan is hi - lo + 1.
 
      Adding the final latency is right ACYCLICALLY, for a reason that is
@@ -17101,10 +17101,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
      SPANLAT is the latency-inclusive figure, kept for the DROP_OK gate
      below.  */
-  int lo = sigma[0], hi = sigma[0], hilat = sigma[0] + lvx_lms_latency (seq[0]);
+  int lo = sigma[0], hi = sigma[0], hilat = sigma[0] + lms_latency (seq[0]);
   for (unsigned i = 1; i < sigma.length (); i++)
     {
-      int done = sigma[i] + lvx_lms_latency (seq[i]);
+      int done = sigma[i] + lms_latency (seq[i]);
       if (lo > sigma[i])
 	lo = sigma[i];
       if (hi < sigma[i])
@@ -17127,13 +17127,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* A schedule the delayed-read WAR drop made too deep for a dropped safelen
      is abandoned here, before emission, and the loop is analysed again
      without the drop.  */
-  if (!drop_ok && lvx_lms_relaxed_p ())
+  if (!drop_ok && lms_relaxed_p ())
     {
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d nstages=%d exceeds"
+      lms_dump (";; lvx cms: fn=%s loop %d II=%d nstages=%d exceeds"
 		    " dropped safelen %d after a relaxation\n",
 		    current_function_name (), loop->num, found, nstageslat,
 		    dropped_safelen);
-      lvx_lms_retry_wanted = true;
+      lms_retry_wanted = true;
       return;
     }
 
@@ -17218,7 +17218,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	continue;
       mven++;
       sp_def.safe_push (sigma[i]);
-      sp_lat.safe_push (lvx_lms_latency (seq[i]));
+      sp_lat.safe_push (lms_latency (seq[i]));
       sp_last.safe_push (last);
       sp_deg.safe_push (m_i);
       /* How many 64-bit registers the value occupies, which is how many copy
@@ -17294,7 +17294,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     }
   int spec = 0;
   for (unsigned i = 0; i < seq.length (); i++)
-    if (lvx_lms_speculated_load_p (seq[i], bodydef))
+    if (lms_speculated_load_p (seq[i], bodydef))
       spec++;
 
   /* What the promotion changed, so a loop analysed again sees the body it
@@ -17305,8 +17305,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      recurrence bound with it.  */
   auto_vec<rtx_insn *> spec_insns;
   auto_vec<rtx> spec_mems;
-  if (lvx_lms_force_spec_loads && spec)
-    spec = -lvx_lms_force_speculative_loads (seq, bodydef, &spec_insns,
+  if (lms_force_spec_loads && spec)
+    spec = -lms_force_speculative_loads (seq, bodydef, &spec_insns,
 					     &spec_mems);
 
   /* Stage scheduling, if asked: shift operations by whole periods to shorten
@@ -17314,8 +17314,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      anything measures the result, because it cannot change the II or the
      resource feasibility -- only the stages.  */
   int staged = 0;
-  if (lvx_lms_stage_sched)
-    staged = lvx_lms_stage_schedule (arcs, seq.length (), sigma, found);
+  if (lms_stage_sched)
+    staged = lms_stage_schedule (arcs, seq.length (), sigma, found);
 
   /* REGISTER PRESSURE of the modulo kernel: MaxLive, in registers.  The name
      count is not a useful measure; what counts is pressure and
@@ -17338,7 +17338,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* A VALUE THE LOOP DEFINES AND ONLY THE CODE AFTER IT READS still holds a
      register, from its definition to the exit, although it has no REG_RAW
      successor inside the body.  Its lifetime is taken to the end of the
-     schedule, which is what lvx_lms_lrange_part::occ_last does for the same
+     schedule, which is what lms_lrange_part::occ_last does for the same
      reason: the drain replays work that must not overwrite the register the
      reconciliation copy will read.  A value with uses on BOTH sides takes the
      later of the two ends.
@@ -17380,7 +17380,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	       counted here so that MaxLive is what the colouring has to fit.
 	       Under -mlms-claim-floor=0 the earlyclobber destinations still claim
 	       their cycle and are not distinguished here.  */
-	    int e = lvx_lms_claim_floor >= 1 ? 1 : 0;
+	    int e = lms_claim_floor >= 1 ? 1 : 0;
 	    if (lastu - sigma[i] <= 0)
 	      continue;
 	    int l = lastu - sigma[i] + e;
@@ -17428,7 +17428,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       {
 	struct lvx_sched_resources one;
 	memset (&one, 0, sizeof (one));
-	lvx_lms_resources_add (&one, seq[i]);
+	lms_resources_add (&one, seq[i]);
 	tinyuse[(sigma[i] - lo) % found] += (int) one.tiny_count;
 	liteuse[(sigma[i] - lo) % found] += (int) one.lite_count;
       }
@@ -17489,7 +17489,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
            t >= sigma (def) + latency (def)        the value exists to be copied
            t <= last_use - 1                       the copy lands before its reader
 
-       LAT comes from lvx_lms_latency, the producer's own processing time.  That
+       LAT comes from lms_latency, the producer's own processing time.  That
        is the right number here rather than lvx_arc_latency's bypassed one: the
        bypasses in the scheduling description shorten a producer's latency only
        into a STORE's data operand or an imadd accumulator, and a register copy
@@ -17545,7 +17545,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	       where it fits and fall back to COPYD, which is the better way
 	       round: TINY is the counter that binds in most loops.  */
 	    int need_t = nr, need_l = 0;
-	    if (lvx_lms_split_wide == 1 && nr >= 2)
+	    if (lms_split_wide == 1 && nr >= 2)
 	      {
 		int cat = nr / 2;
 		if (luse[slot] + cat <= litecap && use[slot] + cat <= tinycap)
@@ -17627,12 +17627,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      where they can be read apart.  */
   if (!seq.is_empty ())
     {
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d schedule II=%d:",
+      lms_dump (";; lvx cms: fn=%s loop %d schedule II=%d:",
 		    current_function_name (), loop->num, found);
       for (unsigned i = 0; i < seq.length (); i++)
-	lvx_lms_dump (" %u:%d/%d%s", i, (sigma[i] - lo) % found,
+	lms_dump (" %u:%d/%d%s", i, (sigma[i] - lo) % found,
 		      (sigma[i] - lo) / found, JUMP_P (seq[i]) ? "J" : "");
-      lvx_lms_dump ("\n");
+      lms_dump ("\n");
     }
 
   int igmaxreg = -1, igassigned = 0, igpinned = 0, igpinfail = 0;
@@ -17653,7 +17653,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   {
     /* Re-collect with the original regno and the USE_FIRST flag, which the
        assignment needs and the feasibility test does not.  */
-    lvx_lms_collect_values (seq, arcs, sigma, found, q_def, q_last, q_deg,
+    lms_collect_values (seq, arcs, sigma, found, q_def, q_last, q_deg,
 			    q_nr, q_ec, &q_own, &q_regno, &q_uf);
     /* AVAIL IS THE ALLOCATABLE SET MINUS WHAT THE LOOP ALREADY HOLDS, not all
        ones.  Passing all ones is what calls the OPTIMISTIC colouring, and for
@@ -17665,13 +17665,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
        assigned are two different questions, and the gap between them is a
        figure to measure rather than a thing to assume away.  */
     HARD_REG_SET resv;
-    lvx_lms_reserved_regs (seq, q_def, q_last, q_nr, q_ec, q_regno, q_uf,
+    lms_reserved_regs (seq, q_def, q_last, q_nr, q_ec, q_regno, q_uf,
 			   df_get_live_in (loop->header), &resv);
     unsigned HOST_WIDE_INT avail = 0;
     for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
       if (!TEST_HARD_REG_BIT (resv, r))
 	avail |= (unsigned HOST_WIDE_INT) 1 << r;
-    lvx_lms_colour (q_def, q_last, q_deg, q_nr, q_ec, found, lo,
+    lms_colour (q_def, q_last, q_deg, q_nr, q_ec, found, lo,
 		    &ignodes, &igedges, &igmaxsq, &igspill, &igperiod,
 		    &igkunroll, NULL, &av, &an, &ar, &igmaxreg,
 		    avail, &q_regno, &q_uf,
@@ -17691,42 +17691,42 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      the precondition make_insns has no way around.  */
   {
     int rc = 0, ru = 0, ra_ = 0, rn = 0, rm = 0, rd = 0, rr = 0, rx = 0;
-    bool rok = lvx_lms_verify_rename (seq, arcs, q_def, q_last, q_nr, q_ec,
+    bool rok = lms_verify_rename (seq, arcs, q_def, q_last, q_nr, q_ec,
 				      q_own, q_regno, q_uf,
 				      df_get_live_in (loop->header),
 				      av, an, ar, found,
 				      lo, igkunroll > 0 ? igkunroll : 1,
 				      &rc, &ru, &ra_, &rn, &rm, &rd, &rr, &rx);
-    lvx_lms_dump (";; lvx cms: fn=%s loop %d rename %s anodes=%u assigned=%d"
+    lms_dump (";; lvx cms: fn=%s loop %d rename %s anodes=%u assigned=%d"
 		  " values=%u conflicts=%d unseen=%d ambig=%d unassigned=%d"
 		  " misaligned=%d nondiv=%d reserved=%d clash=%d\n",
 		  current_function_name (), loop->num, rok ? "ok" : "BAD",
 		  ar.length (), igassigned, q_def.length (), rc, ru, ra_, rn,
 		  rm, rd, rr, rx);
-    if (lvx_lms_probe && !q_def.is_empty ())
+    if (lms_probe && !q_def.is_empty ())
       {
 	/* The map itself, one entry per value: the defining instruction, the
 	   register RA gave it, its width, and the registers its expansion
 	   copies were given in name order.  An aggregate cannot be checked
 	   against the kernel it describes, and this is what
 	   the per-insn schedule line above has to be read against.  */
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d rename map:",
+	lms_dump (";; lvx cms: fn=%s loop %d rename map:",
 		      current_function_name (), loop->num);
 	for (unsigned v = 0; v < q_def.length (); v++)
 	  {
-	    int p2 = lvx_lms_value_p2 (av, (int) v);
-	    lvx_lms_dump (" %u@%d:r%dx%d%s", v, q_own[v], q_regno[v], q_nr[v],
+	    int p2 = lms_value_p2 (av, (int) v);
+	    lms_dump (" %u@%d:r%dx%d%s", v, q_own[v], q_regno[v], q_nr[v],
 			  q_uf[v] ? "F" : "");
 	    for (int j = 0; j < p2; j++)
 	      {
-		int q = lvx_lms_anode_of (av, an, (int) v, j);
-		lvx_lms_dump ("%sr%d", j ? "," : "->",
+		int q = lms_anode_of (av, an, (int) v, j);
+		lms_dump ("%sr%d", j ? "," : "->",
 			      q < 0 ? -1 : ar[q]);
 	      }
 	    if (p2 == 0)
-	      lvx_lms_dump ("->=");
+	      lms_dump ("->=");
 	  }
-	lvx_lms_dump ("\n");
+	lms_dump ("\n");
       }
   }
 
@@ -17735,9 +17735,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      schedule runs over nstages + kunroll instances and ITER_SLOT sits at
      (kunroll - 1) * II, so a wrong kunroll is a wrong plan rather than a
      slightly-off one.  */
-  struct lvx_lms_plan pl;
-  auto_vec<lvx_lms_slot> plslots;
-  auto_vec<lvx_lms_node> plnodes;
+  struct lms_plan pl;
+  auto_vec<lms_slot> plslots;
+  auto_vec<lms_node> plnodes;
   /* THE PLAN'S KUNROLL MUST BE THE RENAMING'S.
 
      Codegen renames from the LIVE RANGE assignment, whose kunroll is its own.
@@ -17757,7 +17757,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      change KUNROLL.  Deciding it after the plan is built would let the two
      disagree.
 
-     The decision needs LVX_LMS_SLOT_ORDER, which needs slots, which need a
+     The decision needs LMS_SLOT_ORDER, which needs slots, which need a
      plan: so the negotiation builds a THROWAWAY plan at each candidate
      kunroll and asks the order of it.  A plan is a walk over the schedule and
      costs nothing to discard, which is what makes trying rather than
@@ -17769,7 +17769,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   bool negotiated = false;
   bool emittable = true;
   {
-    auto_vec<lvx_lms_lrange_part *> klr;
+    auto_vec<lms_lrange_part *> klr;
     HARD_REG_SET kresv;
     unsigned HOST_WIDE_INT kavail = 0;
     int klb = -1;
@@ -17785,12 +17785,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	      klb = (int) z;
 	}
 
-    lvx_lms_build_lranges (seq, klr, NULL, NULL, NULL, NULL, NULL,
+    lms_build_lranges (seq, klr, NULL, NULL, NULL, NULL, NULL,
 			   &prop);
     /* No LIVEOUT here: it sets EXIT_LIVE only, which the epilogue copy wants
        and the unroll factor does not, and the bitmap is not in scope yet.  */
-    lvx_lms_set_lrange_dates (seq, klr, sigma, found, NULL);
-    lvx_lms_lrange_reserved (seq, klr, df_get_live_in (loop->header), &kresv);
+    lms_set_lrange_dates (seq, klr, sigma, found, NULL);
+    lms_lrange_reserved (seq, klr, df_get_live_in (loop->header), &kresv);
     for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
       if (!TEST_HARD_REG_BIT (kresv, r))
 	kavail |= (unsigned HOST_WIDE_INT) 1 << r;
@@ -17800,50 +17800,50 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
        The order is NOT least-to-most conservative: attempt 1 claims for EVERY
        range and attempt 2 withholds the claim from tie-carrying ranges, as the
-       `ec' expression in lvx_lms_colour_lranges says.  So the order is no
+       `ec' expression in lms_colour_lranges says.  So the order is no
        claim, then the MOST conservative model, then the middle one -- which is
        still monotone in what it accepts, because 2 is tried only when 1 has
        been refused.
 
-       The acceptance test asks LVX_LMS_RENAME_LR_DRYRUN as well as
-       LVX_LMS_SLOT_ORDER.  Asking only whether the model linearises would let
+       The acceptance test asks LMS_RENAME_LR_DRYRUN as well as
+       LMS_SLOT_ORDER.  Asking only whether the model linearises would let
        the negotiation choose a model whose renaming the target then refuses --
        `recog' rejecting an FMA whose tie the claim has split -- and lose the
        whole pipeline at emission.  A model that cannot be emitted is not a
        model, and the plan it needs is a throwaway walk -- which is what makes
        asking affordable.  */
-    for (int attempt = (int) lvx_lms_claim_floor; attempt < 3; attempt++)
+    for (int attempt = (int) lms_claim_floor; attempt < 3; attempt++)
       {
 	int claim = attempt;
 	int knn = 0, kst = 0, kmx = -1, kkun = 1;
 	int kpin = 0, kpinf = 0, kwide = 0;
 
-	if (!lvx_lms_colour_lranges (seq, klr, found, lo, kavail, &knn, &kst,
+	if (!lms_colour_lranges (seq, klr, found, lo, kavail, &knn, &kst,
 				     &kmx, &kkun, &kpin, &kpinf, &kwide,
 				     claim))
 	  continue;
 	{
-	  struct lvx_lms_plan tp;
-	  auto_vec<lvx_lms_slot> tslots;
-	  auto_vec<lvx_lms_node> tnodes;
+	  struct lms_plan tp;
+	  auto_vec<lms_slot> tslots;
+	  auto_vec<lms_node> tnodes;
 	  auto_vec<int> torder;
 	  int tsubst = 0, trefused = 0;
 
-	  lvx_lms_build_plan (seq, sigma, found, kkun > 0 ? kkun : 1, nstages,
+	  lms_build_plan (seq, sigma, found, kkun > 0 ? kkun : 1, nstages,
 			      loop->num_nodes, &tp, &tslots, &tnodes);
 	  bool torw = false;
-	  bool tlin = lvx_lms_slot_order (seq, tslots, klr, klb, torder,
+	  bool tlin = lms_slot_order (seq, tslots, klr, klb, torder,
 					  &torw, tnodes);
 	  /* THE TWO TESTS SIDE BY SIDE.  CYCLIC is what decides; PAIR is the
 	     direct allocation condition.  Reported per attempt so the two can be
 	     compared loop by loop.  */
-	  if (dump_file && lvx_lms_probe)
-	    lvx_lms_dump (";; lvx cms: CLAIMTEST fn=%s loop %d claim=%d"
+	  if (dump_file && lms_probe)
+	    lms_dump (";; lvx cms: CLAIMTEST fn=%s loop %d claim=%d"
 			  " kunroll=%d cyclic=%d pair=%d\n",
 			  current_function_name (), loop->num, claim,
 			  kkun > 0 ? kkun : 1, tlin ? 0 : 1, torw ? 1 : 0);
 	  if (tlin
-	      && lvx_lms_rename_lr_dryrun (seq, tslots, klr, &tsubst,
+	      && lms_rename_lr_dryrun (seq, tslots, klr, &tsubst,
 					   &trefused))
 	    {
 	      plkun = kkun > 0 ? kkun : 1;
@@ -17864,8 +17864,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
        NOT WHEN A LOAN IS ALLOWED.  Neither the negotiation nor this check
        borrows, but the codegen colouring does, so under
        -mlms-borrow-livethrough a failure here does not predict a refusal.  */
-    if (!negotiated && lvx_lms_codegen && lvx_lms_pipeline && nstages >= 2
-	&& !(lvx_lms_borrow_livethrough && lvx_lms_borrow_allowed))
+    if (!negotiated && lms_codegen && lms_pipeline && nstages >= 2
+	&& !(lms_borrow_livethrough && lms_borrow_allowed))
       {
 	int knn = 0, kst = 0, kmx = -1, kkun = 1;
 	int kpin = 0, kpinf = 0, kwide = 0;
@@ -17875,27 +17875,27 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	   duplicate is a property of the body, not of the interval, so the
 	   emission refuses it at every II and the retry would only spend
 	   more searches before the same refusal.  */
-	if (lvx_lms_verify_lranges (seq, klr, &vnr, &vorph, &vdup, &vnoloc,
+	if (lms_verify_lranges (seq, klr, &vnr, &vorph, &vdup, &vnoloc,
 				    &vhole))
 	  emittable = false;
 	if (!emittable
-	    && lvx_lms_colour_lranges (seq, klr, found, lo, kavail, &knn,
+	    && lms_colour_lranges (seq, klr, found, lo, kavail, &knn,
 				       &kst, &kmx, &kkun, &kpin, &kpinf,
 				       &kwide, plclaimed))
 	  {
-	    struct lvx_lms_plan tp;
-	    auto_vec<lvx_lms_slot> tslots;
-	    auto_vec<lvx_lms_node> tnodes;
+	    struct lms_plan tp;
+	    auto_vec<lms_slot> tslots;
+	    auto_vec<lms_node> tnodes;
 	    auto_vec<int> torder;
 	    int tsubst = 0, trefused = 0;
 	    bool torw = false;
 
-	    lvx_lms_build_plan (seq, sigma, found, kkun > 0 ? kkun : 1,
+	    lms_build_plan (seq, sigma, found, kkun > 0 ? kkun : 1,
 				nstages, loop->num_nodes, &tp, &tslots,
 				&tnodes);
-	    emittable = (lvx_lms_slot_order (seq, tslots, klr, klb, torder,
+	    emittable = (lms_slot_order (seq, tslots, klr, klb, torder,
 					     &torw, tnodes)
-			 && lvx_lms_rename_lr_dryrun (seq, tslots, klr,
+			 && lms_rename_lr_dryrun (seq, tslots, klr,
 						      &tsubst, &trefused));
 	  }
       }
@@ -17904,18 +17904,18 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   }
   if (!emittable)
     {
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d no colouring model can"
+      lms_dump (";; lvx cms: fn=%s loop %d II=%d no colouring model can"
 		    " be emitted (claim=%d) -- search again from II=%d\n",
 		    current_function_name (), loop->num, found, plclaimed,
 		    found + 1);
-      lvx_lms_linear_retry_ii = found + 1;
+      lms_linear_retry_ii = found + 1;
       for (unsigned z = 0; z < spec_mems.length (); z++)
 	set_mem_addr_space (spec_mems[z], ADDR_SPACE_GENERIC);
       for (unsigned z = 0; z < spec_insns.length (); z++)
 	df_insn_rescan (spec_insns[z]);
       return;
     }
-  lvx_lms_build_plan (seq, sigma, found, plkun,
+  lms_build_plan (seq, sigma, found, plkun,
 		      nstages, loop->num_nodes, &pl, &plslots, &plnodes);
 
   /* THE LOCAL SCHEDULE, ONE BODY INSTANCE WITH ITS CYCLES.
@@ -17923,7 +17923,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      recurrence and the resource bounds are both statements about, and the
      thing a reader needs to see to judge either.  Printed in cycle order
      rather than program order, since that is what a VLIW schedule means.  */
-  if (dump_file && lvx_lms_probe)
+  if (dump_file && lms_probe)
     {
       int last = 0;
 
@@ -17935,7 +17935,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    {
 	      int code = INSN_CODE (seq[i]);
 
-	      lvx_lms_dump (";; lvx cms:   LOCALSCHED fn=%s loop %d cycle=%d"
+	      lms_dump (";; lvx cms:   LOCALSCHED fn=%s loop %d cycle=%d"
 			    " i=%u uid=%d %s\n", current_function_name (),
 			    loop->num, c, i, INSN_UID (seq[i]),
 			    code >= 0 ? insn_data[code].name : "?");
@@ -17951,18 +17951,18 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      coloured and still deliver an undefined operand -- a wrong answer rather
      than a crash.  */
   int slundef = 0, slorder = 0, slpaths = 0;
-  bool slok = lvx_lms_verify_slots (seq, arcs, plslots, plnodes,
+  bool slok = lms_verify_slots (seq, arcs, plslots, plnodes,
 				    &slundef, &slorder, &slpaths);
   /* The slot table itself, so an abutment in the circular-arc model can be
      checked against the BLOCK each of its two slots lands in: the
      read-before-write exemption that lets two arcs abut is only valid
      inside one bundle, and a cycle's slots are distributed over SKELETON
-     BLOCKS -- see the definition at lvx_lms_make_nodes.  */
-  if (dump_file && lvx_lms_probe)
+     BLOCKS -- see the definition at lms_make_nodes.  */
+  if (dump_file && lms_probe)
     for (unsigned z = 0; z < plslots.length (); z++)
       {
 	int nd = plslots[z].node;
-	lvx_lms_dump (";; lvx cms:   SLOT fn=%s loop %d z=%u insn=%d iter=%d"
+	lms_dump (";; lvx cms:   SLOT fn=%s loop %d z=%u insn=%d iter=%d"
 		      " date=%d node=%d kind=%d\n", current_function_name (),
 		      loop->num, z, plslots[z].insn, plslots[z].iter,
 		      plslots[z].date,
@@ -17970,7 +17970,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			   ? (int) plnodes[nd].kind : -1));
       }
 
-  lvx_lms_dump (";; lvx cms: fn=%s loop %d slots %s n=%u nodes=%u paths=%d"
+  lms_dump (";; lvx cms: fn=%s loop %d slots %s n=%u nodes=%u paths=%d"
 		" undef=%d order=%d pro=%d ker=%d epi=%d episym=%d"
 		" exitslots=%d exep=%d steadybad=%d\n", current_function_name (),
 		loop->num, slok ? "ok" : "BAD", plslots.length (),
@@ -17982,7 +17982,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
      A tied operand makes two values one register, so they cannot be given
      different expansion names.  The classes are found by asking the target
-     (lvx_lms_tie_classes), then COLOURED AS VALUES IN THEIR OWN RIGHT: one
+     (lms_tie_classes), then COLOURED AS VALUES IN THEIR OWN RIGHT: one
      entry per class with the union of its members' ranges, which is the whole
      cost of the merge -- a longer range means a higher degree and possibly an
      extra name.
@@ -18019,7 +18019,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   auto_vec<int> cgi2c, cgcregno, cgav, cgan, cgar;
   {
     auto_vec<int> tparent;
-    lvx_lms_tie_classes (seq, arcs, q_own, q_regno, av, an, ar, tparent,
+    lms_tie_classes (seq, arcs, q_own, q_regno, av, an, ar, tparent,
 			 &tnclass, &tnmerged, &tbiggest, &torphan);
 
     /* Dense class indices, and the per-class table: the earliest definition,
@@ -18032,7 +18032,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       v2c[v] = -1;
     for (unsigned v = 0; v < q_own.length (); v++)
       {
-	int r = lvx_lms_tie_find (tparent, (int) v);
+	int r = lms_tie_find (tparent, (int) v);
 	if (v2c[r] < 0)
 	  {
 	    v2c[r] = (int) c_def.length ();
@@ -18058,7 +18058,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  c_uf[ci] = 1;
       }
     for (unsigned v = 0; v < q_own.length (); v++)
-      v2c[v] = v2c[lvx_lms_tie_find (tparent, (int) v)];
+      v2c[v] = v2c[lms_tie_find (tparent, (int) v)];
 
     /* Insn -> class, which is all the substitution needs: the defining insn
        of every member maps to the class, so a use found through an arc and a
@@ -18158,7 +18158,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
        computed over values and stays correct, since a class's register is a
        member's register and the freeable rule counts definitions.  */
     HARD_REG_SET cresv;
-    lvx_lms_reserved_regs (seq, q_def, q_last, q_nr, q_ec, q_regno, q_uf,
+    lms_reserved_regs (seq, q_def, q_last, q_nr, q_ec, q_regno, q_uf,
 			   df_get_live_in (loop->header), &cresv);
     unsigned HOST_WIDE_INT cavail = 0;
     for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
@@ -18206,7 +18206,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	ckunroll = 1;
 	cmaxreg = -1;
 	cassigned = 0;
-	lvx_lms_colour (c_def, c_last, c_deg, c_nr, c_ec, found, lo,
+	lms_colour (c_def, c_last, c_deg, c_nr, c_ec, found, lo,
 			&cnodes, &cedges, &cmsq, &cspill, &cperiod, &ckunroll,
 			NULL, &cav, &can, &car, &cmaxreg, cavail, &c_regno,
 			&c_uf, NULL, NULL);
@@ -18214,7 +18214,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  if (car[q] >= 0)
 	    cassigned++;
 
-	rnok = lvx_lms_rename_dryrun (seq, arcs, plslots, insn2cls_pre,
+	rnok = lms_rename_dryrun (seq, arcs, plslots, insn2cls_pre,
 				      c_regno, cav, can, car, &rnsubst,
 				      &rnfail, &cref);
 	if (rnok || cref.is_empty ())
@@ -18292,7 +18292,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       for (unsigned v = 0; v < q_own.length (); v++)
 	if (v2c[v] >= 0 && c_own[v2c[v]] < 0)
 	  c_own[v2c[v]] = q_own[v];
-      cgocc = lvx_lms_verify_rename (seq, arcs, c_def, c_last, c_nr, c_ec,
+      cgocc = lms_verify_rename (seq, arcs, c_def, c_last, c_nr, c_ec,
 				     c_own, c_regno, c_uf,
 				     df_get_live_in (loop->header),
 				     cav, can, car,
@@ -18308,7 +18308,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     cgperiod.safe_grow_cleared (FIRST_PSEUDO_REGISTER);
     for (unsigned c = 0; c < c_regno.length (); c++)
       {
-	int p2 = lvx_lms_value_p2 (cav, (int) c);
+	int p2 = lms_value_p2 (cav, (int) c);
 	cglife.safe_push (c_last[c] - c_def[c] + (c_ec[c] ? 1 : 0));
 	cgnames.safe_push (p2);
 	for (int w2 = 0; w2 < MAX (c_nr[c], 1); w2++)
@@ -18323,7 +18323,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     cgan.safe_splice (can);
     cgar.safe_splice (car);
   }
-  lvx_lms_dump (";; lvx cms: fn=%s loop %d renameable %s subst=%d refused=%d"
+  lms_dump (";; lvx cms: fn=%s loop %d renameable %s subst=%d refused=%d"
 		" slots=%u values=%u classes=%d merged=%d biggest=%d"
 		" orphan=%d cnodes=%d cassigned=%d cmaxreg=%d ckunroll=%d"
 		" pinpasses=%d pinned=%d\n",
@@ -18335,7 +18335,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* LIVE RANGES WITH EFFECTS, built and checked: the structure the renaming
      works from, verified against DF before anything is renamed from it.  */
   {
-    auto_vec<lvx_lms_lrange_part *> lr;
+    auto_vec<lms_lrange_part *> lr;
     int nrange = 0, lrorph = 0, lrdup = 0, lrnoloc = 0, lrhole = 0;
     int lrmaxp2 = 0, lruf = 0, lrxl = 0;
     int lrtie = 0, lrunit = 0, lrheld = 0, lrwiden = 0;
@@ -18364,12 +18364,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
        partition the anti-dependence decisions were made from.  */
     /* The same record for every set built here, or two of them would describe
        different programs.  */
-    lvx_lms_build_lranges (seq, lr, &lrtie, &lrunit, &lrheld, &lrwiden,
+    lms_build_lranges (seq, lr, &lrtie, &lrunit, &lrheld, &lrwiden,
 			   NULL, &prop);
-    lvx_lms_set_lrange_dates (seq, lr, sigma, found, liveout);
-    bool lrok = lvx_lms_verify_lranges (seq, lr, &nrange, &lrorph, &lrdup,
+    lms_set_lrange_dates (seq, lr, sigma, found, liveout);
+    bool lrok = lms_verify_lranges (seq, lr, &nrange, &lrorph, &lrdup,
 					&lrnoloc, &lrhole);
-    int lrovl = lvx_lms_lrange_overlaps (lr);
+    int lrovl = lms_lrange_overlaps (lr);
     for (unsigned k = 0; k < lr.length (); k++)
       if (!lr[k]->effects.is_empty ())
 	{
@@ -18387,21 +18387,21 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	     renamed with nothing to copy it back -- the code after the loop
 	     then reads an architectural register the pipeline stopped
 	     writing.  */
-	  if (dump_file && lvx_lms_probe)
+	  if (dump_file && lms_probe)
 	    {
 	      bool lo = false;
 	      for (int w = 0; w < MAX (lr[k]->nregs, 1); w++)
 		if (liveout && bitmap_bit_p (liveout, lr[k]->regno + w))
 		  lo = true;
 	      if (lo != lr[k]->exit_live)
-		lvx_lms_dump (";; lvx cms:   XL-DISAGREE g%u r%u nregs=%d"
+		lms_dump (";; lvx cms:   XL-DISAGREE g%u r%u nregs=%d"
 			      " exit_live=%d liveout=%d uf=%d p2=%d\n", k,
 			      lr[k]->regno, MAX (lr[k]->nregs, 1),
 			      lr[k]->exit_live ? 1 : 0, lo ? 1 : 0,
 			      lr[k]->use_first ? 1 : 0, lr[k]->p2unroll);
 	    }
 	}
-    lvx_lms_dump (";; lvx cms: fn=%s loop %d lranges %s n=%d orphan=%d"
+    lms_dump (";; lvx cms: fn=%s loop %d lranges %s n=%d orphan=%d"
 		  " dup=%d noloc=%d overlap=%d maxp2=%d usefirst=%d"
 		  " exitlive=%d tie=%d units=%d held=%d widen=%d"
 		  " nwar=%d nwaw=%d"
@@ -18422,16 +18422,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
     {
       int pcand, ptied, pmdef, pmp, pwide;
 
-      lvx_lms_count_copy_prop (seq, arcs, &pcand, &ptied, &pmdef, &pmp,
+      lms_count_copy_prop (seq, arcs, &pcand, &ptied, &pmdef, &pmp,
 			       &pwide);
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d cprop=%d tiedop=%d"
+      lms_dump (";; lvx cms: fn=%s loop %d cprop=%d tiedop=%d"
 		    " otherrange=%d multip=%d wide=%d\n",
 		    current_function_name (), loop->num, pcand, ptied, pmdef,
 		    pmp, pwide);
     }
 
-    if (lvx_lms_probe && dump_file)
-      lvx_lms_dump_lranges (seq, lr, "probe");
+    if (lms_probe && dump_file)
+      lms_dump_lranges (seq, lr, "probe");
 
     /* COLOUR THE RANGES, and report the assignment beside the class one.
        Nothing is renamed from it here -- the comparison is the point.  */
@@ -18443,16 +18443,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	int lrpin = 0, lrpinf = 0, lrwide = 0;
 	bool lrcok;
 
-	lvx_lms_lrange_reserved (seq, lr, df_get_live_in (loop->header),
+	lms_lrange_reserved (seq, lr, df_get_live_in (loop->header),
 				 &lrresv);
 	for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
 	  if (!TEST_HARD_REG_BIT (lrresv, r))
 	    lravail |= (unsigned HOST_WIDE_INT) 1 << r;
 
-	lrcok = lvx_lms_colour_lranges (seq, lr, found, lo, lravail, &lrnn,
+	lrcok = lms_colour_lranges (seq, lr, found, lo, lravail, &lrnn,
 					&lrstuck, &lrmax, &lrkun, &lrpin,
 					&lrpinf, &lrwide);
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d lrcolour %s nodes=%d"
+	lms_dump (";; lvx cms: fn=%s loop %d lrcolour %s nodes=%d"
 		      " stuck=%d maxreg=%d kunroll=%d pinned=%d pinfail=%d"
 		      " wide=%d avail=%d cmaxreg=%d ckunroll=%d\n",
 		      current_function_name (), loop->num,
@@ -18465,10 +18465,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	if (lrcok)
 	  {
 	    int lrsub = 0, lrfail = 0;
-	    bool lrrok = lvx_lms_rename_lr_dryrun (seq, plslots, lr, &lrsub,
+	    bool lrrok = lms_rename_lr_dryrun (seq, plslots, lr, &lrsub,
 						   &lrfail);
 
-	    lvx_lms_dump (";; lvx cms: fn=%s loop %d lrrename %s subst=%d"
+	    lms_dump (";; lvx cms: fn=%s loop %d lrrename %s subst=%d"
 			  " refused=%d slots=%u csubst=%d crefused=%d\n",
 			  current_function_name (), loop->num,
 			  lrrok ? "ok" : "BAD", lrsub, lrfail,
@@ -18485,16 +18485,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      which is the pair of arcs the graph would have carried had it kept
      them.  */
   int adshort = 0, adpair = 0, ada = -1, adb = -1, adc = -1;
-  bool adok = lvx_lms_verify_antidep (seq, sigma, found, &cgsurv, cgperiod,
+  bool adok = lms_verify_antidep (seq, sigma, found, &cgsurv, cgperiod,
 				      cglife, cgnames, &adshort, &adpair,
 				      &ada, &adb, &adc);
-  lvx_lms_dump (";; lvx cms: fn=%s loop %d antidep %s short=%d pairs=%d"
+  lms_dump (";; lvx cms: fn=%s loop %d antidep %s short=%d pairs=%d"
 		" first=%d/%d/%d\n", current_function_name (), loop->num,
 		adok ? "ok" : "BAD", adshort, adpair, ada, adb, adc);
-  lvx_lms_dump (";; lvx cms: fn=%s loop %d liveoutrenamed=%d"
+  lms_dump (";; lvx cms: fn=%s loop %d liveoutrenamed=%d"
 		" ambigclasses=%d\n", current_function_name (), loop->num,
 		cgliveout_renamed, cgambig_classes);
-  lvx_lms_dump (";; lvx cms: fn=%s loop %d classocc %s conf=%d unseen=%d"
+  lms_dump (";; lvx cms: fn=%s loop %d classocc %s conf=%d unseen=%d"
 		" ambig=%d unass=%d misal=%d nondiv=%d clash=%d\n",
 		current_function_name (), loop->num, cgocc ? "ok" : "BAD",
 		cgconf, cgunseen, cgambig, cgunass, cgmisal, cgnondiv,
@@ -18513,7 +18513,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* And the per-branch exit liveness, at the same point and for the same
      reason.  */
   auto_vec<HARD_REG_SET> xlcap;
-  lvx_lms_capture_exit_live (seq, xlcap);
+  lms_capture_exit_live (seq, xlcap);
 
   struct lvx_sched_resources dem;
   memset (&dem, 0, sizeof (dem));
@@ -18523,7 +18523,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       {
 	rtx_insn *bi;
 	FOR_BB_INSNS (dbody[i], bi)
-	  lvx_lms_resources_add (&dem, bi);
+	  lms_resources_add (&dem, bi);
       }
     free (dbody);
   }
@@ -18543,18 +18543,18 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   /* AN UNSOUND SCHEDULE IS NOT EMITTED.  A schedule that dropped a memory
      dependence nearer than the iterations it keeps in flight stays
      unpipelined -- slower, never wrong.  */
-  if (lvx_lms_codegen && pl.ok && nstages >= 2 && !drop_ok)
-    lvx_lms_dump (";; lvx cms: fn=%s loop %d not emitted: II=%d nstages=%d"
+  if (lms_codegen && pl.ok && nstages >= 2 && !drop_ok)
+    lms_dump (";; lvx cms: fn=%s loop %d not emitted: II=%d nstages=%d"
 		  " overlaps a memory dependence dropped at distance %d\n",
 		  current_function_name (), loop->num, found, nstageslat,
 		  dropped_safelen);
-  if (lvx_lms_codegen && pl.ok && nstages >= 2 && drop_ok)
+  if (lms_codegen && pl.ok && nstages >= 2 && drop_ok)
     {
       /* RECORD, do not transform: the loop structures are finalized before
 	 anything is built, so what is captured is raw basic
 	 blocks -- a `class loop *' does not survive that, and neither does
 	 anything reached through it.  */
-      struct lvx_lms_site site;
+      struct lms_site site;
       memset (&site, 0, sizeof (site));
       site.header = loop->header;
       site.latch = loop->latch;
@@ -18566,7 +18566,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       site.loop = loop;
       site.loopdo = loopdo;
       site.kunroll = plkun;
-      site.trip = lvx_lms_doloop_trip_count (loop, body);
+      site.trip = lms_doloop_trip_count (loop, body);
       /* ENTRY_ADMITS: all exits leave from the loopback's own block, so the
 	 body runs to completion once per entry.  */
       {
@@ -18620,7 +18620,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		basic_block zb = BLOCK_FOR_INSN (seq[z]);
 		int code = INSN_CODE (seq[z]);
 
-		lvx_lms_dump (";; lvx cms:   body %u uid=%d bb=%d%s%s %s",
+		lms_dump (";; lvx cms:   body %u uid=%d bb=%d%s%s %s",
 			      z, INSN_UID (seq[z]), zb ? zb->index : -1,
 			      zb == loop->header ? " HDR" : "",
 			      zb == loop->latch ? " LATCH" : "",
@@ -18630,19 +18630,19 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    edge e;
 		    edge_iterator ei;
 
-		    lvx_lms_dump (" JUMP label=%d succs=",
+		    lms_dump (" JUMP label=%d succs=",
 				  JUMP_LABEL (seq[z])
 				  ? INSN_UID (JUMP_LABEL (seq[z])) : -1);
 		    if (zb)
 		      FOR_EACH_EDGE (e, ei, zb->succs)
-			lvx_lms_dump ("%d%s ", e->dest->index,
+			lms_dump ("%d%s ", e->dest->index,
 				      flow_bb_inside_loop_p (loop, e->dest)
 				      ? "(in)" : "(OUT)");
 		  }
-		lvx_lms_dump ("\n");
+		lms_dump ("\n");
 	      }
 	}
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d entryadmits=%d exits=%d"
+	lms_dump (";; lvx cms: fn=%s loop %d entryadmits=%d exits=%d"
 		      " notlatch=%d jumpislatch=%d\n",
 		      current_function_name (), loop->num,
 		      site.entry_admits ? 1 : 0, nexit, nelse,
@@ -18652,7 +18652,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       edge e;
       edge_iterator ei;
       {
-	/* HOW MANY ENTRIES DOES THE HEADER HAVE?  lvx_lms_eligible_loop_p never
+	/* HOW MANY ENTRIES DOES THE HEADER HAVE?  lms_eligible_loop_p never
 	   asks, and the preheader search below needs exactly one: with two
 	   entries one edge would be split by make_nodes and the other would
 	   reach the header with the whole prologue, and the entry copies,
@@ -18663,7 +18663,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  if (!flow_bb_inside_loop_p (loop, e->src))
 	    nent++;
 	if (nent != 1)
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d ENTRIES=%u"
+	  lms_dump (";; lvx cms: fn=%s loop %d ENTRIES=%u"
 			" *** NOT ONE ***\n", current_function_name (),
 			loop->num, nent);
 	/* IS THE BODY A TRACE AT ALL?  A superblock is single-entry and
@@ -18688,7 +18688,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	      if (inpred > 1)
 		njoin++;
 	    }
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d JOINS=%u blocks=%u\n",
+	  lms_dump (";; lvx cms: fn=%s loop %d JOINS=%u blocks=%u\n",
 			current_function_name (), loop->num, njoin,
 			(unsigned) loop->num_nodes);
 	}
@@ -18705,7 +18705,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	 branch edges".  The shape arises after reorg_loops' process_incoming_edges
 	 has restructured the header's incoming edges to give the LOOPDO a
 	 dedicated preheader.  Two entries leave it NULL and the loop is
-	 declined, which is what lvx_lms_pipeline_loop's own entry search does
+	 declined, which is what lms_pipeline_loop's own entry search does
 	 for the same reason.  */
       site.preheader = NULL;
       FOR_EACH_EDGE (e, ei, loop->header->preds)
@@ -18719,7 +18719,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    site.preheader = e->src;
 	  }
       /* The drain goes on the LATCH's exit -- the edge the kernel falls out
-	 of.  See lvx_lms_make_nodes on why the loop's single exit is not the
+	 of.  See lms_make_nodes on why the loop's single exit is not the
 	 criterion.  */
       FOR_EACH_EDGE (e, ei, loop->latch->succs)
 	if (!flow_bb_inside_loop_p (loop, e->dest))
@@ -18751,7 +18751,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	 branch two ways inside the loop -- so there is no layout order to
 	 appeal to, while SEQ is exactly what the slots and the plan were
 	 built from.  */
-      if (!site.exit_dest && lvx_lms_drain_from_exit)
+      if (!site.exit_dest && lms_drain_from_exit)
 	{
 	  for (unsigned z = 0; z < seq.length (); z++)
 	    {
@@ -18767,7 +18767,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		  }
 	    }
 	  if (site.exit_dest)
-	    lvx_lms_dump (";; lvx cms: fn=%s loop %d drain from exit bb%d ->"
+	    lms_dump (";; lvx cms: fn=%s loop %d drain from exit bb%d ->"
 			  " bb%d (latch bb%d has none)\n",
 			  current_function_name (), loop->num,
 			  site.exit_src->index, site.exit_dest->index,
@@ -18786,7 +18786,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	     consult the flag.  */
 	  /* THE SKELETON IS BUILT LAST, AFTER EVERY CHECK HAS PASSED.
 
-	     lvx_lms_make_nodes CREATES BASIC BLOCKS and redirects edges.  Were it
+	     lms_make_nodes CREATES BASIC BLOCKS and redirects edges.  Were it
 	     to run before the colouring, the linearisation and the rename dry
 	     run, each of which can refuse, a refusal would leave the blocks
 	     behind -- a refusal that has already mutated the CFG, and a
@@ -18806,11 +18806,11 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  auto_vec<basic_block> cgblocks;
 	  bool built = true;
 
-	  if (!lvx_lms_pipeline)
+	  if (!lms_pipeline)
 	    {
-	      built = lvx_lms_make_nodes (&site, loop, &plnodes, &cgblocks,
+	      built = lms_make_nodes (&site, loop, &plnodes, &cgblocks,
 					  &nwhy);
-	      lvx_lms_dump (";; lvx cms: fn=%s loop %d make_nodes %s blocks=%u"
+	      lms_dump (";; lvx cms: fn=%s loop %d make_nodes %s blocks=%u"
 			    " nodes=%u\n", current_function_name (),
 			    loop->num, built ? "built" : nwhy,
 			    cgblocks.length (), plnodes.length ());
@@ -18819,12 +18819,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  /* PHASE TWO.  -mlms-pipeline emits the pipeline itself; without it
 	     the body is only put into schedule order.  Two flags rather than
 	     one so that a broken pipeline cannot regress the reordering.  */
-	  if (built && lvx_lms_pipeline)
+	  if (built && lms_pipeline)
 	    {
 	      const char *iwhy = NULL;
 	      int nemit = 0;
 	      bool emitted = false;
-	      struct lvx_lms_hwkernel hk;
+	      struct lms_hwkernel hk;
 	      memset (&hk, 0, sizeof (hk));
 
 	      /* THE LIVE RANGE PATH IS WHAT EMITS.  The class model's gates have
@@ -18842,7 +18842,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		 What remains is the substitution actually recognising, which is
 		 asked of the live range assignment itself.  */
 	      {
-		auto_vec<lvx_lms_lrange_part *> cglr;
+		auto_vec<lms_lrange_part *> cglr;
 		HARD_REG_SET cgresv;
 		unsigned HOST_WIDE_INT cgavail = 0, cgentry = 0;
 		int nn = 0, nst = 0, mx = -1, kun = 1, pin = 0, pinf = 0;
@@ -18865,12 +18865,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    cgloopback = (int) z;
 
 		/* The exit liveness from before make_nodes.  */
-		lvx_lms_build_lranges (seq, cglr, NULL, NULL, NULL, NULL,
+		lms_build_lranges (seq, cglr, NULL, NULL, NULL, NULL,
 				       &xlcap, &prop);
-		lvx_lms_set_lrange_dates (seq, cglr, sigma, found, liveout);
-		vok = lvx_lms_verify_lranges (seq, cglr, &nr, &orph, &dupl,
+		lms_set_lrange_dates (seq, cglr, sigma, found, liveout);
+		vok = lms_verify_lranges (seq, cglr, &nr, &orph, &dupl,
 					      &nol, &hol);
-		lvx_lms_lrange_reserved (seq, cglr,
+		lms_lrange_reserved (seq, cglr,
 					 df_get_live_in (loop->header),
 					 &cgresv, &pool);
 		for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
@@ -18880,7 +18880,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   to the header may still be holding an incoming value the prologue
 		   reads, even though AVAIL frees it because the body's writer of it
 		   gets renamed.  */
-		if (lvx_lms_preheader_copy)
+		if (lms_preheader_copy)
 		  for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
 		    if (bitmap_bit_p (df_get_live_in (loop->header), r))
 		      cgentry |= (unsigned HOST_WIDE_INT) 1 << r;
@@ -18896,7 +18896,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		HARD_REG_SET cgborrowable, cgborrowed;
 		int cgnborrow = 0;
 
-		lvx_lms_borrowable_regs (seq, df_get_live_in (loop->header),
+		lms_borrowable_regs (seq, df_get_live_in (loop->header),
 					 &cgborrowable);
 		/* THE HARDWARE LOOP'S COUNTER IS RESERVED BEFORE THE COLOURING.
 		   hwkern needs a register no live range holds; asking for it AFTER
@@ -18919,7 +18919,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		int cghwres = -1;
 		unsigned HOST_WIDE_INT cgavail_full = cgavail;
 
-		if (lvx_lms_hwkern && lvx_lms_loop_is_hwloop && cgavail != 0)
+		if (lms_hwkern && lms_loop_is_hwloop && cgavail != 0)
 		  {
 		    cghwres = floor_log2 (cgavail);
 		    cgavail &= ~((unsigned HOST_WIDE_INT) 1 << cghwres);
@@ -18929,20 +18929,20 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   goes to (see the emitter).  Withholding a second register for it
 		   can hand the guard's last free register away and make the
 		   emission refuse.  */
-		cok = lvx_lms_colour_borrowing (seq, cglr, found, lo, cgavail,
+		cok = lms_colour_borrowing (seq, cglr, found, lo, cgavail,
 						cgborrowable, &nn, &nst, &mx,
 						&kun, &pin, &pinf, &wide, 0,
 						NULL, cgentry, &cgavail,
 						&cgborrowed, &cgnborrow);
 		if (!cok && cghwres >= 0)
 		  {
-		    lvx_lms_dump (";; lvx cms: fn=%s loop %d colouring failed"
+		    lms_dump (";; lvx cms: fn=%s loop %d colouring failed"
 				  " with r%d reserved for the hardware loop,"
 				  " retried on the full pool\n",
 				  current_function_name (), loop->num, cghwres);
 		    cghwres = -1;
 		    cgavail = cgavail_full;
-		    cok = lvx_lms_colour_borrowing (seq, cglr, found, lo,
+		    cok = lms_colour_borrowing (seq, cglr, found, lo,
 						    cgavail, cgborrowable, &nn,
 						    &nst, &mx, &kun, &pin, &pinf,
 						    &wide, 0, NULL, cgentry,
@@ -18961,13 +18961,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		   register becomes the counter.  Added to AVAIL so the emitter sees
 		   it as free; no range holds it, since no colouring ever saw it.
 		   The save and restore are emitted with the other borrows, after
-		   the pipeline, by lvx_lms_emit_borrow_saves.  */
-		if (cok && cghwres < 0 && lvx_lms_hwkern
-		    && lvx_lms_loop_is_hwloop
-		    && lvx_lms_borrow_livethrough && lvx_lms_borrow_allowed
-		    && cgnborrow < lvx_lms_borrow_slots
+		   the pipeline, by lms_emit_borrow_saves.  */
+		if (cok && cghwres < 0 && lms_hwkern
+		    && lms_loop_is_hwloop
+		    && lms_borrow_livethrough && lms_borrow_allowed
+		    && cgnborrow < lms_borrow_slots
 		    && (kun > 1
-			|| (lvx_lms_unfold_did && lvx_lms_unfold_rem != 0)))
+			|| (lms_unfold_did && lms_unfold_rem != 0)))
 		  for (int r = 63; r >= 0; r--)
 		    if (TEST_HARD_REG_BIT (cgborrowable, r)
 			&& !TEST_HARD_REG_BIT (cgborrowed, r)
@@ -18977,7 +18977,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			SET_HARD_REG_BIT (cgborrowed, r);
 			cgnborrow++;
 			cgavail |= (unsigned HOST_WIDE_INT) 1 << r;
-			lvx_lms_dump (";; lvx cms: fn=%s loop %d r%d BORROWED"
+			lms_dump (";; lvx cms: fn=%s loop %d r%d BORROWED"
 				      " for the hardware loop's counter\n",
 				      current_function_name (), loop->num, r);
 			break;
@@ -18991,18 +18991,18 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		if (dump_file)
 		  for (unsigned g = 0; g < cglr.length (); g++)
 		    for (int x = 0;
-			 x < cglr[g]->p2unroll && x < LVX_LMS_MAX_KUNROLL; x++)
+			 x < cglr[g]->p2unroll && x < LMS_MAX_KUNROLL; x++)
 		      {
 			int rg = cglr[g]->reg[x];
 
 			if (rg < 0 || cglr[g]->effects.is_empty ()
-			    || lvx_lms_lrange_root (cglr, (int) g) != (int) g
+			    || lms_lrange_root (cglr, (int) g) != (int) g
 			    || !cglr[g]->renamed)
 			  continue;
 			for (int w = 0; w < MAX (cglr[g]->nregs, 1); w++)
 			  if (rg + w >= 64
 			      || !((cgavail >> (rg + w)) & 1))
-			    lvx_lms_dump (";; lvx cms:   REGNOTAVAIL lr%u"
+			    lms_dump (";; lvx cms:   REGNOTAVAIL lr%u"
 					  " name%d r%d (+%d) OUTSIDE"
 					  " AVAIL\n", g, x, rg, w);
 		      }
@@ -19010,7 +19010,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		/* NO ASSIGNED REGISTER MAY BE LIVE ACROSS THE LOOP WITHOUT THE BODY
 		   REFERENCING IT.
 
-		   lvx_lms_lrange_reserved is supposed to make this impossible
+		   lms_lrange_reserved is supposed to make this impossible
 		   twice over -- a live-in register goes into HARD and HARD is
 		   re-applied after the freeing, and the freeing itself needs
 		   `nrange[r] > 0' so a register with no range on it is never
@@ -19036,7 +19036,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		      }
 		    for (unsigned g = 0; g < cglr.length (); g++)
 		      for (int x = 0;
-			   x < cglr[g]->p2unroll && x < LVX_LMS_MAX_KUNROLL;
+			   x < cglr[g]->p2unroll && x < LMS_MAX_KUNROLL;
 			   x++)
 			{
 			  int rg = cglr[g]->reg[x];
@@ -19045,7 +19045,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			     is never assigned.  */
 			  if (rg < 0 || rg >= 64
 			      || cglr[g]->effects.is_empty ()
-			      || lvx_lms_lrange_root (cglr, (int) g) != (int) g
+			      || lms_lrange_root (cglr, (int) g) != (int) g
 			      || !cglr[g]->renamed)
 			    continue;
 			  for (int w = 0; w < MAX (cglr[g]->nregs, 1); w++)
@@ -19056,7 +19056,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 				break;
 			      if (li && bitmap_bit_p (li, rr2))
 				{
-				  lvx_lms_dump (";; lvx cms:   REGLIVEIN lr%u"
+				  lms_dump (";; lvx cms:   REGLIVEIN lr%u"
 						" name%d r%d LIVE-IN%s\n", g,
 						x, rr2,
 						TEST_HARD_REG_BIT (refd, rr2)
@@ -19071,13 +19071,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 				     the colouring handed out a register that
 				     is not free and the entry copy would
 				     destroy a live value.  */
-				  if (lvx_lms_preheader_copy)
+				  if (lms_preheader_copy)
 				    cok = false;
 				}
 			    }
 			}
 		  }
-		lvx_lms_dump (";; lvx cms: fn=%s loop %d ENTRYBUSY avail=%d"
+		lms_dump (";; lvx cms: fn=%s loop %d ENTRYBUSY avail=%d"
 			      " entry=%d first8=%c%c%c%c%c%c%c%c\n",
 			      current_function_name (), loop->num,
 			      (int) popcount_hwi (cgavail),
@@ -19101,7 +19101,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		if (plclaimed)
 		  {
 		    claimed = true;
-		    cok = lvx_lms_colour_lranges (seq, cglr, found, lo,
+		    cok = lms_colour_lranges (seq, cglr, found, lo,
 						  cgavail, &nn, &nst, &mx,
 						  &kun, &pin, &pinf, &wide,
 						  plclaimed, NULL, cgentry);
@@ -19110,14 +19110,14 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		       answer: give the register back and colour again.  */
 		    if (!cok && cghwres >= 0)
 		      {
-			lvx_lms_dump (";; lvx cms: fn=%s loop %d claimed"
+			lms_dump (";; lvx cms: fn=%s loop %d claimed"
 				      " colouring failed with r%d reserved for"
 				      " the hardware loop, retried on the full"
 				      " pool\n", current_function_name (),
 				      loop->num, cghwres);
 			cghwres = -1;
 			cgavail = cgavail_full;
-			cok = lvx_lms_colour_lranges (seq, cglr, found, lo,
+			cok = lms_colour_lranges (seq, cglr, found, lo,
 						      cgavail, &nn, &nst, &mx,
 						      &kun, &pin, &pinf, &wide,
 						      plclaimed, NULL, cgentry);
@@ -19126,25 +19126,25 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		{
 		  auto_vec<int> probe_order;
 
-		  lok = lvx_lms_slot_order (seq, plslots, cglr, cgloopback,
+		  lok = lms_slot_order (seq, plslots, cglr, cgloopback,
 					    probe_order, NULL, plnodes);
 		}
-		rok2 = lvx_lms_rename_lr_dryrun (seq, plslots, cglr, &subst,
+		rok2 = lms_rename_lr_dryrun (seq, plslots, cglr, &subst,
 						 &refused);
-		aok = lvx_lms_verify_lr_antidep (seq, cglr, found, lo,
+		aok = lms_verify_lr_antidep (seq, cglr, found, lo,
 						 kun > 0 ? kun : 1, &nconf,
 						 &ca, &cb, &creg, &ccyc,
 						 &cnheld, &cninv, &cnocc);
 		/* And the commitment the dropped CTRL_LIVEOUT arcs were
 		   made on, verified before emission with the rest.  */
-		if (lvx_lms_liveout_split
-		    && (losplit_applied || !lvx_lms_liveout_verify_applied))
+		if (lms_liveout_split
+		    && (losplit_applied || !lms_liveout_verify_applied))
 		  {
 		    int losbad = 0;
 
-		    if (!lvx_lms_verify_liveout_split (cglr, &losbad))
+		    if (!lms_verify_liveout_split (cglr, &losbad))
 		      {
-			lvx_lms_dump (";; lvx cms: fn=%s loop %d liveout"
+			lms_dump (";; lvx cms: fn=%s loop %d liveout"
 				      " split BAD, %d range(s) kept the"
 				      " architected register\n",
 				      current_function_name (), loop->num,
@@ -19152,21 +19152,21 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			losok = false;
 		      }
 		  }
-		if (!aok && lvx_lms_probe && dump_file)
+		if (!aok && lms_probe && dump_file)
 		  {
 		    /* The two live ranges as the CODEGEN assignment left them,
 		       which is not what the probe's dump shows.  */
-		    lvx_lms_dump (";; lvx cms:   conflict at r%d cycle %d"
+		    lms_dump (";; lvx cms:   conflict at r%d cycle %d"
 				  " between:\n", creg, ccyc);
 		    for (int z = 0; z < 2; z++)
 		      {
 			int kk = z ? cb : ca;
-			lvx_lms_lrange_part *g;
+			lms_lrange_part *g;
 
 			if (kk < 0 || kk >= (int) cglr.length ())
 			  continue;
 			g = cglr[kk];
-			lvx_lms_dump (";; lvx cms:     lr%d r%u+%d p2=%d"
+			lms_dump (";; lvx cms:     lr%d r%u+%d p2=%d"
 				      " uf=%d ren=%d ec=%d [%d,%d] regs=",
 				      kk, g->regno, g->nregs, g->p2unroll,
 				      g->use_first ? 1 : 0,
@@ -19176,16 +19176,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 					   (seq[g->effects[0].insn]) ? 1 : 0),
 				      g->first_date, g->last_date);
 			for (int j = 0; j < g->p2unroll
-					&& j < LVX_LMS_MAX_KUNROLL; j++)
-			  lvx_lms_dump ("%sr%d", j ? "," : "", g->reg[j]);
-			lvx_lms_dump (" eff=");
+					&& j < LMS_MAX_KUNROLL; j++)
+			  lms_dump ("%sr%d", j ? "," : "", g->reg[j]);
+			lms_dump (" eff=");
 			for (unsigned e = 0; e < g->effects.length (); e++)
-			  lvx_lms_dump ("%s%u/%d%s%s", e ? "," : "",
+			  lms_dump ("%s%u/%d%s%s", e ? "," : "",
 					g->effects[e].insn,
 					g->effects[e].slot,
 					g->effects[e].is_def ? "D" : "U",
 					g->effects[e].delayed ? "~" : "");
-			lvx_lms_dump ("\n");
+			lms_dump ("\n");
 		      }
 		  }
 
@@ -19219,9 +19219,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		else
 		  {
 		    /* Every check has passed: now the CFG may be touched.  */
-		    built = lvx_lms_make_nodes (&site, loop, &plnodes,
+		    built = lms_make_nodes (&site, loop, &plnodes,
 						&cgblocks, &nwhy);
-		    lvx_lms_dump (";; lvx cms: fn=%s loop %d make_nodes %s"
+		    lms_dump (";; lvx cms: fn=%s loop %d make_nodes %s"
 				  " blocks=%u nodes=%u\n",
 				  current_function_name (), loop->num,
 				  built ? "built" : nwhy, cgblocks.length (),
@@ -19229,14 +19229,14 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    if (!built)
 		      iwhy = nwhy;
 		    else
-		      emitted = lvx_lms_emit_pipeline (&site, seq, plslots,
+		      emitted = lms_emit_pipeline (&site, seq, plslots,
 						       plnodes, cgblocks,
 						       cglr, cgavail, &nemit,
 						       &iwhy, &hk, cghwres);
 		    /* The unfolded body has its pipeline, or the caller
 		       rolls it back.  */
-		    if (emitted && lvx_lms_unfold_did)
-		      lvx_lms_unfold_pipelined = true;
+		    if (emitted && lms_unfold_did)
+		      lms_unfold_pipelined = true;
 		      /* THE LOAN IS MATERIALISED ONLY NOW.
 			 The pipeline is emitted, so the registers it was
 			 lent are genuinely in use and must be preserved
@@ -19247,7 +19247,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			 rather than spilled at the point it was decided.  */
 		      if (emitted && cgnborrow > 0)
 			{
-			  int nsv = lvx_lms_emit_borrow_saves (&site, plnodes,
+			  int nsv = lms_emit_borrow_saves (&site, plnodes,
 							       cgblocks,
 							       cgborrowed);
 
@@ -19257,14 +19257,14 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 			     emitted code using unsaved registers, so this
 			     must be loud.  */
 			  gcc_assert (nsv == cgnborrow);
-			  lvx_lms_dump (";; lvx cms: fn=%s loop %d BORROW"
+			  lms_dump (";; lvx cms: fn=%s loop %d BORROW"
 					" %d register(s) spilled around the"
 					" pipeline, %d slot(s) reserved\n",
 					current_function_name (), loop->num,
-					nsv, lvx_lms_borrow_slots);
+					nsv, lms_borrow_slots);
 			}
 		  }
-		lvx_lms_dump (";; lvx cms: fn=%s loop %d cgcolour %s nodes=%d"
+		lms_dump (";; lvx cms: fn=%s loop %d cgcolour %s nodes=%d"
 			      " maxreg=%d kunroll=%d subst=%d refused=%d"
 			      " linear=%d claimed=%d lrantidep=%s losplit=%s"
 			      " conf=%d"
@@ -19281,8 +19281,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		/* THE CODEGEN SET, TAGGED.  The probe set and this one are
 		   built at different points from different schedules, and
 		   reading one as if it were the other misdiagnoses.  */
-		if (lvx_lms_probe && dump_file)
-		  lvx_lms_dump_lranges (seq, cglr, "cg");
+		if (lms_probe && dump_file)
+		  lms_dump_lranges (seq, cglr, "cg");
 		for (unsigned k = 0; k < cglr.length (); k++)
 		  delete cglr[k];
 	      }
@@ -19307,19 +19307,19 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		{
 		  bool relinked = false;
 
-		  if (lvx_lms_hwrelink && hk.closing && hk.kernel_exits == 0)
+		  if (lms_hwrelink && hk.closing && hk.kernel_exits == 0)
 		    relinked = lvx_hwloop_relink (site.loopdo, hk.closing,
 						  hk.before, hk.entry, hk.exit,
 						  hk.bytes);
 		  if (relinked)
-		    lvx_lms_dump (";; lvx cms: fn=%s loop %d LOOPDORELINK"
+		    lms_dump (";; lvx cms: fn=%s loop %d LOOPDORELINK"
 				  " uid=%d -> kernel bb%d, %ld bytes\n",
 				  current_function_name (), loop->num,
 				  INSN_UID (hk.closing), hk.entry->index,
 				  hk.bytes);
 		  else
 		    {
-		      lvx_lms_dump (";; lvx cms: fn=%s loop %d LOOPDODROP"
+		      lms_dump (";; lvx cms: fn=%s loop %d LOOPDODROP"
 				    " uid=%d kernelexits=%d closing=%d, the"
 				    " kernel is a branch loop\n",
 				    current_function_name (), loop->num,
@@ -19339,16 +19339,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		  int nbb = n_basic_blocks_for_fn (cfun);
 
 		  delete_unreachable_blocks ();
-		  lvx_lms_dump (";; lvx cms: fn=%s loop %d const trip: %d"
+		  lms_dump (";; lvx cms: fn=%s loop %d const trip: %d"
 				" unreachable blocks deleted\n",
 				current_function_name (), loop->num,
 				nbb - n_basic_blocks_for_fn (cfun));
 		}
 	      /* The reason the unfolded body got no pipeline, for the
 		 rollback's report.  */
-	      if (lvx_lms_unfold_did && !emitted)
-		lvx_lms_unfold_nopipe_why = iwhy ? iwhy : "no reason given";
-	      lvx_lms_dump (";; lvx cms: fn=%s loop %d pipeline %s emitted=%d"
+	      if (lms_unfold_did && !emitted)
+		lms_unfold_nopipe_why = iwhy ? iwhy : "no reason given";
+	      lms_dump (";; lvx cms: fn=%s loop %d pipeline %s emitted=%d"
 			    " slots=%u\n", current_function_name (),
 			    loop->num, emitted ? "built" : iwhy, nemit,
 			    plslots.length ());
@@ -19357,10 +19357,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	}
       else
 	{
-	  if (lvx_lms_unfold_did)
-	    lvx_lms_unfold_nopipe_why = (!site.preheader ? "no preheader"
+	  if (lms_unfold_did)
+	    lms_unfold_nopipe_why = (!site.preheader ? "no preheader"
 					 : "latch has no exit edge");
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d codegen declined, %s\n",
+	  lms_dump (";; lvx cms: fn=%s loop %d codegen declined, %s\n",
 			current_function_name (), loop->num,
 			!site.preheader ? "no preheader"
 			: "latch has no exit edge");
@@ -19380,7 +19380,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	defines[arcs[a].src] = true;
 
     auto_vec<int> lin;
-    lvx_lms_lineages (arcs, seq.length (), defines, lin, &nlin, &nseq);
+    lms_lineages (arcs, seq.length (), defines, lin, &nlin, &nseq);
 
     /* A lineage's live range runs from the definition of its head to the last
        use of its tail -- the concatenation of its members' ranges, which is
@@ -19427,8 +19427,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    cec.safe_push (0);
 	  }
 	int per, kun;
-	lvx_lms_colour (cdef, clast, cdeg, cnr, cec, found,
-			lvx_lms_sigma_min (sigma), &linnodes, &linedges,
+	lms_colour (cdef, clast, cdeg, cnr, cec, found,
+			lms_sigma_min (sigma), &linnodes, &linedges,
 			&linsq, &linspill, &per, &kun);
       }
   }
@@ -19470,9 +19470,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	rtx ds = single_set (seq[i]);
 	int nr = (ds && REG_P (SET_DEST (ds))) ? REG_NREGS (SET_DEST (ds)) : 1;
 	nr = MAX (nr, 1);
-	if (lvx_lms_repair_fits_ii_p (seq, arcs, &dem, i, found, 1, nr))
+	if (lms_repair_fits_ii_p (seq, arcs, &dem, i, found, 1, nr))
 	  splitok++;
-	if (lvx_lms_repair_fits_ii_p (seq, arcs, &dem, i, found, rl, 2 * nr))
+	if (lms_repair_fits_ii_p (seq, arcs, &dem, i, found, rl, 2 * nr))
 	  spillok++;
       }
 
@@ -19480,13 +19480,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
        it was not, since otherwise there is nothing to repair.  */
     if (igspill > 0)
       {
-	nsplit = lvx_lms_split_until_colourable (seq, arcs, sigma, &dem, found,
-						 lvx_lms_sigma_min (sigma),
+	nsplit = lms_split_until_colourable (seq, arcs, sigma, &dem, found,
+						 lms_sigma_min (sigma),
 						 &spl_after, &spl_nodes,
 						 &spl_before);
 	int dummy;
-	nspill = lvx_lms_spill_until_colourable (seq, arcs, sigma, &dem, found,
-						 lvx_lms_sigma_min (sigma),
+	nspill = lms_spill_until_colourable (seq, arcs, sigma, &dem, found,
+						 lms_sigma_min (sigma),
 						 &sp_after, &sp_why, &dummy);
       }
   }
@@ -19509,13 +19509,13 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
   HOST_WIDE_INT mcrllife = -1, mcrllife2 = -1, mcrlsigma = -1;
   {
     auto_vec<int> ts, sl, nodates;
-    lvx_lms_path_metrics (seq, arcs, height, ts, sl);
+    lms_path_metrics (seq, arcs, height, ts, sl);
     for (int round = 0; round < 2; round++)
       {
 	auto_vec<int> es, ls;
 	int floor_ = round ? span : 0;
 	int wempty = 0, wfirst = -1, wmake = 0;
-	lvx_lms_dates_in_window (seq, arcs, nodates, ts, found,
+	lms_dates_in_window (seq, arcs, nodates, ts, found,
 				 &wfirst, &wmake, &wempty, &es, &ls, floor_);
 	if (round == 0)
 	  {
@@ -19532,8 +19532,8 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	auto_vec<int> md;
 	HOST_WIDE_INT mcost;
 	unsigned nn, ne;
-	enum lvx_network_result r
-	  = lvx_lms_mcrl_dates (seq, arcs, es, ls, found, md, &mcost, &nn, &ne);
+	enum lms_network_result r
+	  = lms_mcrl_dates (seq, arcs, es, ls, found, md, &mcost, &nn, &ne);
 	if (round == 0)
 	  {
 	    mcrl = (int) r;
@@ -19542,11 +19542,11 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	  }
 	else
 	  mcrl2 = (int) r;
-	if (r != LVX_NETWORK_SOLVED)
+	if (r != LMS_NETWORK_SOLVED)
 	  continue;
 
 	HOST_WIDE_INT life
-	  = lvx_lms_cumulative_lifetime (seq, arcs, md, found);
+	  = lms_cumulative_lifetime (seq, arcs, md, found);
 	if (round == 0)
 	  {
 	    mcrllife = life;
@@ -19564,10 +19564,10 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    mcrldep = dep;
 	    /* What the achieved schedule costs on the same objective.  */
 	    auto_vec<int> sg;
-	    int slo = lvx_lms_sigma_min (sigma);
+	    int slo = lms_sigma_min (sigma);
 	    for (unsigned i = 0; i < sigma.length (); i++)
 	      sg.safe_push (sigma[i] - slo);
-	    mcrlsigma = lvx_lms_cumulative_lifetime (seq, arcs, sg, found);
+	    mcrlsigma = lms_cumulative_lifetime (seq, arcs, sg, found);
 	  }
 	else
 	  mcrllife2 = life;
@@ -19578,7 +19578,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      kernel's guarded or masked ops, PFXSHARED how many of them ride a prefix
      another op in their cycle already pays for -- each one a BCU_BRRP the
      one-per-op charge would have taken.  Rebuilt from the final sigma with
-     the same lvx_lms_resources_add the verify uses, so it is what the
+     the same lms_resources_add the verify uses, so it is what the
      resource model actually credited and not an estimate of it.  */
   int pfxops = 0, pfxshared = 0;
   if (found > 0 && sigma.length () == seq.length ())
@@ -19590,12 +19590,12 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
       for (int r = 0; r < found; r++)
 	prow.safe_push (empty);
       for (unsigned i = 0; i < seq.length (); i++)
-	lvx_lms_resources_add (&prow[(unsigned) (((sigma[i] % found) + found)
+	lms_resources_add (&prow[(unsigned) (((sigma[i] % found) + found)
 						 % found)],
 			       seq[i], sigma[i]);
       for (int r = 0; r < found; r++)
 	{
-	  for (int s = 0; s < LVX_LMS_NPREFIX; s++)
+	  for (int s = 0; s < LMS_NPREFIX; s++)
 	    if (prow[r].prefix[s].key != NULL_RTX)
 	      {
 		pfxops += prow[r].prefix[s].count;
@@ -19682,7 +19682,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      a guard.  */
 
 
-  lvx_lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d M=%d"
+  lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d M=%d"
 		" ResMII=%d RecMII=%d span=%d spanlat=%d nstages=%d BS=%d preps=%d"
 		" mvemax=%d mvep2=%d mvelcm=%d mven=%d mvetop=%d mve2nd=%d"
 		" mvesplit0=%d mvesplit=%d mvesplitr=%d mvesplitx=%d"
@@ -19767,7 +19767,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
      resource counter -- the per-resource half of ResMII, which the `tight='
      field above gives for one resource only.  One line each, keyed like the
      II line, so the two can be joined.  */
-  if (dump_file && lvx_lms_probe)
+  if (dump_file && lms_probe)
     {
       int shp_jumps = 0, shp_lb = -1, shp_exits = 0, shp_early = 0;
       int shp_hdrexit = 0, shp_loads = 0, shp_stores = 0;
@@ -19806,7 +19806,7 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		  shp_hdrexit = 1;
 	      }
 	}
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d SHAPE latch=%s doloop=%d"
+      lms_dump (";; lvx cms: fn=%s loop %d SHAPE latch=%s doloop=%d"
 		    " jumps=%d exits=%d early=%d hdrexit=%d trip="
 		    HOST_WIDE_INT_PRINT_DEC " loads=%d stores=%d ninsns=%u"
 		    " blocks=%u\n",
@@ -19815,16 +19815,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 		    ? get_insn_name (INSN_CODE (seq[shp_lb])) : "none",
 		    shp_lb >= 0 && lvx_doloop_end_p (seq[shp_lb]) ? 1 : 0,
 		    shp_jumps, shp_exits, shp_early, shp_hdrexit,
-		    lvx_lms_doloop_trip_count (loop, body),
+		    lms_doloop_trip_count (loop, body),
 		    shp_loads, shp_stores, seq.length (), loop->num_nodes);
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d RESDEM",
+      lms_dump (";; lvx cms: fn=%s loop %d RESDEM",
 		    current_function_name (), loop->num);
-#define LVX_LMS_RESDEM(R) \
-      lvx_lms_dump (" " #R "=%d/%u", (int) rdem.R##_count, \
+#define LMS_RESDEM(R) \
+      lms_dump (" " #R "=%d/%u", (int) rdem.R##_count, \
 		    (unsigned) lvx_issue_availability.R);
-      LVX_ISSUE_RESOURCES (LVX_LMS_RESDEM)
-#undef LVX_LMS_RESDEM
-      lvx_lms_dump (" ninsns=%d\n", (int) rdem.ninsns_count);
+      LVX_ISSUE_RESOURCES (LMS_RESDEM)
+#undef LMS_RESDEM
+      lms_dump (" ninsns=%d\n", (int) rdem.ninsns_count);
     }
 
   /* Name the circuit that set K.  Measuring RecMII says how deep the pipeline
@@ -19850,16 +19850,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	    sw += arcs[crit[i]].omega;
 	    nreal++;
 	  }
-      lvx_lms_dump (";; lvx cms: fn=%s loop %d RecMII circuit, %u arcs,"
+      lms_dump (";; lvx cms: fn=%s loop %d RecMII circuit, %u arcs,"
 		    " sum theta=" HOST_WIDE_INT_PRINT_DEC
 		    " sum omega=" HOST_WIDE_INT_PRINT_DEC ":",
 		    current_function_name (), loop->num, nreal, st, sw);
       for (unsigned i = 0; i < crit.length (); i++)
 	if (crit[i] >= 0)
 	  {
-	    const lvx_lms_arc &a = arcs[crit[i]];
-	    lvx_lms_dump (" %s(%d->%d,%d,%d)",
-			  lvx_lms_arc_kind_name[(int) a.kind],
+	    const lms_arc &a = arcs[crit[i]];
+	    lms_dump (" %s(%d->%d,%d,%d)",
+			  lms_arc_kind_name[(int) a.kind],
 			  INSN_UID (seq[a.src]), INSN_UID (seq[a.dst]),
 			  (int) a.theta, (int) a.omega);
 	  }
@@ -19896,9 +19896,9 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 	      if (lvx_insn_has_tied_operand_p (seq[arcs[crit[i]].dst]))
 		ntied++;
 	    }
-	lvx_lms_dump (" copies=%d tied=%d", ncopy, ntied);
+	lms_dump (" copies=%d tied=%d", ncopy, ntied);
       }
-      lvx_lms_dump ("\n");
+      lms_dump ("\n");
     }
 }
 
@@ -19929,16 +19929,16 @@ lvx_lms_pipeline_loop (class loop *loop, basic_block *body)
 
    What this does NOT equalise, and must be said rather than discovered: SMS
    builds this graph BEFORE register allocation, so its register arcs are true
-   dataflow over pseudos, while lvx_lms_build_graph reconstructs them after
+   dataflow over pseudos, while lms_build_graph reconstructs them after
    allocation from reaching definitions.  Comparing the two K values for one
    loop is therefore a test of that reconstruction against ground truth, which
    is the most valuable thing this arrangement buys.  */
 
 void
-lvx_lms_probe_ddg (struct ddg *g, int r)
+lms_probe_ddg (struct ddg *g, int r)
 {
   auto_vec<rtx_insn *> seq;
-  auto_vec<lvx_lms_arc> arcs;
+  auto_vec<lms_arc> arcs;
   auto_vec<int> height;
   unsigned n = (unsigned) g->num_nodes;
 
@@ -19954,7 +19954,7 @@ lvx_lms_probe_ddg (struct ddg *g, int r)
       {
 	unsigned src = (unsigned) g->nodes[i].cuid;
 	unsigned dst = (unsigned) e->dest->cuid;
-	enum lvx_lms_arc_kind kind;
+	enum lms_arc_kind kind;
 
 	if (e->data_type == REG_DEP)
 	  kind = (e->type == TRUE_DEP ? LVX_ARC_REG_RAW
@@ -19963,7 +19963,7 @@ lvx_lms_probe_ddg (struct ddg *g, int r)
 	else
 	  kind = e->distance ? LVX_ARC_MEM_CROSS : LVX_ARC_MEM_INTRA;
 
-	lvx_lms_push_arc (arcs, src, dst, e->latency, e->distance, kind);
+	lms_push_arc (arcs, src, dst, e->latency, e->distance, kind);
 
 	/* The dependence height, relaxed forward.  An intra-iteration edge runs
 	   forward in program order -- create_ddg asserts src->cuid <
@@ -19975,7 +19975,7 @@ lvx_lms_probe_ddg (struct ddg *g, int r)
   /* K, by the same parametric solve the loop path uses: node 0 is the solver's
      root and node i + 1 is seq[i], with a root arc to each so every node is
      reachable.  */
-  lvx_plc plc;
+  lms_plc plc;
   for (unsigned i = 0; i <= n; i++)
     plc.add_node ();
   for (unsigned i = 0; i < n; i++)
@@ -19983,34 +19983,34 @@ lvx_lms_probe_ddg (struct ddg *g, int r)
   for (unsigned i = 0; i < arcs.length (); i++)
     plc.add_arc (arcs[i].src + 1, arcs[i].dst + 1, arcs[i].theta,
 		 arcs[i].omega);
-  if (plc.solve (1) != LVX_PLC_SOLVED)
+  if (plc.solve (1) != LMS_PLC_SOLVED)
     {
-      lvx_lms_dump (";; lvx cms-on-ddg: recurrence bound did not solve\n");
+      lms_dump (";; lvx cms-on-ddg: recurrence bound did not solve\n");
       return;
     }
   int k = (int) plc.period ();
 
   int m = 1;
   for (unsigned i = 0; i < n; i++)
-    m = MAX (m, height[i] + lvx_lms_latency (seq[i]));
+    m = MAX (m, height[i] + lms_latency (seq[i]));
 
-  int delta = lvx_lms_delta (arcs);
+  int delta = lms_delta (arcs);
   int lower = MAX (k, r);
   auto_vec<int> sigma;
   int passes = 0, found = 0;
   const char *last_bad = NULL;
-  int budget = MAX (1, lvx_cms_swo_budget);
+  int budget = MAX (1, lms_cms_swo_budget);
 
   for (int try_ii = lower; try_ii <= lower + 8 && !found; try_ii++)
-    if (lvx_cms_swo_at_ii (seq, arcs, height, try_ii, delta, sigma,
+    if (lms_cms_swo_at_ii (seq, arcs, height, try_ii, delta, sigma,
 			   budget, &passes, &last_bad,
-			   lvx_cms_branch_stage == 3 ? 1
-			   : lvx_cms_branch_stage))
+			   lms_cms_branch_stage == 3 ? 1
+			   : lms_cms_branch_stage))
       found = try_ii;
 
   if (!found)
     {
-      lvx_lms_dump (";; lvx cms-on-ddg: NO schedule through II=%d"
+      lms_dump (";; lvx cms-on-ddg: NO schedule through II=%d"
 		    " lower=%d ResMII=%d RecMII=%d M=%d passes=%d,"
 		    " %u nodes %u arcs%s%s\n", lower + 8, lower, r, k, m, passes,
 		    n, arcs.length (),
@@ -20032,7 +20032,7 @@ lvx_lms_probe_ddg (struct ddg *g, int r)
   int span = hi - lo + 1;
   int nstages = (span + found - 1) / found;
 
-  lvx_lms_dump (";; lvx cms-on-ddg: II=%d lower=%d excess=%d ResMII=%d"
+  lms_dump (";; lvx cms-on-ddg: II=%d lower=%d excess=%d ResMII=%d"
 		" RecMII=%d M=%d span=%d nstages=%d delta=%d passes=%d,"
 		" %u nodes %u arcs\n", found, lower, found - lower, r, k, m, span,
 		nstages, delta, passes, n, arcs.length ());
@@ -20056,7 +20056,7 @@ lvx_lms_probe_ddg (struct ddg *g, int r)
 
    - Hardware loops are ALLOWED.  An unroller must peel to halve a trip
      count; a pipeliner has to adjust the trip count anyway, and an implicit
-     loopback branch is a help.  lvx_lms_pipeline_loop reports which loops
+     loopback branch is a help.  lms_pipeline_loop reports which loops
      have one so the measurement can separate them.
 
    What LMS genuinely requires, and this gate establishes: a single latch, so
@@ -20064,7 +20064,7 @@ lvx_lms_probe_ddg (struct ddg *g, int r)
    volatile reference or asm, none of which can be moved across an iteration
    boundary or priced; and no computed jump or complex edge, which the chain
    walk cannot follow.  The chain property itself is left to
-   lvx_lms_build_graph, which is the code that needs it and so is the code that
+   lms_build_graph, which is the code that needs it and so is the code that
    should report it.
 
    Note the ORDER: the call scan comes before the edge counting, so a loop
@@ -20075,14 +20075,14 @@ lvx_lms_probe_ddg (struct ddg *g, int r)
    act on.  */
 
 static bool
-lvx_lms_eligible_loop_p (class loop *loop, basic_block *body, unsigned insns,
+lms_eligible_loop_p (class loop *loop, basic_block *body, unsigned insns,
 			 const char **why)
 {
   *why = "multiple latches";
   if (loop->latch == NULL)
     return false;
   *why = "too many insns";
-  if (insns > (unsigned) lvx_lms_max_insns)
+  if (insns > (unsigned) lms_max_insns)
     return false;
 
   /* The contents of every block before the shape of any, so the reason
@@ -20164,7 +20164,7 @@ lvx_lms_eligible_loop_p (class loop *loop, basic_block *body, unsigned insns,
 
 /* CAN THE PIPELINE'S NODE STRUCTURE BE BUILT FOR THIS LOOP?
 
-   This is deliberately NOT part of lvx_lms_eligible_loop_p.  A single gate
+   This is deliberately NOT part of lms_eligible_loop_p.  A single gate
    that interleaves three concerns -- transformation legality, analysis
    feasibility, and PIPELINE CODEGEN feasibility -- refuses loops the analysis
    could have taken.  So this answers only the codegen question (can this
@@ -20193,7 +20193,7 @@ lvx_lms_eligible_loop_p (class loop *loop, basic_block *body, unsigned insns,
    invites misdiagnosis.  */
 
 static bool
-lvx_lms_codegen_feasible_p (class loop *loop, basic_block *body,
+lms_codegen_feasible_p (class loop *loop, basic_block *body,
 			    const char **why)
 {
   *why = "no preheader";
@@ -20287,32 +20287,32 @@ lvx_lms_codegen_feasible_p (class loop *loop, basic_block *body,
 /* LMS's own walk over the innermost loops, with its own eligibility gate:
    measuring one transformation through another's gate inherits limits sized
    for the other.  */
-/* LVX_LMS_PIPELINE_LOOP, searched again from a higher interval while the
+/* LMS_PIPELINE_LOOP, searched again from a higher interval while the
    last attempt found none it could emit.  The relaxation
    counters are reset for each attempt, since each re-analyses the loop from
    its graph.  */
 static void
-lvx_lms_pipeline_loop_floored (class loop *loop, basic_block *body)
+lms_pipeline_loop_floored (class loop *loop, basic_block *body)
 {
-  lvx_lms_ii_floor = 0;
+  lms_ii_floor = 0;
   for (int k = 0; ; k++)
     {
-      lvx_lms_linear_retry_ii = 0;
-      lvx_lms_unfold_did = false;
-      lvx_lms_unfold_reset_state ();
+      lms_linear_retry_ii = 0;
+      lms_unfold_did = false;
+      lms_unfold_reset_state ();
       /* Cleared per loop, so a stale tag cannot be read as a fresh one.  */
-      lvx_lms_unfold_copyof.truncate (0);
-      lvx_lms_pipeline_loop (loop, body);
+      lms_unfold_copyof.truncate (0);
+      lms_pipeline_loop (loop, body);
       /* The unfold transformed the body and abandoned its attempt; everything
 	 that attempt analysed described the body it replaced, so the loop is
-	 re-entered from scratch.  Once only: lvx_lms_unfold_did stays set
+	 re-entered from scratch.  Once only: lms_unfold_did stays set
 	 across the re-entry, and the apply site tests it, so a loop cannot be
 	 unfolded twice however the gain test reads the new body.  */
-      if (lvx_lms_unfold_did)
+      if (lms_unfold_did)
 	{
-	  lvx_lms_unfold_pipelined = false;
-	  lvx_lms_unfold_nopipe_why = "no reason recorded";
-	  lvx_lms_pipeline_loop (loop, body);
+	  lms_unfold_pipelined = false;
+	  lms_unfold_nopipe_why = "no reason recorded";
+	  lms_pipeline_loop (loop, body);
 	  /* A body whose last trip is partial is correct only under the
 	     pipeline that suppresses the surplus.  Without one it goes back,
 	     and the loop is pipelined as it was -- the ladder's "try a
@@ -20320,31 +20320,31 @@ lvx_lms_pipeline_loop_floored (class loop *loop, basic_block *body)
 	     cause of; the rollback names the cause so that any other shows
 	     in the dump as the defect it is.  An exact constant multiple
 	     (rem = 0) is correct unpipelined and stays.  */
-	  if (lvx_lms_unfold_rem != 0 && !lvx_lms_unfold_pipelined)
+	  if (lms_unfold_rem != 0 && !lms_unfold_pipelined)
 	    {
-	      lvx_lms_unfold_rollback (loop, body);
-	      lvx_lms_pipeline_loop (loop, body);
+	      lms_unfold_rollback (loop, body);
+	      lms_pipeline_loop (loop, body);
 	    }
 	  break;
 	}
-      if (lvx_lms_linear_retry_ii <= 0 || k >= LVX_LMS_MAX_LINEAR_RETRIES)
+      if (lms_linear_retry_ii <= 0 || k >= LMS_MAX_LINEAR_RETRIES)
 	break;
-      lvx_lms_ii_floor = lvx_lms_linear_retry_ii;
-      lvx_lms_delayed_war_drops = 0;
-      lvx_lms_wide_inside_releases = 0;
-      lvx_lms_retry_wanted = false;
+      lms_ii_floor = lms_linear_retry_ii;
+      lms_delayed_war_drops = 0;
+      lms_wide_inside_releases = 0;
+      lms_retry_wanted = false;
     }
-  lvx_lms_ii_floor = 0;
-  lvx_lms_linear_retry_ii = 0;
+  lms_ii_floor = 0;
+  lms_linear_retry_ii = 0;
 }
 
 void
-lvx_lms_pipeline_loops (void)
+lms_pipeline_loops (void)
 {
   /* The dump is one consumer and codegen is the other, so the walk runs for
-     either.  Reporting below goes through lvx_lms_dump, which is null-safe:
+     either.  Reporting below goes through lms_dump, which is null-safe:
      on the codegen path there is no dump file at all.  */
-  if (!dump_file && !lvx_lms_codegen)
+  if (!dump_file && !lms_codegen)
     return;
 
   /* Self-contained, so the probe does not depend on -msuperblock-loops having
@@ -20362,7 +20362,7 @@ lvx_lms_pipeline_loops (void)
      and what that leaves behind is what the later cleanup_cfg under
      reorg_loops cannot remove -- it aborts in remove_insn.  */
   loop_optimizer_init (AVOID_CFG_MODIFICATIONS);
-  /* lvx_lms_build_graph reads df_get_live_in to find what a branch implicitly
+  /* lms_build_graph reads df_get_live_in to find what a branch implicitly
      uses on its exit edge, so the liveness problem has to be solved first.  */
   df_analyze ();
   /* The arc latencies come from the DFA, which needs the insn-code cache the
@@ -20386,10 +20386,10 @@ lvx_lms_pipeline_loops (void)
 	 prefix, so one pattern cannot express the set a bisection step has
 	 to keep.  Any of the listed substrings matching is enough, which
 	 makes an arbitrary union expressible and the bisection ordinary.  */
-      if (lvx_lms_only_fn && lvx_lms_only_fn[0])
+      if (lms_only_fn && lms_only_fn[0])
 	{
 	  const char *fname = current_function_name ();
-	  const char *p = lvx_lms_only_fn;
+	  const char *p = lms_only_fn;
 	  bool hit = false;
 
 	  while (*p && !hit)
@@ -20421,8 +20421,8 @@ lvx_lms_pipeline_loops (void)
 	      insns++;
 	}
 
-      if (!lvx_lms_eligible_loop_p (loop, body, insns, &why))
-	lvx_lms_dump (";; lvx cms: fn=%s loop %d declined, %s\n",
+      if (!lms_eligible_loop_p (loop, body, insns, &why))
+	lms_dump (";; lvx cms: fn=%s loop %d declined, %s\n",
 		      current_function_name (), loop->num, why);
       else
 	{
@@ -20431,42 +20431,42 @@ lvx_lms_pipeline_loops (void)
 	     and a loop LMS can schedule but not yet emit for is a codegen
 	     limit to size, not an analysis failure to hide.  */
 	  const char *cwhy = NULL;
-	  bool cfeas = lvx_lms_codegen_feasible_p (loop, body, &cwhy);
-	  lvx_lms_dump (";; lvx cms: fn=%s loop %d codegen %s\n",
+	  bool cfeas = lms_codegen_feasible_p (loop, body, &cwhy);
+	  lms_dump (";; lvx cms: fn=%s loop %d codegen %s\n",
 			current_function_name (), loop->num,
 			cfeas ? "feasible" : cwhy);
-	  lvx_lms_delayed_war_drops = 0;
-	  lvx_lms_wide_inside_releases = 0;
-	  lvx_lms_retry_wanted = false;
-	  lvx_lms_pipeline_loop_floored (loop, body);
+	  lms_delayed_war_drops = 0;
+	  lms_wide_inside_releases = 0;
+	  lms_retry_wanted = false;
+	  lms_pipeline_loop_floored (loop, body);
 	  /* Retry with the relaxations withdrawn, newest first.  Not with
 	     -mlms-tied-copy, whose copies are already in the body and would be
 	     inserted a second time.  */
-	  if (lvx_lms_retry_wanted && !lvx_lms_tied_copy
-	      && lvx_lms_wide_inside_releases > 0)
+	  if (lms_retry_wanted && !lms_tied_copy
+	      && lms_wide_inside_releases > 0)
 	    {
-	      lvx_lms_dump (";; lvx cms: fn=%s loop %d retry holding the %d"
+	      lms_dump (";; lvx cms: fn=%s loop %d retry holding the %d"
 			    " wide range(s) referenced in parts\n",
 			    current_function_name (), loop->num,
-			    lvx_lms_wide_inside_releases);
-	      lvx_lms_wide_inside_on = false;
-	      lvx_lms_delayed_war_drops = 0;
-	      lvx_lms_retry_wanted = false;
-	      lvx_lms_pipeline_loop_floored (loop, body);
+			    lms_wide_inside_releases);
+	      lms_wide_inside_on = false;
+	      lms_delayed_war_drops = 0;
+	      lms_retry_wanted = false;
+	      lms_pipeline_loop_floored (loop, body);
 	    }
-	  if (lvx_lms_retry_wanted && !lvx_lms_tied_copy
-	      && lvx_lms_delayed_war_drops > 0)
+	  if (lms_retry_wanted && !lms_tied_copy
+	      && lms_delayed_war_drops > 0)
 	    {
-	      lvx_lms_dump (";; lvx cms: fn=%s loop %d retry without the %d"
+	      lms_dump (";; lvx cms: fn=%s loop %d retry without the %d"
 			    " delayed-read WAR drop(s)\n",
 			    current_function_name (), loop->num,
-			    lvx_lms_delayed_war_drops);
-	      lvx_lms_delayed_war_drop_on = false;
-	      lvx_lms_wide_inside_on = false;
-	      lvx_lms_pipeline_loop_floored (loop, body);
+			    lms_delayed_war_drops);
+	      lms_delayed_war_drop_on = false;
+	      lms_wide_inside_on = false;
+	      lms_pipeline_loop_floored (loop, body);
 	    }
-	  lvx_lms_delayed_war_drop_on = true;
-	  lvx_lms_wide_inside_on = true;
+	  lms_delayed_war_drop_on = true;
+	  lms_wide_inside_on = true;
 	}
 
       free (body);
@@ -20538,7 +20538,7 @@ lvx_lms_pipeline_loops (void)
    end-address range untouched.  */
 
 void
-lvx_lms_restore_preheaders (void)
+lms_restore_preheaders (void)
 {
   int made = 0;
 
@@ -20556,8 +20556,8 @@ lvx_lms_restore_preheaders (void)
 
   if (made)
     df_analyze ();
-  if (dump_file && lvx_lms_probe)
-    lvx_lms_dump (";; lvx cms: restored %d single-entry preheader%s after"
+  if (dump_file && lms_probe)
+    lms_dump (";; lvx cms: restored %d single-entry preheader%s after"
 		  " reorg_loops\n", made, made == 1 ? "" : "s");
 }
 
@@ -20593,17 +20593,17 @@ lvx_lms_restore_preheaders (void)
 
    Keyed by INSN_UID, which restarts per function, so everything is freed
    with the function.  */
-static int *lvx_lms_group;
-static int *lvx_lms_key;
-static int *lvx_lms_tag_region;	/* the emitting walk, see FLOW_REGION */
-static int lvx_lms_group_max;
+static int *lms_group;
+static int *lms_key;
+static int *lms_tag_region;	/* the emitting walk, see FLOW_REGION */
+static int lms_group_max;
 
 /* Where each tagged slot ended up: its group, the bundle it landed in, and
    the insn.  Collected once the bundles are final and checked in one pass,
    because the two slots of a split group need not be ADJACENT across the
    boundary -- a third slot may close the bundle and the hardware-loop setup
    may sit between them -- so an adjacency test sees nothing.  */
-struct lvx_lms_group_rec
+struct lms_group_rec
 {
   int group;
   int bundle;
@@ -20613,9 +20613,9 @@ struct lvx_lms_group_rec
 			   loops of one function.  */
   rtx_insn *insn;
 };
-static struct lvx_lms_group_rec *lvx_lms_group_recs;
-static int lvx_lms_group_nrecs;
-static int lvx_lms_group_recs_max;
+static struct lms_group_rec *lms_group_recs;
+static int lms_group_nrecs;
+static int lms_group_recs_max;
 
 /* WHAT THE PLAN MEANT EACH OPERAND TO READ.
 
@@ -20629,7 +20629,7 @@ static int lvx_lms_group_recs_max;
    the live range and the register that range's name holds.  Recording the
    pair makes the emitted stream checkable against the plan afterwards, which
    is what the group table alone could not do.  */
-struct lvx_lms_flow_rec
+struct lms_flow_rec
 {
   rtx_insn *insn;
   int root;		/* live-range root this operand belongs to.  */
@@ -20643,15 +20643,15 @@ struct lvx_lms_flow_rec
 			   linear walk judges it soundly; with p2 == 1 it names
 			   the same one and only the order decides.  */
   bool dly;		/* a READ that takes the range's PREVIOUS-iteration
-			   instance -- `lvx_lms_lrange_of''s delay flag, which
-			   `lvx_lms_lrange_reg' resolves to another register
+			   instance -- `lms_lrange_of''s delay flag, which
+			   `lms_lrange_reg' resolves to another register
 			   when the range is expanded and to the same one when
 			   it is not.  A linear walk cannot judge it: see
-			   `lvx_lms_flow_check'.  */
+			   `lms_flow_check'.  */
 };
-static struct lvx_lms_flow_rec *lvx_lms_flow_recs;
-static int lvx_lms_flow_nrecs;
-static int lvx_lms_flow_recs_max;
+static struct lms_flow_rec *lms_flow_recs;
+static int lms_flow_nrecs;
+static int lms_flow_recs_max;
 
 /* EVERY INSN THE PIPELINER EMITTED, by uid, whichever node it belongs to and
    whether or not its block is owned for bundling.  The group tags say which
@@ -20663,11 +20663,11 @@ static int lvx_lms_flow_recs_max;
    reschedules them or not.  Derived from insns rather than kept as block
    pointers, for the reason the group marks are: blocks are renumbered and
    merged behind the emission's back.  */
-static char *lvx_lms_pipelined;
-static int lvx_lms_pipelined_max;
+static char *lms_pipelined;
+static int lms_pipelined_max;
 
 void
-lvx_lms_mark_pipelined (rtx_insn *insn)
+lms_mark_pipelined (rtx_insn *insn)
 {
   int uid;
 
@@ -20676,47 +20676,47 @@ lvx_lms_mark_pipelined (rtx_insn *insn)
   uid = INSN_UID (insn);
   if (uid < 0)
     return;
-  if (uid >= lvx_lms_pipelined_max)
+  if (uid >= lms_pipelined_max)
     {
-      int old = lvx_lms_pipelined_max;
+      int old = lms_pipelined_max;
 
-      lvx_lms_pipelined_max = uid + 256;
-      lvx_lms_pipelined = (char *) xrealloc (lvx_lms_pipelined,
-					     lvx_lms_pipelined_max);
-      memset (lvx_lms_pipelined + old, 0, lvx_lms_pipelined_max - old);
+      lms_pipelined_max = uid + 256;
+      lms_pipelined = (char *) xrealloc (lms_pipelined,
+					     lms_pipelined_max);
+      memset (lms_pipelined + old, 0, lms_pipelined_max - old);
     }
-  lvx_lms_pipelined[uid] = 1;
+  lms_pipelined[uid] = 1;
 }
 
 /* Does BB hold an insn the pipeliner emitted?  */
 bool
-lvx_lms_pipelined_bb_p (basic_block bb)
+lms_pipelined_bb_p (basic_block bb)
 {
   rtx_insn *insn;
 
-  if (lvx_lms_pipelined == NULL)
+  if (lms_pipelined == NULL)
     return false;
   FOR_BB_INSNS (bb, insn)
-    if (NONDEBUG_INSN_P (insn) && INSN_UID (insn) < lvx_lms_pipelined_max
-	&& lvx_lms_pipelined[INSN_UID (insn)])
+    if (NONDEBUG_INSN_P (insn) && INSN_UID (insn) < lms_pipelined_max
+	&& lms_pipelined[INSN_UID (insn)])
       return true;
   return false;
 }
 
 int
-lvx_lms_group_of_uid (int uid)
+lms_group_of_uid (int uid)
 {
-  if (lvx_lms_group == NULL || uid < 0 || uid >= lvx_lms_group_max)
+  if (lms_group == NULL || uid < 0 || uid >= lms_group_max)
     return 0;
-  return lvx_lms_group[uid];
+  return lms_group[uid];
 }
 
 static int
-lvx_lms_key_of_uid (int uid)
+lms_key_of_uid (int uid)
 {
-  if (lvx_lms_key == NULL || uid < 0 || uid >= lvx_lms_group_max)
+  if (lms_key == NULL || uid < 0 || uid >= lms_group_max)
     return 0;
-  return lvx_lms_key[uid];
+  return lms_key[uid];
 }
 
 /* Tag the first insn emitted after AFTER as belonging to (NODE, DATE), with
@@ -20724,7 +20724,7 @@ lvx_lms_key_of_uid (int uid)
    SEQ.  The key is what separates a WAR pair from a RAW one, and only the WAR
    pair is at risk from a split.  */
 void
-lvx_lms_group_tag (rtx_insn *after, int node, int date, int key)
+lms_group_tag (rtx_insn *after, int node, int date, int key)
 {
   rtx_insn *first = after ? NEXT_INSN (after) : NULL;
   int uid;
@@ -20734,35 +20734,35 @@ lvx_lms_group_tag (rtx_insn *after, int node, int date, int key)
   uid = INSN_UID (first);
   if (uid < 0)
     return;
-  if (uid >= lvx_lms_group_max)
+  if (uid >= lms_group_max)
     {
-      int old = lvx_lms_group_max;
+      int old = lms_group_max;
 
-      lvx_lms_group_max = uid + 256;
-      lvx_lms_group = (int *) xrealloc (lvx_lms_group,
-					lvx_lms_group_max * sizeof (int));
-      lvx_lms_key = (int *) xrealloc (lvx_lms_key,
-				      lvx_lms_group_max * sizeof (int));
-      lvx_lms_tag_region = (int *) xrealloc (lvx_lms_tag_region,
-					     lvx_lms_group_max * sizeof (int));
-      memset (lvx_lms_group + old, 0,
-	      (lvx_lms_group_max - old) * sizeof (int));
-      memset (lvx_lms_key + old, 0, (lvx_lms_group_max - old) * sizeof (int));
-      memset (lvx_lms_tag_region + old, 0,
-	      (lvx_lms_group_max - old) * sizeof (int));
+      lms_group_max = uid + 256;
+      lms_group = (int *) xrealloc (lms_group,
+					lms_group_max * sizeof (int));
+      lms_key = (int *) xrealloc (lms_key,
+				      lms_group_max * sizeof (int));
+      lms_tag_region = (int *) xrealloc (lms_tag_region,
+					     lms_group_max * sizeof (int));
+      memset (lms_group + old, 0,
+	      (lms_group_max - old) * sizeof (int));
+      memset (lms_key + old, 0, (lms_group_max - old) * sizeof (int));
+      memset (lms_tag_region + old, 0,
+	      (lms_group_max - old) * sizeof (int));
     }
   /* Non-zero marks "tagged", so node 0 date 0 is distinguishable from
      untagged.  */
-  lvx_lms_group[uid] = 1 + (node << 16) + (date & 0xffff);
-  lvx_lms_key[uid] = key;
-  lvx_lms_tag_region[uid] = lvx_lms_flow_region;
+  lms_group[uid] = 1 + (node << 16) + (date & 0xffff);
+  lms_key[uid] = key;
+  lms_tag_region[uid] = lms_flow_region;
 }
 
 /* The insns a bundle is made of: not a note, not a debug insn, and not a
    USE or CLOBBER, which the schedulers never annotate and final never
    prints.  */
 static bool
-lvx_lms_bundle_member_p (rtx_insn *insn)
+lms_bundle_member_p (rtx_insn *insn)
 {
   return (NONDEBUG_INSN_P (insn)
 	  && GET_CODE (PATTERN (insn)) != USE
@@ -20805,12 +20805,12 @@ lvx_lms_bundle_member_p (rtx_insn *insn)
 
    Returns whether any block is owned.  */
 bool
-lvx_lms_own_blocks (void)
+lms_own_blocks (void)
 {
   basic_block bb;
   bool any = false;
 
-  if (!lvx_lms_own_bundles || lvx_lms_group == NULL)
+  if (!lms_own_bundles || lms_group == NULL)
     return false;
 
   /* Mark first, from the insns, so a merge cannot lose a block.  */
@@ -20820,7 +20820,7 @@ lvx_lms_own_blocks (void)
 
       FOR_BB_INSNS (bb, insn)
 	if (NONDEBUG_INSN_P (insn)
-	    && lvx_lms_group_of_uid (INSN_UID (insn)) != 0)
+	    && lms_group_of_uid (INSN_UID (insn)) != 0)
 	  {
 	    bb->flags |= BB_DISABLE_SCHEDULE;
 	    any = true;
@@ -20830,7 +20830,7 @@ lvx_lms_own_blocks (void)
   if (!any)
     return false;
 
-  if (dump_file && lvx_lms_probe)
+  if (dump_file && lms_probe)
     {
       fprintf (dump_file, ";; lvx cms: OWNED blocks:");
       FOR_EACH_BB_FN (bb, cfun)
@@ -20851,9 +20851,9 @@ lvx_lms_own_blocks (void)
 	{
 	  int g;
 
-	  if (!lvx_lms_bundle_member_p (insn))
+	  if (!lms_bundle_member_p (insn))
 	    continue;
-	  g = lvx_lms_group_of_uid (INSN_UID (insn));
+	  g = lms_group_of_uid (INSN_UID (insn));
 	  if (first || g == 0 || g != prev_group)
 	    PUT_MODE (insn, TImode);
 	  else
@@ -20870,62 +20870,62 @@ lvx_lms_own_blocks (void)
    fills for the blocks it schedules; the owned blocks take the plan's own
    date, so the plan can be read off the assembly.  Nothing else reads it.  */
 void
-lvx_lms_seed_dates (short *cycle, int max_uid)
+lms_seed_dates (short *cycle, int max_uid)
 {
-  if (cycle == NULL || lvx_lms_group == NULL)
+  if (cycle == NULL || lms_group == NULL)
     return;
-  for (int uid = 0; uid < max_uid && uid < lvx_lms_group_max; uid++)
-    if (lvx_lms_group[uid] != 0)
+  for (int uid = 0; uid < max_uid && uid < lms_group_max; uid++)
+    if (lms_group[uid] != 0)
       {
-	int date = (lvx_lms_group[uid] - 1) & 0xffff;
+	int date = (lms_group[uid] - 1) & 0xffff;
 
 	cycle[uid] = date < SHRT_MAX ? date : SHRT_MAX;
       }
 }
 
 void
-lvx_lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
+lms_flow_record (rtx_insn *insn, int root, int reg, int nregs, bool is_def,
 		     bool dly, int p2)
 {
   if (insn == NULL || root < 0 || reg < 0)
     return;
-  if (lvx_lms_flow_nrecs >= lvx_lms_flow_recs_max)
+  if (lms_flow_nrecs >= lms_flow_recs_max)
     {
-      lvx_lms_flow_recs_max = lvx_lms_flow_recs_max * 2 + 128;
-      lvx_lms_flow_recs
-	= (struct lvx_lms_flow_rec *) xrealloc (lvx_lms_flow_recs,
-						lvx_lms_flow_recs_max
-						* sizeof (*lvx_lms_flow_recs));
+      lms_flow_recs_max = lms_flow_recs_max * 2 + 128;
+      lms_flow_recs
+	= (struct lms_flow_rec *) xrealloc (lms_flow_recs,
+						lms_flow_recs_max
+						* sizeof (*lms_flow_recs));
     }
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].insn = insn;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].root = root;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].reg = reg;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].nregs = MAX (nregs, 1);
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].region = lvx_lms_flow_region;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].is_def = is_def;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].dly = dly;
-  lvx_lms_flow_recs[lvx_lms_flow_nrecs].p2 = p2;
-  lvx_lms_flow_nrecs++;
+  lms_flow_recs[lms_flow_nrecs].insn = insn;
+  lms_flow_recs[lms_flow_nrecs].root = root;
+  lms_flow_recs[lms_flow_nrecs].reg = reg;
+  lms_flow_recs[lms_flow_nrecs].nregs = MAX (nregs, 1);
+  lms_flow_recs[lms_flow_nrecs].region = lms_flow_region;
+  lms_flow_recs[lms_flow_nrecs].is_def = is_def;
+  lms_flow_recs[lms_flow_nrecs].dly = dly;
+  lms_flow_recs[lms_flow_nrecs].p2 = p2;
+  lms_flow_nrecs++;
 }
 
 static void
-lvx_lms_group_record (rtx_insn *insn, int g, int bundle)
+lms_group_record (rtx_insn *insn, int g, int bundle)
 {
-  if (lvx_lms_group_nrecs >= lvx_lms_group_recs_max)
+  if (lms_group_nrecs >= lms_group_recs_max)
     {
-      lvx_lms_group_recs_max = lvx_lms_group_recs_max * 2 + 64;
-      lvx_lms_group_recs
-	= (struct lvx_lms_group_rec *) xrealloc (lvx_lms_group_recs,
-						 lvx_lms_group_recs_max
-						 * sizeof (*lvx_lms_group_recs));
+      lms_group_recs_max = lms_group_recs_max * 2 + 64;
+      lms_group_recs
+	= (struct lms_group_rec *) xrealloc (lms_group_recs,
+						 lms_group_recs_max
+						 * sizeof (*lms_group_recs));
     }
-  lvx_lms_group_recs[lvx_lms_group_nrecs].group = g;
-  lvx_lms_group_recs[lvx_lms_group_nrecs].bundle = bundle;
-  lvx_lms_group_recs[lvx_lms_group_nrecs].key = lvx_lms_key_of_uid (INSN_UID (insn));
-  lvx_lms_group_recs[lvx_lms_group_nrecs].region
-    = lvx_lms_tag_region[INSN_UID (insn)];
-  lvx_lms_group_recs[lvx_lms_group_nrecs].insn = insn;
-  lvx_lms_group_nrecs++;
+  lms_group_recs[lms_group_nrecs].group = g;
+  lms_group_recs[lms_group_nrecs].bundle = bundle;
+  lms_group_recs[lms_group_nrecs].key = lms_key_of_uid (INSN_UID (insn));
+  lms_group_recs[lms_group_nrecs].region
+    = lms_tag_region[INSN_UID (insn)];
+  lms_group_recs[lms_group_nrecs].insn = insn;
+  lms_group_nrecs++;
 }
 
 /* EVERY SPLIT GROUP THAT CHANGES THE ANSWER, checked once the function's
@@ -20948,36 +20948,36 @@ lvx_lms_group_record (rtx_insn *insn, int g, int bundle)
    -- the requirement belongs in the dependence graph, and reaching here
    means it was not expressed there.  */
 static void
-lvx_lms_group_check (FILE *file)
+lms_group_check (FILE *file)
 {
   /* IS THE TABLE EVEN POPULATED?  "Zero splits" is only evidence when there
      were pairs to test: LMS places its own boundaries and a group should
      never span two, so a vacuous check and a clean one look identical from
      the outside.  */
-  if (lvx_lms_probe_groups && file)
+  if (lms_probe_groups && file)
     {
       int ngroups = 0, nbundles = 0, npair = 0;
-      for (int a = 0; a < lvx_lms_group_nrecs; a++)
+      for (int a = 0; a < lms_group_nrecs; a++)
 	{
 	  int k;
 	  for (k = 0; k < a; k++)
-	    if (lvx_lms_group_recs[k].group == lvx_lms_group_recs[a].group)
+	    if (lms_group_recs[k].group == lms_group_recs[a].group)
 	      break;
 	  if (k == a)
 	    ngroups++;
 	  for (k = 0; k < a; k++)
-	    if (lvx_lms_group_recs[k].bundle == lvx_lms_group_recs[a].bundle)
+	    if (lms_group_recs[k].bundle == lms_group_recs[a].bundle)
 	      break;
 	  if (k == a)
 	    nbundles++;
-	  for (k = a + 1; k < lvx_lms_group_nrecs; k++)
-	    if (lvx_lms_group_recs[k].group == lvx_lms_group_recs[a].group
-		&& lvx_lms_group_recs[k].region == lvx_lms_group_recs[a].region
-		&& lvx_lms_group_recs[k].bundle != lvx_lms_group_recs[a].bundle)
+	  for (k = a + 1; k < lms_group_nrecs; k++)
+	    if (lms_group_recs[k].group == lms_group_recs[a].group
+		&& lms_group_recs[k].region == lms_group_recs[a].region
+		&& lms_group_recs[k].bundle != lms_group_recs[a].bundle)
 	      npair++;
 	}
       fprintf (file, ";; lvx cms: GROUPTAB recs=%d groups=%d bundles=%d"
-	       " cross-bundle-pairs=%d\n", lvx_lms_group_nrecs, ngroups,
+	       " cross-bundle-pairs=%d\n", lms_group_nrecs, ngroups,
 	       nbundles, npair);
       /* EVERY RECORD, so "no cross-bundle pair" can be checked against the
 	 emitted code rather than believed.  When two plan-simultaneous
@@ -20985,26 +20985,26 @@ lvx_lms_group_check (FILE *file)
 	 bundle provides, yet the emitted code places the write bundles before
 	 the read, either they are not both recorded or the group key does not
 	 separate what it should, and only the records can say which.  */
-      for (int a = 0; a < lvx_lms_group_nrecs; a++)
+      for (int a = 0; a < lms_group_nrecs; a++)
 	fprintf (file, ";; lvx cms: GROUPREC uid=%d rgn=%d node=%d cycle=%d"
 		 " bundle=%d key=%d\n",
-		 INSN_UID (lvx_lms_group_recs[a].insn),
-		 lvx_lms_group_recs[a].region,
-		 (lvx_lms_group_recs[a].group - 1) >> 16,
-		 (lvx_lms_group_recs[a].group - 1) & 0xffff,
-		 lvx_lms_group_recs[a].bundle, lvx_lms_group_recs[a].key);
+		 INSN_UID (lms_group_recs[a].insn),
+		 lms_group_recs[a].region,
+		 (lms_group_recs[a].group - 1) >> 16,
+		 (lms_group_recs[a].group - 1) & 0xffff,
+		 lms_group_recs[a].bundle, lms_group_recs[a].key);
     }
-  for (int a = 0; a < lvx_lms_group_nrecs; a++)
-    for (int b = a + 1; b < lvx_lms_group_nrecs; b++)
+  for (int a = 0; a < lms_group_nrecs; a++)
+    for (int b = a + 1; b < lms_group_nrecs; b++)
       {
 	rtx set;
 
 	/* ONE LOOP'S GROUPS ONLY: the node numbers and the dates both
 	   restart with each pipelined loop, so two loops of one function
 	   can share a (node, date) and must not be compared.  */
-	if (lvx_lms_group_recs[a].group != lvx_lms_group_recs[b].group
-	    || lvx_lms_group_recs[a].region != lvx_lms_group_recs[b].region
-	    || lvx_lms_group_recs[a].bundle == lvx_lms_group_recs[b].bundle)
+	if (lms_group_recs[a].group != lms_group_recs[b].group
+	    || lms_group_recs[a].region != lms_group_recs[b].region
+	    || lms_group_recs[a].bundle == lms_group_recs[b].bundle)
 	  continue;
 	/* A IS THE WRITER AND B THE READER IN EMISSION ORDER.  That is only a
 	   LOST value if B came FIRST in the program's own order, so that B
@@ -21013,7 +21013,7 @@ lvx_lms_group_check (FILE *file)
 	   and emission order is its semantics: B is SUPPOSED to see A's new
 	   value, and a boundary between them changes nothing.  Without this
 	   test the check fires on correct code.  */
-	if (lvx_lms_group_recs[b].key >= lvx_lms_group_recs[a].key)
+	if (lms_group_recs[b].key >= lms_group_recs[a].key)
 	  {
 	    /* REPORTED, NOT SILENT, UNDER -mlms-probe-groups.  The filter's
 	       premise is that a reader later in program order WANTS this
@@ -21022,50 +21022,50 @@ lvx_lms_group_check (FILE *file)
 	       between them after renaming: the reader's operand then comes
 	       from that third insn, renamed to the same register, and
 	       program order says nothing about the pair this test drops.  */
-	    rtx s2 = single_set (lvx_lms_group_recs[a].insn);
-	    if (lvx_lms_probe_groups && file && s2 != NULL_RTX
+	    rtx s2 = single_set (lms_group_recs[a].insn);
+	    if (lms_probe_groups && file && s2 != NULL_RTX
 		&& REG_P (SET_DEST (s2))
 		&& reg_referenced_p (SET_DEST (s2),
-				     PATTERN (lvx_lms_group_recs[b].insn)))
+				     PATTERN (lms_group_recs[b].insn)))
 	      fprintf (file, ";; lvx cms: GROUPRAW insn %d writes %s,"
 		       " insn %d reads it LATER in program order,"
 		       " node %d cycle %d, keys %d then %d\n",
-		       INSN_UID (lvx_lms_group_recs[a].insn),
+		       INSN_UID (lms_group_recs[a].insn),
 		       reg_names[REGNO (SET_DEST (s2))],
-		       INSN_UID (lvx_lms_group_recs[b].insn),
-		       (lvx_lms_group_recs[a].group - 1) >> 16,
-		       (lvx_lms_group_recs[a].group - 1) & 0xffff,
-		       lvx_lms_group_recs[a].key, lvx_lms_group_recs[b].key);
+		       INSN_UID (lms_group_recs[b].insn),
+		       (lms_group_recs[a].group - 1) >> 16,
+		       (lms_group_recs[a].group - 1) & 0xffff,
+		       lms_group_recs[a].key, lms_group_recs[b].key);
 	    continue;
 	  }
-	set = single_set (lvx_lms_group_recs[a].insn);
+	set = single_set (lms_group_recs[a].insn);
 	if (set == NULL_RTX || !REG_P (SET_DEST (set)))
 	  continue;
 	if (!reg_referenced_p (SET_DEST (set),
-			       PATTERN (lvx_lms_group_recs[b].insn)))
+			       PATTERN (lms_group_recs[b].insn)))
 	  continue;
-	if (!lvx_lms_assert_groups)
+	if (!lms_assert_groups)
 	  {
 	    /* A report instead of the ICE, under -mno-lms-assert-groups.  */
 	    if (file)
 	      fprintf (file, ";; lvx cms: GROUPSPLIT insn %d writes %s,"
 		       " insn %d reads it, node %d cycle %d\n",
-		       INSN_UID (lvx_lms_group_recs[a].insn),
+		       INSN_UID (lms_group_recs[a].insn),
 		       reg_names[REGNO (SET_DEST (set))],
-		       INSN_UID (lvx_lms_group_recs[b].insn),
-		       (lvx_lms_group_recs[a].group - 1) >> 16,
-		       (lvx_lms_group_recs[a].group - 1) & 0xffff);
+		       INSN_UID (lms_group_recs[b].insn),
+		       (lms_group_recs[a].group - 1) >> 16,
+		       (lms_group_recs[a].group - 1) & 0xffff);
 	    continue;
 	  }
 	internal_error ("LVX: bundling split a parallel instruction group "
 			"across a write: insn %d writes %s and insn %d reads "
 			"it, both slots of node %d at cycle %d, and they "
 			"landed in different bundles",
-			INSN_UID (lvx_lms_group_recs[a].insn),
+			INSN_UID (lms_group_recs[a].insn),
 			reg_names[REGNO (SET_DEST (set))],
-			INSN_UID (lvx_lms_group_recs[b].insn),
-			(lvx_lms_group_recs[a].group - 1) >> 16,
-			(lvx_lms_group_recs[a].group - 1) & 0xffff);
+			INSN_UID (lms_group_recs[b].insn),
+			(lms_group_recs[a].group - 1) >> 16,
+			(lms_group_recs[a].group - 1) & 0xffff);
       }
 }
 
@@ -21073,8 +21073,8 @@ lvx_lms_group_check (FILE *file)
    question none of LMS's other checks can ask.
 
    The flow records say, per emitted operand, which live range the plan meant
-   it to be -- `lvx_lms_flow_record', filled at renaming.  The group records
-   say which BUNDLE each emitted insn landed in (lvx_lms_verify_bundles reads
+   it to be -- `lms_flow_record', filled at renaming.  The group records
+   say which BUNDLE each emitted insn landed in (lms_verify_bundles reads
    them off the TImode marks), which is the unit in which a read precedes
    every write.  Joining them gives the emitted dataflow, and
    the check is then simply: walk the bundles in emission order, and before
@@ -21095,7 +21095,7 @@ lvx_lms_group_check (FILE *file)
 
    AND A LOOP-CARRIED READ IS NOT A LINEAR READ.  The kernel
    is ONE copy of the body that executes once per iteration, so a read whose
-   range is taken at a DELAY -- `lvx_lms_lrange_of''s `dly', the previous
+   range is taken at a DELAY -- `lms_lrange_of''s `dly', the previous
    iteration's instance -- expects a value this pass has not written.  Where
    the range is expanded that is another register and the walk judges it
    correctly; where it is not, it is the SAME register, and the def of the
@@ -21122,7 +21122,7 @@ lvx_lms_group_check (FILE *file)
    delayed read whose register DOES hold the expected root, which cannot be
    told from this iteration's def having already run.  */
 static void
-lvx_lms_flow_check (FILE *file)
+lms_flow_check (FILE *file)
 {
   int owner[FIRST_PSEUDO_REGISTER];
   int writer[FIRST_PSEUDO_REGISTER];
@@ -21132,7 +21132,7 @@ lvx_lms_flow_check (FILE *file)
   int carried_ambig = 0;
   int a;
 
-  if (lvx_lms_flow_nrecs == 0 || lvx_lms_group_nrecs == 0)
+  if (lms_flow_nrecs == 0 || lms_group_nrecs == 0)
     return;
   for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
     owner[r] = -1, writer[r] = -1, wregion[r] = -1;
@@ -21140,7 +21140,7 @@ lvx_lms_flow_check (FILE *file)
   /* The group records are appended in output order, so consecutive ones with
      the same BUNDLE are one bundle.  */
   a = 0;
-  while (a < lvx_lms_group_nrecs)
+  while (a < lms_group_nrecs)
     {
       int b = a;
 
@@ -21158,8 +21158,8 @@ lvx_lms_flow_check (FILE *file)
 	 carries is the signal; nothing else distinguishes two loops, since
 	 node numbers restart per loop.  */
 
-      while (b < lvx_lms_group_nrecs
-	     && lvx_lms_group_recs[b].bundle == lvx_lms_group_recs[a].bundle)
+      while (b < lms_group_nrecs
+	     && lms_group_recs[b].bundle == lms_group_recs[a].bundle)
 	b++;
 
       /* This bundle's region, taken from the first flow record that matches
@@ -21168,9 +21168,9 @@ lvx_lms_flow_check (FILE *file)
 	int reg_here = -1;
 
 	for (int i = a; i < b && reg_here < 0; i++)
-	  for (int f = 0; f < lvx_lms_flow_nrecs && reg_here < 0; f++)
-	    if (lvx_lms_flow_recs[f].insn == lvx_lms_group_recs[i].insn)
-	      reg_here = lvx_lms_flow_recs[f].region;
+	  for (int f = 0; f < lms_flow_nrecs && reg_here < 0; f++)
+	    if (lms_flow_recs[f].insn == lms_group_recs[i].insn)
+	      reg_here = lms_flow_recs[f].region;
 	if (reg_here >= 0 && reg_here != cur_region)
 	  {
 	    for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
@@ -21181,11 +21181,11 @@ lvx_lms_flow_check (FILE *file)
 
       /* Reads first, against the owners as they stand before this bundle.  */
       for (int i = a; i < b; i++)
-	for (int f = 0; f < lvx_lms_flow_nrecs; f++)
+	for (int f = 0; f < lms_flow_nrecs; f++)
 	  {
-	    struct lvx_lms_flow_rec *fr = &lvx_lms_flow_recs[f];
+	    struct lms_flow_rec *fr = &lms_flow_recs[f];
 
-	    if (fr->insn != lvx_lms_group_recs[i].insn || fr->is_def)
+	    if (fr->insn != lms_group_recs[i].insn || fr->is_def)
 	      continue;
 	    for (int t = 0; t < fr->nregs; t++)
 	      {
@@ -21253,15 +21253,15 @@ lvx_lms_flow_check (FILE *file)
 	{
 	  bool tracked = false;
 
-	  for (int f = 0; f < lvx_lms_flow_nrecs && !tracked; f++)
-	    if (lvx_lms_flow_recs[f].insn == lvx_lms_group_recs[i].insn)
+	  for (int f = 0; f < lms_flow_nrecs && !tracked; f++)
+	    if (lms_flow_recs[f].insn == lms_group_recs[i].insn)
 	      tracked = true;
-	  if (!tracked && INSN_P (lvx_lms_group_recs[i].insn))
+	  if (!tracked && INSN_P (lms_group_recs[i].insn))
 	    {
 	      HARD_REG_SET stores;
 
 	      CLEAR_HARD_REG_SET (stores);
-	      note_stores (lvx_lms_group_recs[i].insn, record_hard_reg_sets,
+	      note_stores (lms_group_recs[i].insn, record_hard_reg_sets,
 			   &stores);
 	      for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
 		if (TEST_HARD_REG_BIT (stores, r))
@@ -21271,11 +21271,11 @@ lvx_lms_flow_check (FILE *file)
 
       /* Then the writes, which land at the end of the bundle.  */
       for (int i = a; i < b; i++)
-	for (int f = 0; f < lvx_lms_flow_nrecs; f++)
+	for (int f = 0; f < lms_flow_nrecs; f++)
 	  {
-	    struct lvx_lms_flow_rec *fr = &lvx_lms_flow_recs[f];
+	    struct lms_flow_rec *fr = &lms_flow_recs[f];
 
-	    if (fr->insn != lvx_lms_group_recs[i].insn || !fr->is_def)
+	    if (fr->insn != lms_group_recs[i].insn || !fr->is_def)
 	      continue;
 	    for (int t = 0; t < fr->nregs; t++)
 	      {
@@ -21298,12 +21298,12 @@ lvx_lms_flow_check (FILE *file)
     {
       int seen = 0, unseen = 0;
 
-      for (int f = 0; f < lvx_lms_flow_nrecs; f++)
+      for (int f = 0; f < lms_flow_nrecs; f++)
 	{
 	  bool found = false;
 
-	  for (int i = 0; i < lvx_lms_group_nrecs && !found; i++)
-	    if (lvx_lms_group_recs[i].insn == lvx_lms_flow_recs[f].insn)
+	  for (int i = 0; i < lms_group_nrecs && !found; i++)
+	    if (lms_group_recs[i].insn == lms_flow_recs[f].insn)
 	      found = true;
 	  if (found)
 	    seen++;
@@ -21312,19 +21312,19 @@ lvx_lms_flow_check (FILE *file)
 	}
       int nb = 0;
 
-      for (int i = 0; i < lvx_lms_group_nrecs; i++)
-	if (i == 0 || lvx_lms_group_recs[i].bundle
-		      != lvx_lms_group_recs[i - 1].bundle)
+      for (int i = 0; i < lms_group_nrecs; i++)
+	if (i == 0 || lms_group_recs[i].bundle
+		      != lms_group_recs[i - 1].bundle)
 	  nb++;
       int carried_ops = 0;
 
-      for (int f = 0; f < lvx_lms_flow_nrecs; f++)
-	if (!lvx_lms_flow_recs[f].is_def && lvx_lms_flow_recs[f].dly)
+      for (int f = 0; f < lms_flow_nrecs; f++)
+	if (!lms_flow_recs[f].is_def && lms_flow_recs[f].dly)
 	  carried_ops++;
       fprintf (file, ";; lvx cms: FLOWTAB operands=%d checked=%d"
 	       " not-in-any-bundle=%d bundles=%d loop-carried=%d"
 	       " carried-unjudged=%d carried-ambiguous=%d\n",
-	       lvx_lms_flow_nrecs,
+	       lms_flow_nrecs,
 	       seen, unseen, nb, carried_ops, carried_bad, carried_ambig);
     }
 }
@@ -21336,12 +21336,12 @@ lvx_lms_flow_check (FILE *file)
    of a block, and the records number them in layout order.  Reports go to
    the dump; a split group is an ICE unless -mno-lms-assert-groups.  */
 void
-lvx_lms_verify_bundles (void)
+lms_verify_bundles (void)
 {
   basic_block bb;
   int bundle = 0;
 
-  if (lvx_lms_group == NULL)
+  if (lms_group == NULL)
     return;
   FOR_EACH_BB_FN (bb, cfun)
     {
@@ -21354,43 +21354,43 @@ lvx_lms_verify_bundles (void)
 	{
 	  int g;
 
-	  if (!lvx_lms_bundle_member_p (insn))
+	  if (!lms_bundle_member_p (insn))
 	    continue;
 	  if (first || GET_MODE (insn) == TImode)
 	    bundle++;
 	  first = false;
-	  g = lvx_lms_group_of_uid (INSN_UID (insn));
+	  g = lms_group_of_uid (INSN_UID (insn));
 	  if (g != 0)
-	    lvx_lms_group_record (insn, g, bundle);
+	    lms_group_record (insn, g, bundle);
 	}
     }
-  lvx_lms_group_check (dump_file);
-  if (lvx_lms_probe_flow)
-    lvx_lms_flow_check (dump_file);
+  lms_group_check (dump_file);
+  if (lms_probe_flow)
+    lms_flow_check (dump_file);
 }
 
 /* Everything above is per function, keyed by uid: freed at the end of the
    reorg, after the renamer has asked its last question.  */
 void
-lvx_lms_bundles_free (void)
+lms_bundles_free (void)
 {
-  free (lvx_lms_group);
-  lvx_lms_group = NULL;
-  free (lvx_lms_key);
-  lvx_lms_key = NULL;
-  free (lvx_lms_tag_region);
-  lvx_lms_tag_region = NULL;
-  lvx_lms_group_max = 0;
-  free (lvx_lms_pipelined);
-  lvx_lms_pipelined = NULL;
-  lvx_lms_pipelined_max = 0;
-  free (lvx_lms_group_recs);
-  lvx_lms_group_recs = NULL;
-  lvx_lms_group_nrecs = 0;
-  lvx_lms_group_recs_max = 0;
-  free (lvx_lms_flow_recs);
-  lvx_lms_flow_recs = NULL;
-  lvx_lms_flow_nrecs = 0;
-  lvx_lms_flow_recs_max = 0;
-  lvx_lms_flow_region = 0;
+  free (lms_group);
+  lms_group = NULL;
+  free (lms_key);
+  lms_key = NULL;
+  free (lms_tag_region);
+  lms_tag_region = NULL;
+  lms_group_max = 0;
+  free (lms_pipelined);
+  lms_pipelined = NULL;
+  lms_pipelined_max = 0;
+  free (lms_group_recs);
+  lms_group_recs = NULL;
+  lms_group_nrecs = 0;
+  lms_group_recs_max = 0;
+  free (lms_flow_recs);
+  lms_flow_recs = NULL;
+  lms_flow_nrecs = 0;
+  lms_flow_recs_max = 0;
+  lms_flow_region = 0;
 }

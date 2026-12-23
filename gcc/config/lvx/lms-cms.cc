@@ -21,8 +21,8 @@ along with GCC; see the file COPYING3.  If not see
    against a monotone clock and projects the result onto one period, and steers
    that construction with Squeaky Wheel Optimization: construct, analyse what
    the projection refused, re-prioritise, construct again.  It is one engine of
-   the framework in lvx-lms.h -- it decides DATES at a given initiation
-   interval and nothing else, and lvx_lms_accept_p judges what it produces
+   the framework in lms.h -- it decides DATES at a given initiation
+   interval and nothing else, and lms_accept_p judges what it produces
    exactly as it judges any other engine's.  */
 
 #define IN_TARGET_CODE 1
@@ -79,8 +79,8 @@ along with GCC; see the file COPYING3.  If not see
 #include "selftest.h"
 #include "function-abi.h"
 #include "regrename.h"
-#include "config/lvx/lvx-plc.h"
-#include "config/lvx/lvx-network.h"
+#include "config/lvx/lms-plc.h"
+#include "config/lvx/lms-network.h"
 #include "reload.h"
 #include "rtl-iter.h"
 #include "sched-int.h"
@@ -97,7 +97,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "target-def.h"
 #include "targhooks.h"
 #include "config/lvx/lvx-issue-table.inc"
-#include "config/lvx/lvx-lms.h"
+#include "config/lvx/lms.h"
 
 
 /* INSN'S OWN RESOURCE DEMAND, WEIGHTED BY SCARCITY.
@@ -107,7 +107,7 @@ along with GCC; see the file COPYING3.  If not see
    integer priority can carry a fraction of a cycle.  */
 
 static int
-lvx_cms_rwc_weight (rtx_insn *insn, const struct lvx_sched_resources *dem,
+lms_cms_rwc_weight (rtx_insn *insn, const struct lvx_sched_resources *dem,
 		    int ii)
 {
   struct lvx_sched_resources u;
@@ -116,10 +116,10 @@ lvx_cms_rwc_weight (rtx_insn *insn, const struct lvx_sched_resources *dem,
   if (ii <= 0)
     return 0;
   memset (&u, 0, sizeof (u));
-  lvx_lms_resources_add (&u, insn);
-#define LVX_CMS_RWCW(R)							  {									    unsigned avail = lvx_issue_availability.R;				    if (avail > 0 && u.R##_count > 0 && dem->R##_count > 0)		      w += (int) ((256u * dem->R##_count * u.R##_count)					  / ((unsigned) ii * avail));				  }
-  LVX_ISSUE_RESOURCES (LVX_CMS_RWCW)
-#undef LVX_CMS_RWCW
+  lms_resources_add (&u, insn);
+#define LMS_CMS_RWCW(R)							  {									    unsigned avail = lvx_issue_availability.R;				    if (avail > 0 && u.R##_count > 0 && dem->R##_count > 0)		      w += (int) ((256u * dem->R##_count * u.R##_count)					  / ((unsigned) ii * avail));				  }
+  LVX_ISSUE_RESOURCES (LMS_CMS_RWCW)
+#undef LMS_CMS_RWCW
   return w;
 }
 
@@ -134,7 +134,7 @@ lvx_cms_rwc_weight (rtx_insn *insn, const struct lvx_sched_resources *dem,
 
 
 static int
-lvx_cms_earliest_cycle (const auto_vec<lvx_lms_arc> &arcs,
+lms_cms_earliest_cycle (const auto_vec<lms_arc> &arcs,
 			const auto_vec<int> &release,
 			const auto_vec<int> &date,
 			unsigned n, int ncopy, int ii, unsigned bi, int bc)
@@ -188,7 +188,7 @@ lvx_cms_earliest_cycle (const auto_vec<lvx_lms_arc> &arcs,
 
    Returns true and fills SIGMA on convergence.  */
 
-/* The convergence ORACLE is lvx_lms_verify: it answers whether a candidate
+/* The convergence ORACLE is lms_verify: it answers whether a candidate
    periodic schedule satisfies every arc (omega included) and fits the modulo
    reservation table.  */
 
@@ -213,7 +213,7 @@ lvx_cms_earliest_cycle (const auto_vec<lvx_lms_arc> &arcs,
    compilations of the same function draw the same sequence.  */
 
 static inline unsigned
-lvx_cms_rnd (unsigned *state)
+lms_cms_rnd (unsigned *state)
 {
   unsigned x = *state;
   x ^= x << 13;
@@ -224,8 +224,8 @@ lvx_cms_rnd (unsigned *state)
 }
 
 static bool
-lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
-		  const auto_vec<lvx_lms_arc> &arcs,
+lms_cms_converge (const auto_vec<rtx_insn *> &seq,
+		  const auto_vec<lms_arc> &arcs,
 		  const auto_vec<int> &prio,
 		  const auto_vec<int> &release,
 		  int ii, int delta, auto_vec<int> &sigma,
@@ -250,7 +250,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
      the exact test below settles the same loops at a smaller budget.
 
      So Δ2 is not computed and the budget stays at Δ1 + 4.  The acceptance test
-     below asks lvx_lms_verify directly, which is the property Δ2 was standing
+     below asks lms_verify directly, which is the property Δ2 was standing
      in for.  Exhausting this budget means `not settled' and never
      `II infeasible': no bound on copies could establish the latter, since
      deciding modulo schedulability at a fixed II under resource constraints is
@@ -268,7 +268,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
      tasks, and a cycle scheduler never fails: it places every instruction, so
      the only signal of its own is `when - earliest', the delay a placement
      suffered, which says which task waited but not which task to move.  The
-     real failure is in the PROJECTION, and lvx_lms_verify knows exactly which
+     real failure is in the PROJECTION, and lms_verify knows exactly which
      instructions caused it.  Every copy that completes asks the oracle, and
      every refusal names its culprits here; what survives when the budget runs
      out is the squeak, accumulated over the whole construction rather than
@@ -286,7 +286,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
   ready_at.safe_grow_cleared (cells);
   for (unsigned k = 0; k < cells; k++)
     ready_at[k] = -1;
-  if (lvx_cms_place_trace && dump_file && lvx_lms_probe)
+  if (lms_cms_place_trace && dump_file && lms_probe)
     {
       HOST_WIDE_INT tmin = 0, tmax = 0;
       unsigned nneg = 0, nzero = 0;
@@ -297,7 +297,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	  if (arcs[a2].theta < 0) nneg++;
 	  else if (arcs[a2].theta == 0) nzero++;
 	}
-      lvx_lms_dump (";; lvx cms: PLACEARCS ii=%d narcs=%u thetamin=" HOST_WIDE_INT_PRINT_DEC
+      lms_dump (";; lvx cms: PLACEARCS ii=%d narcs=%u thetamin=" HOST_WIDE_INT_PRINT_DEC
 		    " thetamax=" HOST_WIDE_INT_PRINT_DEC " nneg=%u nzero=%u\n",
 		    ii, arcs.length (), tmin, tmax, nneg, nzero);
     }
@@ -349,7 +349,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
   bool mrt_saw_zero = false;
   unsigned mrt_prev = 0, mrt_rises = 0, mrt_falls = 0, mrt_placed = 0;
 
-  if (lvx_cms_rolling_mrt)
+  if (lms_cms_rolling_mrt)
     {
       struct lvx_sched_resources empty;
 
@@ -379,7 +379,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	 that did not.  */
       while (best < 0)
 	{
-	  unsigned cur = mrt.is_empty () ? 0 : lvx_lms_mrt_violations (mrt);
+	  unsigned cur = mrt.is_empty () ? 0 : lms_mrt_violations (mrt);
 	  auto_vec<unsigned> elig;
 	  auto_vec<bool> ovf;
 	  unsigned nok = 0;
@@ -394,7 +394,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 
 		if (date[k] >= 0 || pred[k] > 0)
 		  continue;
-		e0 = lvx_cms_earliest_cycle (arcs, release, date, n, ncopy, ii,
+		e0 = lms_cms_earliest_cycle (arcs, release, date, n, ncopy, ii,
 					     i, c);
 		if (e0 < 0 || e0 > clock)
 		  continue;			/* unready, or not released */
@@ -403,13 +403,13 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 		   shared with the cycle's other ops of the SAME copy, and
 		   never with another copy's -- those are another iteration,
 		   whose predicate may be another register once assigned.  */
-		if (!lvx_lms_slot_fits_p (&curcyc, seq[i], clock - c * ii))
+		if (!lms_slot_fits_p (&curcyc, seq[i], clock - c * ii))
 		  continue;			/* no room in this cycle */
 		{
 		  bool bad = false;
 
 		  if (!mrt.is_empty ())
-		    bad = lvx_lms_mrt_trial (mrt, mrow, mwhen, seq[i], i,
+		    bad = lms_mrt_trial (mrt, mrow, mwhen, seq[i], i,
 					     ((clock % ii) + ii) % ii,
 					     clock - c * ii) > cur;
 		  elig.safe_push (k);
@@ -453,7 +453,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	    for (unsigned q = 0; q < elig.length (); q++)
 	      if (take_bad || !ovf[q])
 		cand.safe_push (elig[q]);
-	    if (vstate != 0 && lvx_cms_vbss > 0 && cand.length () > 1)
+	    if (vstate != 0 && lms_cms_vbss > 0 && cand.length () > 1)
 	      {
 		int pmin = prio[cand[0] % n];
 		unsigned total = 0;
@@ -467,7 +467,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 		    unsigned excess = (unsigned) (prio[cand[q] % n] - pmin);
 		    unsigned den = 1;
 
-		    for (int g = 0; g < lvx_cms_vbss && den < (1u << 18); g++)
+		    for (int g = 0; g < lms_cms_vbss && den < (1u << 18); g++)
 		      den *= (excess + 1);
 		    unsigned v = (1u << 18) / den;
 
@@ -476,7 +476,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 		    wgt.safe_push (v);
 		    total += v;
 		  }
-		unsigned r = total ? lvx_cms_rnd (&vstate) % total : 0;
+		unsigned r = total ? lms_cms_rnd (&vstate) % total : 0;
 		unsigned pick = 0;
 
 		for (unsigned q = 0; q < wgt.length (); q++)
@@ -501,8 +501,8 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 		}
 	  }
 	  stall = 0;
-	  if (lvx_cms_clock_trace && dump_file && lvx_lms_probe)
-	    lvx_lms_dump (";; lvx cms:   CLOCKPICK ii=%d clock=%d elig=%u"
+	  if (lms_cms_clock_trace && dump_file && lms_probe)
+	    lms_dump (";; lvx cms:   CLOCKPICK ii=%d clock=%d elig=%u"
 			  " ok=%u forced=%d insn=%d\n", ii, clock,
 			  elig.length (), nok, take_bad ? 1 : 0, best % (int) n);
 	}
@@ -529,7 +529,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
       	 A release only ever delays a task that is already dependence-ready; it
       	 never removes it from the ready set, so the construction still
       	 terminates.  */
-      int earliest = lvx_cms_earliest_cycle (arcs, release, date, n, ncopy, ii,
+      int earliest = lms_cms_earliest_cycle (arcs, release, date, n, ncopy, ii,
 					     bi, bc);
       int when;
 
@@ -539,24 +539,24 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	 cell was admitted because its earliest is at or before CLOCK and CLOCK
 	 had room for it.  */
       when = clock;
-      lvx_lms_resources_add (&curcyc, seq[bi], when - bc * ii);
+      lms_resources_add (&curcyc, seq[bi], when - bc * ii);
       date[(unsigned) best] = when;
 
       /* ROLLING MRT: retire this task's previous instance, install the new
 	 one, and measure the distance to resource feasibility.  */
-      if (lvx_cms_rolling_mrt && ii > 0)
+      if (lms_cms_rolling_mrt && ii > 0)
 	{
 	  int row = ((when % ii) + ii) % ii;
 
 	  if (mrow[bi] >= 0)
-	    lvx_lms_resources_sub (&mrt[(unsigned) mrow[bi]], seq[bi],
+	    lms_resources_sub (&mrt[(unsigned) mrow[bi]], seq[bi],
 				   mwhen[bi]);
-	  lvx_lms_resources_add (&mrt[(unsigned) row], seq[bi], when - bc * ii);
+	  lms_resources_add (&mrt[(unsigned) row], seq[bi], when - bc * ii);
 	  mrow[bi] = row;
 	  mwhen[bi] = when - bc * ii;
 
 	  {
-	    unsigned v = lvx_lms_mrt_violations (mrt);
+	    unsigned v = lms_mrt_violations (mrt);
 	    bool full = true;
 
 	    for (unsigned i = 0; i < n && full; i++)
@@ -575,8 +575,8 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	       table describes a partial sigma.  */
 	    if (full && v == 0 && !mrt_saw_zero)
 	      mrt_saw_zero = true, mrt_first_zero = (unsigned) placed;
-	    if (lvx_cms_rolling_mrt > 1 && dump_file && lvx_lms_probe)
-	      lvx_lms_dump (";; lvx cms:   MRTROLL ii=%d step=%d insn=%u"
+	    if (lms_cms_rolling_mrt > 1 && dump_file && lms_probe)
+	      lms_dump (";; lvx cms:   MRTROLL ii=%d step=%d insn=%u"
 			    " row=%d viol=%u full=%d\n", ii, placed, bi, row,
 			    v, full ? 1 : 0);
 	  }
@@ -585,8 +585,8 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	 out monotone, which decides whether this construction could drive an
 	 automaton resource model -- one can be advanced but never reversed.
 	 Trace only; decides nothing.  */
-      if (lvx_cms_place_trace && dump_file && lvx_lms_probe)
-	lvx_lms_dump (";; lvx cms: PLACE ii=%d step=%d insn=%u copy=%d"
+      if (lms_cms_place_trace && dump_file && lms_probe)
+	lms_dump (";; lvx cms: PLACE ii=%d step=%d insn=%u copy=%d"
 		      " date=%d rdy=%d\n", ii, placed, bi, bc, when,
 		      ready_at[(unsigned) best]);
       placed++;
@@ -632,12 +632,12 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
       /* THE SPAN THIS CONSTRUCTION ACTUALLY REACHED, copy by copy.  SIGMA is
 	 returned only on success, so without this a failed pass would report
 	 nothing about how long its schedule was -- and that is the one
-	 quantity the MCRL window wants back (lvx_lms_dates_in_window's
+	 quantity the MCRL window wants back (lms_dates_in_window's
 	 MAKESPAN_FLOOR).  Recorded for every COMPLETE copy, so what survives
 	 is the last one, whether or not the projection ever verified.
 
 	 It is the span of the copy, first issue to last issue inclusive -- the
-	 same quantity lvx_lms_sigma_span computes on a schedule.  */
+	 same quantity lms_sigma_span computes on a schedule.  */
       if (span_out != NULL && (unsigned) placed % n == 0)
 	{
 	  int clo = -1, chi = -1;
@@ -668,7 +668,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 
 	     What convergence must establish is that the PROJECTION is a legal
 	     modulo schedule: every arc satisfied at distance omega, and the
-	     modulo reservation table fitting.  lvx_lms_verify computes exactly
+	     modulo reservation table fitting.  lms_verify computes exactly
 	     that from a candidate SIGMA, so it can be asked directly instead
 	     of waiting for a structural property that implies it.
 
@@ -697,17 +697,17 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 		auto_vec<int> cand;
 		for (unsigned i = 0; i < n; i++)
 		  cand.safe_push (date[(unsigned) bc * n + i] - bc * ii);
-		settled = lvx_lms_verify (seq, arcs, ii, cand, &guilty) == NULL;
+		settled = lms_verify (seq, arcs, ii, cand, &guilty) == NULL;
 	      }
 	  }
-	  if (settled && lvx_cms_rolling_mrt && dump_file && lvx_lms_probe)
-	    lvx_lms_dump (";; lvx cms: MRTFIT fn=%s ii=%d oracle_at=%d"
+	  if (settled && lms_cms_rolling_mrt && dump_file && lms_probe)
+	    lms_dump (";; lvx cms: MRTFIT fn=%s ii=%d oracle_at=%d"
 			  " mrt_zero_at=%s rises=%u falls=%u steps=%u\n",
 			  current_function_name (), ii, placed,
 			  mrt_saw_zero ? "yes" : "never", mrt_rises, mrt_falls,
 			  mrt_placed);
-	  if (mrt_saw_zero && dump_file && lvx_lms_probe && settled)
-	    lvx_lms_dump (";; lvx cms: MRTZERO fn=%s ii=%d first_zero=%u"
+	  if (mrt_saw_zero && dump_file && lms_probe && settled)
+	    lms_dump (";; lvx cms: MRTZERO fn=%s ii=%d first_zero=%u"
 			  " oracle=%d\n", current_function_name (), ii,
 			  mrt_first_zero, placed);
 	  if (settled)
@@ -731,7 +731,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
      Unlike the delay signal this one is attributed to INSTRUCTIONS and comes
      from an actual failure, which is what SWO's analysis phase assumes it has
      and what a cycle scheduler otherwise cannot give it.  */
-  if (culprit != NULL && lvx_cms_squeak != 0)
+  if (culprit != NULL && lms_cms_squeak != 0)
     {
       unsigned named = 0, total = 0;
       for (unsigned i = 0; i < n; i++)
@@ -740,8 +740,8 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 	  if (guilty[i] > 0)
 	    named++, total += guilty[i];
 	}
-      if (dump_file && lvx_lms_probe)
-	lvx_lms_dump (";; lvx cms: fn=%s II=%d SQUEAK named=%u/%u"
+      if (dump_file && lms_probe)
+	lms_dump (";; lvx cms: fn=%s II=%d SQUEAK named=%u/%u"
 		      " accusations=%u\n", current_function_name (), ii,
 		      named, n, total);
     }
@@ -752,7 +752,7 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
 
 
 /* THE MCRL DATES AT THIS II, SOLVED INSIDE A WINDOW BOUNDED BY MAKESPAN_FLOOR.
-   Shared by the seeding at the top of lvx_cms_swo_at_ii and by the per-pass
+   Shared by the seeding at the top of lms_cms_swo_at_ii and by the per-pass
    re-solve against a makespan the construction has since demonstrated, which
    is what -mcms-mcrl-feedback is.
 
@@ -760,8 +760,8 @@ lvx_cms_converge (const auto_vec<rtx_insn *> &seq,
    not solve -- both of which mean "no dates to offer", not an error.  */
 
 static bool
-lvx_cms_mcrl_dates_at (const auto_vec<rtx_insn *> &seq,
-		       const auto_vec<lvx_lms_arc> &arcs,
+lms_cms_mcrl_dates_at (const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<lms_arc> &arcs,
 		       const auto_vec<int> &tosink, int ii,
 		       int makespan_floor, auto_vec<int> &out,
 		       int *makespan_out = NULL,
@@ -774,15 +774,15 @@ lvx_cms_mcrl_dates_at (const auto_vec<rtx_insn *> &seq,
   HOST_WIDE_INT mcost = 0;
   unsigned nn, ne;
 
-  lvx_lms_dates_in_window (seq, arcs, nodates, tosink, ii, &wfirst, &wmake,
+  lms_dates_in_window (seq, arcs, nodates, tosink, ii, &wfirst, &wmake,
 			   &wempty, &es, &ls, makespan_floor);
   if (makespan_out)
     *makespan_out = wmake;
   if (wempty || es.length () != n || ls.length () != n)
     return false;
-  if (lvx_lms_mcrl_dates (seq, arcs, es, ls, ii, md, &mcost, &nn, &ne,
+  if (lms_mcrl_dates (seq, arcs, es, ls, ii, md, &mcost, &nn, &ne,
 			  binding_out)
-      != LVX_NETWORK_SOLVED
+      != LMS_NETWORK_SOLVED
       || md.length () != n)
     return false;
   out.truncate (0);
@@ -796,7 +796,7 @@ lvx_cms_mcrl_dates_at (const auto_vec<rtx_insn *> &seq,
 /* SQUEAKY WHEEL OPTIMIZATION at a fixed II, after Joslin and Clements, JAIR
    1999: Construct, Analyze, Prioritize, and go round again.
 
-   The construction is the greedy list scheduler of lvx_cms_converge, which
+   The construction is the greedy list scheduler of lms_cms_converge, which
    does not backtrack -- that is the point.  SWO does not search within one
    construction; it changes the PARAMETERS the next construction reads, so each
    pass is as cheap as the first and the whole cycle is linear in the budget.
@@ -824,7 +824,7 @@ lvx_cms_mcrl_dates_at (const auto_vec<rtx_insn *> &seq,
        frees the early slots the blamed tasks were denied.
 
    Slack comes from a backward pass over the intra-iteration arcs against the
-   dependence-only makespan (lvx_lms_path_metrics): a task whose latest start
+   dependence-only makespan (lms_path_metrics): a task whose latest start
    exceeds its earliest has room to be delayed for free.
 
    Returns true with SIGMA set when a construction both converged and verified.
@@ -832,8 +832,8 @@ lvx_cms_mcrl_dates_at (const auto_vec<rtx_insn *> &seq,
    II + 1 instead.  */
 
 bool
-lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
-		   const auto_vec<lvx_lms_arc> &arcs,
+lms_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
+		   const auto_vec<lms_arc> &arcs,
 		   const auto_vec<int> &height,
 		   int ii, int delta, auto_vec<int> &sigma,
 		   int budget, int *passes, const char **last_bad,
@@ -844,14 +844,14 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
   /* -1 means `whatever the option says'; the gate below passes an explicit
      setting so it can try a II both ways.  */
   if (mcrl_release < 0)
-    mcrl_release = lvx_cms_mcrl_release;
+    mcrl_release = lms_cms_mcrl_release;
   unsigned n = seq.length ();
   auto_vec<int> prio, release, blame, culprit, cumulative, tosink, slack, base;
   prio.safe_grow_cleared (n);
   release.safe_grow_cleared (n);
   cumulative.safe_grow_cleared (n);
   base.safe_grow_cleared (n);
-  lvx_lms_path_metrics (seq, arcs, height, tosink, slack);
+  lms_path_metrics (seq, arcs, height, tosink, slack);
 
   /* THE MCRL DATES AS THE FIRST RELEASE DATES.
 
@@ -882,7 +882,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
      first call, and feeding one back rarely changes the MCRL optimum, so
      nothing is lost by it.  */
   auto_vec<int> mcrl;
-  if (mcrl_release && lvx_cms_mcrl_dates_at (seq, arcs, tosink, ii, 0, mcrl))
+  if (mcrl_release && lms_cms_mcrl_dates_at (seq, arcs, tosink, ii, 0, mcrl))
     /* As release FLOORS, when asked for.  */
     for (unsigned i = 0; i < n; i++)
       release[i] = mcrl[i];
@@ -928,13 +928,13 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 
 		 FROM THE ISSUE SPAN, NOT THE LATENCY-INCLUSIVE MAKESPAN.
 		 nstages is ceil (span / II) with span the first issue to the
-		 last issue inclusive, so dividing lvx_lms_path_metrics'
+		 last issue inclusive, so dividing lms_path_metrics'
 		 acyclic makespan, `max (height + latency)', by II would let a
 		 last instruction of latency above one inflate the count and
-		 push the floor past the last stage.  lvx_lms_sigma_span is
+		 push the floor past the last stage.  lms_sigma_span is
 		 that span, and works on HEIGHT exactly as it works on a
 		 schedule.  */
-	      int stages = (lvx_lms_sigma_span (height) + ii - 1) / ii;
+	      int stages = (lms_sigma_span (height) + ii - 1) / ii;
 	      branch_floor = MAX (stages - 1, 0) * ii;
 	    }
 	  if (branch_floor < 0)
@@ -960,7 +960,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
         body branches, since slack accounts for the path on BOTH sides of a
         node.  */
   for (unsigned i = 0; i < n; i++)
-    switch (lvx_cms_priority)
+    switch (lms_cms_priority)
       {
       case 1:  base[i] = -tosink[i]; break;
       case 2:  base[i] = slack[i];   break;
@@ -970,7 +970,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	 lives entirely in the release FLOORS.  */
 	/* Nor is `latest start first' (Dehnert's remedy of placing definitions
 	   close to their uses) a priority of its own: ALAP is
-	   makespan - tosink (see lvx_lms_path_metrics, where
+	   makespan - tosink (see lms_path_metrics, where
 	   slack = makespan - tosink - asap and asap is HEIGHT), so ordering by
 	   height + slack is ordering by -tosink, which is case 1.  */
       default: base[i] = height[i];  break;
@@ -994,18 +994,18 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
      whose r2 (i, t) = |desc (i, t)| / k_t is a whole-cone measure; a longest
      weighted path is the O(arcs) proxy for it and matches the traversal
      already here.  */
-  if (lvx_cms_rwc > 0)
+  if (lms_cms_rwc > 0)
     {
       struct lvx_sched_resources dem;
       auto_vec<int> own, rwc;
 
       memset (&dem, 0, sizeof (dem));
       for (unsigned i = 0; i < n; i++)
-	lvx_lms_resources_add (&dem, seq[i]);
+	lms_resources_add (&dem, seq[i]);
       own.safe_grow_cleared (n);
       rwc.safe_grow_cleared (n);
       for (unsigned i = 0; i < n; i++)
-	own[i] = rwc[i] = lvx_cms_rwc_weight (seq[i], &dem, ii);
+	own[i] = rwc[i] = lms_cms_rwc_weight (seq[i], &dem, ii);
       for (unsigned round = 0; round < 2; round++)
 	for (int i = (int) n - 1; i >= 0; i--)
 	  for (unsigned a = 0; a < arcs.length (); a++)
@@ -1017,10 +1017,10 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 		  rwc[i] = cand;
 	      }
       for (unsigned i = 0; i < n; i++)
-	base[i] -= (lvx_cms_rwc * rwc[i]) / 256;
-      if (lvx_cms_rwc_probe && dump_file && lvx_lms_probe)
+	base[i] -= (lms_cms_rwc * rwc[i]) / 256;
+      if (lms_cms_rwc_probe && dump_file && lms_probe)
 	for (unsigned i = 0; i < n; i++)
-	  lvx_lms_dump (";; lvx cms:   RWC ii=%d insn=%u own=%d chain=%d"
+	  lms_dump (";; lvx cms:   RWC ii=%d insn=%u own=%d chain=%d"
 			" tosink=%d base=%d\n", ii, i, own[i], rwc[i],
 			tosink[i], base[i]);
     }
@@ -1050,7 +1050,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
      schedule directly, whereas delaying a task OFF it frees issue slots for
      free.  So hold exactly the off-recurrence tasks.
 
-     CRIT comes from lvx_lms_bounds, which already computes the critical
+     CRIT comes from lms_bounds, which already computes the critical
      circuit for the RecMII bound and reports it in the `RecMII circuit' dump.
      When it is unavailable the set is empty, so policy 6 degenerates to policy
      4 -- hold everything with slack -- which is the right fallback: an unknown
@@ -1058,7 +1058,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
   auto_vec<bool> oncrit;
   oncrit.safe_grow_cleared (n);
   unsigned ncrit = 0;
-  /* CRIT HOLDS ARC INDICES, NOT TASK INDICES.  lvx_lms_bounds maps the PLC
+  /* CRIT HOLDS ARC INDICES, NOT TASK INDICES.  lms_bounds maps the PLC
      critical circuit back onto ARCS -- PLC arc N + J is ARCS[J], and a root
      arc, which cannot be part of a circuit, maps to -1 -- so an entry is an
      index into ARCS and a task is ON the recurrence when it is an ENDPOINT of
@@ -1095,8 +1095,8 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
   bool fb_binding = true;
   auto_vec<int> fb_dates;
 
-  if (dump_file && lvx_lms_probe && lvx_cms_release_policy == 6)
-    lvx_lms_dump (";; lvx cms: ONCRIT ii=%d n=%u oncrit=%u holdable=%u\n",
+  if (dump_file && lms_probe && lms_cms_release_policy == 6)
+    lms_dump (";; lvx cms: ONCRIT ii=%d n=%u oncrit=%u holdable=%u\n",
 		  ii, n, ncrit, n - ncrit);
 
   for (int pass = 0; pass < budget; pass++)
@@ -1124,21 +1124,21 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	 and the draw chooses HOW LONG.  Seeded from the loop's shape and the
 	 pass, like VBSS.  */
       unsigned rstate = 0;
-      if (lvx_cms_release_rand > 0 && pass > 0)
+      if (lms_cms_release_rand > 0 && pass > 0)
 	{
 	  rstate = 0x7f4a7c15u ^ (n * 0x9e3779b9u)
 		   ^ ((unsigned) ii * 0x85ebca6bu)
 		   ^ ((unsigned) pass * 0xc2b2ae35u)
-		   ^ ((unsigned) lvx_cms_vbss_seed * 27644437u);
+		   ^ ((unsigned) lms_cms_vbss_seed * 27644437u);
 	  if (rstate == 0)
 	    rstate = 0x7f4a7c15u;
 	}
       unsigned vseed = 0;
-      if (lvx_cms_vbss > 0 && pass > 0)
+      if (lms_cms_vbss > 0 && pass > 0)
 	{
 	  vseed = 0x9e3779b9u ^ (n * 2654435761u)
 		  ^ ((unsigned) ii * 40503u) ^ ((unsigned) pass * 2246822519u)
-		  ^ ((unsigned) lvx_cms_vbss_seed * 0x85ebca6bu);
+		  ^ ((unsigned) lms_cms_vbss_seed * 0x85ebca6bu);
 	  if (vseed == 0)
 	    vseed = 0x9e3779b9u;
 	}
@@ -1146,7 +1146,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	 construction's span is exactly what the window wants back.  Hence the
 	 result is taken first and tested after.  */
       int pass_span = -1;
-      bool converged = lvx_cms_converge (seq, arcs, prio, release, ii, delta,
+      bool converged = lms_cms_converge (seq, arcs, prio, release, ii, delta,
 					 sigma, &blame, &culprit, vseed,
 					 &pass_span);
       if (pass_span > 0)
@@ -1160,18 +1160,18 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	  /* ACCEPTANCE IS LMS'S, NOT THE ENGINE'S.  Verifying and colouring
 	     are what any engine must be judged by, so they are one call here
 	     and the same call elsewhere.  */
-	  const char *bad = lvx_lms_accept_p (seq, arcs, ii, sigma, livein,
+	  const char *bad = lms_accept_p (seq, arcs, ii, sigma, livein,
 					      &blame, &culprit);
 	  if (!bad)
 	    {
-	      if (!lvx_cms_best_of_n)
+	      if (!lms_cms_best_of_n)
 		{
 		  return true;
 		}
 	      /* Keep the shortest local schedule seen, and carry on
 		 spending the budget.  SIGMA is overwritten by every later
 		 construction, so the winner has to be copied out.  */
-	      int sp = lvx_lms_sigma_span (sigma);
+	      int sp = lms_sigma_span (sigma);
 	      if (!have_best || sp < bestspan)
 		{
 		  bestspan = sp;
@@ -1180,8 +1180,8 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 		  for (unsigned q = 0; q < sigma.length (); q++)
 		    bestsig.safe_push (sigma[q]);
 		}
-	      if (dump_file && lvx_lms_probe)
-		lvx_lms_dump (";; lvx cms: BESTOFN ii=%d pass=%d span=%d"
+	      if (dump_file && lms_probe)
+		lms_dump (";; lvx cms: BESTOFN ii=%d pass=%d span=%d"
 			      " best=%d\n", ii, pass, sp, bestspan);
 	    }
 	  else
@@ -1202,7 +1202,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	     sampling a fresh draw differs at identical parameters, so with
 	     selection enabled the search must continue.  Without this, a loop
 	     that never squeaks takes exactly one draw whatever the budget.  */
-	  if (!(lvx_cms_best_of_n && lvx_cms_vbss > 0))
+	  if (!(lms_cms_best_of_n && lms_cms_vbss > 0))
 	    {
 	      /* BREAK rather than RETURN FALSE: a recorded best is a success,
 		 and this exit means `no more worth sampling', not `failed'.
@@ -1265,7 +1265,7 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
       for (unsigned i = 0; i < n; i++)
 	{
 	  bool move = false;
-	  switch (lvx_cms_release_policy)
+	  switch (lms_cms_release_policy)
 	    {
 	    case 0:  move = false; break;
 	    case 5:
@@ -1341,9 +1341,9 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	     named task with slack moves whatever its blame; at squeak=2 the
 	     oracle REPLACES the arm, and the only tasks that move are the ones
 	     a failed projection actually accused.  */
-	  if (lvx_cms_squeak == 1 && culprit[i] > 0 && slack[i] > 0)
+	  if (lms_cms_squeak == 1 && culprit[i] > 0 && slack[i] > 0)
 	    move = true;
-	  else if (lvx_cms_squeak == 2 && lvx_cms_release_policy != 0)
+	  else if (lms_cms_squeak == 2 && lms_cms_release_policy != 0)
 	    move = (culprit[i] > 0 && slack[i] > 0);
 	  /* Its ALAP when moved.  When not moved, back to the MCRL date under
 	     the persistent-base reading and to nothing under the pass-0 one. */
@@ -1355,24 +1355,24 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	     legal outcome and means this pass declines to delay it, which is
 	     what makes the search cover both schedule classes rather than
 	     replacing one restriction with another.  */
-	  if (rstate != 0 && lvx_cms_release_rand > 0 && slack[i] > 0)
+	  if (rstate != 0 && lms_cms_release_rand > 0 && slack[i] > 0)
 	    {
 	      unsigned span = (unsigned) slack[i] + 1;
-	      unsigned draw = lvx_cms_rnd (&rstate) % span;
-	      if (lvx_cms_release_rand >= 2)
+	      unsigned draw = lms_cms_rnd (&rstate) % span;
+	      if (lms_cms_release_rand >= 2)
 		{
 		  /* Biased towards the ALAP: the best deterministic policy is
 		     `every slack task to its ALAP' (release policy 4), so the
 		     draw should sit near that end and sample away from it, not
 		     around the middle.  */
-		  unsigned d2 = lvx_cms_rnd (&rstate) % span;
+		  unsigned d2 = lms_cms_rnd (&rstate) % span;
 		  if (d2 > draw)
 		    draw = d2;
 		}
 	      amount = (int) draw;
 	      goto grade_done;
 	    }
-	  switch (lvx_cms_release_grade)
+	  switch (lms_cms_release_grade)
 	    {
 	    /* Half the slack: a partial move carrying no magnitude.  */
 	    case 1: amount = (slack[i] + 1) / 2; break;
@@ -1402,8 +1402,8 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	 the next construction is then identical and SWO spins.  Reported
 	 because it is the question that decides whether the signal is useful
 	 or merely correct.  */
-      if (dump_file && lvx_lms_probe && lvx_cms_squeak != 0 && sqk_named)
-	lvx_lms_dump (";; lvx cms: fn=%s II=%d SQUEAK pass=%d named=%u"
+      if (dump_file && lms_probe && lms_cms_squeak != 0 && sqk_named)
+	lms_dump (";; lvx cms: fn=%s II=%d SQUEAK pass=%d named=%u"
 		      " movable=%u\n", current_function_name (), ii, pass,
 		      sqk_named, sqk_movable);
 
@@ -1429,9 +1429,9 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	 its own, and mixing them with the policy's would measure two
 	 mechanisms at once -- the same reason the top-of-function seeding is
 	 kept separate.  The branch pin below still wins, being structural.  */
-      if (lvx_cms_mcrl_feedback)
+      if (lms_cms_mcrl_feedback)
 	{
-	  int fb = (lvx_cms_mcrl_feedback == 2) ? fb_best : fb_last;
+	  int fb = (lms_cms_mcrl_feedback == 2) ? fb_best : fb_last;
 	  int fbmake = 0;
 	  HOST_WIDE_INT fbcost = 0;
 	  /* THE TWO EXACT SHORT-CIRCUITS, asked before the flow is built.
@@ -1444,13 +1444,13 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 			   || (!fb_binding && fb > fb_solved_for)));
 
 	  if (!skip && fb > 0
-	      && lvx_cms_mcrl_dates_at (seq, arcs, tosink, ii, fb, fb_dates,
+	      && lms_cms_mcrl_dates_at (seq, arcs, tosink, ii, fb, fb_dates,
 					&fbmake, &fbcost, &fb_binding))
 	    fb_solved_for = fb;
 	  else if (!skip)
 	    {
-	      if (dump_file && lvx_lms_probe)
-		lvx_lms_dump (";; lvx cms: fn=%s II=%d MCRLFB pass=%d span=%d"
+	      if (dump_file && lms_probe)
+		lms_dump (";; lvx cms: fn=%s II=%d MCRLFB pass=%d span=%d"
 			      " declined\n", current_function_name (), ii,
 			      pass, fb);
 	      goto no_feedback;
@@ -1465,8 +1465,8 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 		  moved++;
 		release[i] = fb_dates[i];
 	      }
-	    if (dump_file && lvx_lms_probe)
-	      lvx_lms_dump (";; lvx cms: fn=%s II=%d MCRLFB pass=%d span=%d"
+	    if (dump_file && lms_probe)
+	      lms_dump (";; lvx cms: fn=%s II=%d MCRLFB pass=%d span=%d"
 			    " window=%d cost=" HOST_WIDE_INT_PRINT_DEC
 			    " moved=%u/%u%s\n", current_function_name (), ii,
 			    pass, fb, fbmake, fbcost, moved, n,
@@ -1507,57 +1507,57 @@ lvx_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
    and nothing else, which is what makes a second engine comparable with this
    one.  */
 
-struct lvx_cms_state
+struct lms_cms_state
 {
-  const struct lvx_lms_problem *p;
+  const struct lms_problem *p;
   auto_vec<int> tosink, slack;	/* per-loop, independent of II */
   int budget;
 };
 
 static void *
-lvx_cms_prepare (const struct lvx_lms_problem *p)
+lms_cms_prepare (const struct lms_problem *p)
 {
-  struct lvx_cms_state *st = new lvx_cms_state;
+  struct lms_cms_state *st = new lms_cms_state;
 
   st->p = p;
-  st->budget = MAX (1, lvx_cms_swo_budget);
-  lvx_lms_path_metrics (*p->seq, *p->arcs, *p->height, st->tosink, st->slack);
+  st->budget = MAX (1, lms_cms_swo_budget);
+  lms_path_metrics (*p->seq, *p->arcs, *p->height, st->tosink, st->slack);
   return st;
 }
 
 static void
-lvx_cms_finish (void *state)
+lms_cms_finish (void *state)
 {
-  delete (struct lvx_cms_state *) state;
+  delete (struct lms_cms_state *) state;
 }
 
 static bool
-lvx_cms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
+lms_cms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
 			const char **why, int *passes)
 {
-  struct lvx_cms_state *st = (struct lvx_cms_state *) state;
-  const struct lvx_lms_problem *p = st->p;
+  struct lms_cms_state *st = (struct lms_cms_state *) state;
+  const struct lms_problem *p = st->p;
   /* The branch pin can raise II -- it is a release floor, so it cannot make
      the problem infeasible, but it can make THIS II infeasible and push the
      search on.  It pays on far more loops than it costs, so branch-stage
      policy 3 takes the pin only where it is free: try the II pinned, and
      before giving up on it, try it again unpinned.  II is never lost and the
      epilogue saving is taken wherever it costs nothing.  */
-  int pin = lvx_cms_branch_stage;
+  int pin = lms_cms_branch_stage;
   bool found = false;
   int arm = 0;
 
-  /* The un-seeded attempt -- un-seeded by DEFAULT, since lvx_cms_mcrl_release
+  /* The un-seeded attempt -- un-seeded by DEFAULT, since lms_cms_mcrl_release
      is 0 unless asked for.  It must be passed the option's value and not a
      literal 0, or `-mcms-mcrl-release=' is dead.  */
-  if (lvx_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta, sigma,
+  if (lms_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta, sigma,
 			 st->budget, passes, why, pin == 3 ? 1 : pin,
-			 lvx_cms_mcrl_release, p->livein, p->crit))
+			 lms_cms_mcrl_release, p->livein, p->crit))
     found = true;
   else if (pin == 3
-	   && lvx_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta,
+	   && lms_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta,
 				 sigma, st->budget, passes, why, 0,
-				 lvx_cms_mcrl_release, p->livein, p->crit))
+				 lms_cms_mcrl_release, p->livein, p->crit))
     found = true;
   /* ARM A.  MCRL release dates reduce register pressure and recover the
      dependence-only makespan on the loops that overshoot it most, but applied
@@ -1574,8 +1574,8 @@ lvx_cms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
      in acceptance the same loop takes a larger II and stays colourable.  That
      is why -mlms-regalloc-feasible defaults ON: the two are one mechanism, and
      the gate is what pays back most of what the colouring costs in II.  */
-  else if (lvx_cms_mcrl_gate
-	   && lvx_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta,
+  else if (lms_cms_mcrl_gate
+	   && lms_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta,
 				 sigma, st->budget, passes, why,
 				 pin == 3 ? 1 : pin, 2, p->livein, p->crit))
     found = true, arm = 1;
@@ -1586,24 +1586,24 @@ lvx_cms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
      are the deep pipelines whose stage count is what the expansion pays for.
      The first arm cannot see this case because here the un-seeded construction
      SUCCEEDS.  */
-  if (found && lvx_cms_mcrl_gate && arm == 0 && !lvx_cms_mcrl_release)
+  if (found && lms_cms_mcrl_gate && arm == 0 && !lms_cms_mcrl_release)
     {
       auto_vec<int> nodates;
       int wfirst = -1, wmake = 0, wempty = 0;
 
-      lvx_lms_dates_in_window (*p->seq, *p->arcs, nodates, st->tosink, ii,
+      lms_dates_in_window (*p->seq, *p->arcs, nodates, st->tosink, ii,
 			       &wfirst, &wmake, &wempty);
-      int have = lvx_lms_sigma_span (sigma);
+      int have = lms_sigma_span (sigma);
       if (wmake > 0 && have > wmake)
 	{
 	  auto_vec<int> alt;
 	  int p2 = 0;
 	  const char *b2 = NULL;
 
-	  if (lvx_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta,
+	  if (lms_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta,
 				 alt, st->budget, &p2, &b2,
 				 pin == 3 ? 1 : pin, 2, p->livein, p->crit)
-	      && lvx_lms_sigma_span (alt) < have)
+	      && lms_sigma_span (alt) < have)
 	    {
 	      sigma.truncate (0);
 	      for (unsigned i = 0; i < alt.length (); i++)
@@ -1616,6 +1616,6 @@ lvx_cms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
   return found;
 }
 
-const struct lvx_lms_engine lvx_cms_engine = {
-  "cms", lvx_cms_prepare, lvx_cms_schedule_at_ii, lvx_cms_finish
+const struct lms_engine lms_cms_engine = {
+  "cms", lms_cms_prepare, lms_cms_schedule_at_ii, lms_cms_finish
 };

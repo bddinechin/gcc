@@ -40,8 +40,8 @@ along with GCC; see the file COPYING3.  If not see
    the period leaves every potential valid as a function of it and costs no
    recomputation of the spanning tree.  */
 
-#ifndef GCC_LVX_PLC_H
-#define GCC_LVX_PLC_H
+#ifndef GCC_LMS_PLC_H
+#define GCC_LMS_PLC_H
 
 /* An arc length or node potential as an affine function of the period,
    MU + LAMBDA * NU.  An arc's NU is -OMEGA; a potential's is the negated sum
@@ -71,23 +71,23 @@ lvx_affine_sub (const lvx_affine_period &a, const lvx_affine_period &b)
 
 /* What a solve concluded.  */
 
-enum lvx_plc_result
+enum lms_plc_result
 {
   /* A period and potentials were found.  */
-  LVX_PLC_SOLVED,
+  LMS_PLC_SOLVED,
   /* A positive circuit carrying no distance: no period makes it feasible,
      which means a dependence cycle inside one iteration.  */
-  LVX_PLC_INFEASIBLE_CIRCUIT,
+  LMS_PLC_INFEASIBLE_CIRCUIT,
   /* Some node is not reachable from the root along zero-distance arcs.  */
-  LVX_PLC_UNREACHABLE,
+  LMS_PLC_UNREACHABLE,
   /* The iteration bound was hit; report rather than loop.  */
-  LVX_PLC_ITERATION_LIMIT
+  LMS_PLC_ITERATION_LIMIT
 };
 
-class lvx_plc
+class lms_plc
 {
 public:
-  lvx_plc () : m_lambda (1) {}
+  lms_plc () : m_lambda (1) {}
 
   /* Add a node and return its index.  The first added is the root, whose
      potential is pinned to zero and from which every other node must be
@@ -101,7 +101,7 @@ public:
   /* Raise the period until no circuit is positive, maintaining the earliest
      potentials throughout.  LAMBDA_LOWER_BOUND seeds it, and should be
      ResMII when one is known.  */
-  enum lvx_plc_result solve (HOST_WIDE_INT lambda_lower_bound = 1);
+  enum lms_plc_result solve (HOST_WIDE_INT lambda_lower_bound = 1);
 
   HOST_WIDE_INT period (void) const { return m_lambda; }
 
@@ -187,4 +187,4 @@ private:
   HOST_WIDE_INT m_lambda;
 };
 
-#endif /* GCC_LVX_PLC_H */
+#endif /* GCC_LMS_PLC_H */

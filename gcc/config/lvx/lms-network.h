@@ -18,7 +18,7 @@ along with GCC; see the file COPYING3.  If not see
 <http://www.gnu.org/licenses/>.  */
 
 /* The other half of Dupont de Dinechin, "Parametric Computation of Margins
-   and of Minimum Cumulative Register Lifetime Dates", LCPC 1996.  lvx-plc.cc
+   and of Minimum Cumulative Register Lifetime Dates", LCPC 1996.  lms-plc.cc
    implements the margins half -- parametric label correcting over the
    bi-valued graph, giving RecMII and the earliest potentials.  This file
    implements the MCRL half.
@@ -69,20 +69,20 @@ along with GCC; see the file COPYING3.  If not see
    fragmentation.  Weighting the sum by nregs makes it count registers rather
    than values, which is right, but a weighted sum is still not a maximum.  */
 
-#ifndef GCC_LVX_NETWORK_H
-#define GCC_LVX_NETWORK_H
+#ifndef GCC_LMS_NETWORK_H
+#define GCC_LMS_NETWORK_H
 
 /* What a solve concluded.  */
-enum lvx_network_result
+enum lms_network_result
 {
   /* An optimal flow was found.  */
-  LVX_NETWORK_SOLVED,
+  LMS_NETWORK_SOLVED,
   /* The requirements cannot be met by the arc capacities.  */
-  LVX_NETWORK_INFEASIBLE,
+  LMS_NETWORK_INFEASIBLE,
   /* A negative-cost circuit of unbounded capacity: no finite optimum.  */
-  LVX_NETWORK_UNBOUNDED,
+  LMS_NETWORK_UNBOUNDED,
   /* The iteration bound was hit; report rather than loop.  */
-  LVX_NETWORK_ITERATION_LIMIT
+  LMS_NETWORK_ITERATION_LIMIT
 };
 
 /* A minimum-cost flow instance.  Nodes carry a REQUIREMENT, positive where
@@ -90,10 +90,10 @@ enum lvx_network_result
    tuple adjustment above writes: a producer of an N-register tuple supplies N.
    Arcs carry a capacity and a cost per unit.  */
 
-class lvx_network
+class lms_network
 {
 public:
-  lvx_network () : m_total_supply (0) {}
+  lms_network () : m_total_supply (0) {}
 
   /* Add a node with the given flow requirement and return its index.
      Positive supplies, negative consumes.  */
@@ -111,9 +111,9 @@ public:
   unsigned node_count (void) const { return m_nodes.length (); }
   unsigned arc_count (void) const { return m_arcs.length (); }
 
-  /* Solve.  On LVX_NETWORK_SOLVED, flow () and potential () are meaningful
+  /* Solve.  On LMS_NETWORK_SOLVED, flow () and potential () are meaningful
      and cost () is the optimum.  */
-  enum lvx_network_result solve (void);
+  enum lms_network_result solve (void);
 
   HOST_WIDE_INT flow (unsigned arc) const { return m_arcs[arc].flow; }
 
@@ -163,8 +163,8 @@ private:
 
 #if CHECKING_P
 namespace selftest {
-extern void lvx_network_cc_tests (void);
+extern void lms_network_cc_tests (void);
 }
 #endif
 
-#endif /* GCC_LVX_NETWORK_H */
+#endif /* GCC_LMS_NETWORK_H */

@@ -94,249 +94,249 @@ Rename registers through inner superblock loops before EBB scheduling, so succes
 
 
 mlms-probe
-Target Var(lvx_lms_probe) Init(0) Optimization
+Target Var(lms_probe) Init(0) Optimization
 Dump the software pipeliner's probe report for each inner loop it considers.
 
 mlms-probe-flow
-Target Var(lvx_lms_probe_flow) Init(0) Optimization
+Target Var(lms_probe_flow) Init(0) Optimization
 Check the emitted dataflow against the plan: for each emitted use, whether the register it reads holds the live range the plan assigned it.  Walks bundles rather than insns, because inside a bundle every source is read before any result is written -- the property a same-cycle WAR relies on and GCC's sequential insn stream cannot express.
 
 mlms-probe-groups
-Target Var(lvx_lms_probe_groups) Init(0) Optimization
-Report every same-group write/read pair that landed in different bundles, including the ones lvx_lms_group_check's key filter skips as read-after-write; that filter assumes a reader later in program order wants the writer's value, which is false when a third insn writes the same register after renaming.  The reports go to the RTL dump.
+Target Var(lms_probe_groups) Init(0) Optimization
+Report every same-group write/read pair that landed in different bundles, including the ones lms_group_check's key filter skips as read-after-write; that filter assumes a reader later in program order wants the writer's value, which is false when a third insn writes the same register after renaming.  The reports go to the RTL dump.
 
 mlms-probe-cfg
-Target Var(lvx_lms_probe_cfg) Init(0) Optimization
+Target Var(lms_probe_cfg) Init(0) Optimization
 Dump every block's successors, by edge kind and with verify_flow_info's own branch-edge count, around the hardware-loop mapping.  Needs a dump file (-fdump-rtl-mach).
 
 mcms-release=
-Target RejectNegative Joined UInteger Var(lvx_cms_release_policy) Init(1) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_release_policy) Init(1) Optimization
 -mcms-release=N	SWO release-date policy: 0 none, 1 every unblamed task with slack to its ALAP, 2 only culprits of resource contention, 4 every task with slack, 5 Huff's stretchable-side decision, which releases an operation only when it has more values to stretch forward than backward, 6 every task with slack that is NOT on the critical recurrence.
 
 mlms-split-wide=
-Target RejectNegative Joined UInteger Var(lvx_lms_split_wide) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_split_wide) Init(0) Optimization
 -mlms-split-wide=N	How a lifetime-splitting copy of a value wider than one register is costed: 0 one COPYD per register (TINY each), 1 prefer CATDQ (one per 128 bits, costing a LITE and a TINY).
 
 mlms-load-latency=
-Target RejectNegative Joined UInteger Var(lvx_lms_load_latency) Init(15) Optimization
+Target RejectNegative Joined UInteger Var(lms_load_latency) Init(15) Optimization
 -mlms-load-latency=N	Charge every load N cycles of latency instead of what the machine description gives; 0 uses the description.  The default of 15 is the uncached variant's latency, the regime the schedule is designed for.
 
 mlms-regalloc-feasible
-Target Var(lvx_lms_regalloc_feasible) Init(1) Optimization
+Target Var(lms_regalloc_feasible) Init(1) Optimization
 Reject an initiation interval whose modulo kernel cannot be register allocated, making colourability a feasibility test inside the II search rather than a property discovered afterwards.
 
 mlms-stage-sched
-Target Var(lvx_lms_stage_sched) Init(0) Optimization
+Target Var(lms_stage_sched) Init(0) Optimization
 After a modulo schedule converges, shift operations by whole multiples of the initiation interval to shorten live ranges, which changes the stage but not the modulo cycle and so cannot affect resources or the initiation interval (Eichenberger's skip factors).
 
 mlms-ii-bias=
-Target RejectNegative Joined UInteger Var(lvx_lms_ii_bias) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_ii_bias) Init(0) Optimization
 -mlms-ii-bias=N	Start the initiation-interval search N cycles above the lower bound, to compare schedulers at an II neither of them would have chosen.
 
 mcms-branch-stage=
-Target RejectNegative Joined UInteger Var(lvx_cms_branch_stage) Init(3) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_branch_stage) Init(3) Optimization
 -mcms-branch-stage=N	Release-date floor for the loop-back branch, to push it into the last stage and so remove the partial epilogues an early prologue exit needs: 0 none, 1 its ALAP, 2 the last stage of the dependence-only makespan, 3 as 1 but retried unpinned at the same II so the pin never costs II.
 
 mcms-priority=
-Target RejectNegative Joined UInteger Var(lvx_cms_priority) Init(1) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_priority) Init(1) Optimization
 -mcms-priority=N	List-scheduling priority: 0 longest path from source (ASAP), 1 longest path to sink (default), 2 lowest slack first.
 
 mcms-swo-budget=
-Target RejectNegative Joined UInteger Var(lvx_cms_swo_budget) Init(4) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_swo_budget) Init(4) Optimization
 -mcms-swo-budget=N	Allow N squeaky-wheel passes at each candidate initiation interval before trying the next.  One is a single greedy construction with no squeaky-wheel iteration.
 
 mlms-inductive-relaxation
-Target Var(lvx_lms_inductive_relaxation) Init(0) Optimization
+Target Var(lms_inductive_relaxation) Init(0) Optimization
 Drop scheduling arcs from a simple induction's definition to its uses as a base+displacement base, as if code generation adjusted the displacements; measurement only, since it does not, and rejected without -mlms-probe.
 
 mlms-stride-test
-Target Var(lvx_lms_stride_test) Init(1) Optimization
+Target Var(lms_stride_test) Init(1) Optimization
 Disprove cross-iteration memory dependences whose addresses are affine in the iteration number with a common stride.
 
 mlms-max-insns=
-Target RejectNegative Joined UInteger Var(lvx_lms_max_insns) Init(256) Optimization
+Target RejectNegative Joined UInteger Var(lms_max_insns) Init(256) Optimization
 -mlms-max-insns=N	Do not consider an inner loop with more than N instructions for modulo scheduling.
 
 mlms-pin-tainted-loads
-Target Var(lvx_lms_pin_tainted_loads) Init(1) Optimization
+Target Var(lms_pin_tainted_loads) Init(1) Optimization
 Guard a load whose result reaches a non-speculatable consumer exactly as a store is guarded, instead of letting it cross a conditional branch.  A dismissible load suppresses the fault, not the garbage value, so an instruction consuming a speculated result must itself be speculatable, which a conditional branch and a store are not; the taint is transitive through speculatable consumers, so a load feeding an add feeding a branch is pinned too.  -mno-lms-pin-tainted-loads lets every load cross, which is unsound and exists only so its cost can be measured: pinning a load that feeds its own loop's exit test, as a search loop does, may raise II or decline the loop.
 
 mlms-taint-through-stores
-Target Var(lvx_lms_taint_through_stores) Init(1) Optimization
+Target Var(lms_taint_through_stores) Init(1) Optimization
 Let a store or a volatile reference taint the loads feeding it, as a branch does.  A store is already pinned below its guarding branch and never executes speculatively -- if the next iteration exists the speculated load read the right address and the store commits the right value, and if it does not, that iteration's store never runs -- so tainting through a store is redundant, and -mno-lms-taint-through-stores drops it.  Branches, calls, non-dismissible loads (whose address a speculated value can fault) and trapping FP keep tainting either way.  On by default because the exemption recovers almost nothing and costs a few deep pipelines.
 
 mlms-force-speculative-loads
-Target Var(lvx_lms_force_spec_loads) Init(0) Optimization
+Target Var(lms_force_spec_loads) Init(0) Optimization
 Emit loop-variant-address loads in pipelined inner loops as their dismissible variant.
 
 mlms-free-doloop-end
-Target Var(lvx_lms_free_doloop_end) Init(0) Optimization
+Target Var(lms_free_doloop_end) Init(0) Optimization
 Charge a doloop_end no resources, on the assumption that reorg_loops will map the loop and it will emit no instruction; for measurement only, since the mapping can still be refused, and rejected without -mlms-probe.
 
 mlms-assume-ivdep
-Target Var(lvx_lms_assume_ivdep) Init(0) Optimization
+Target Var(lms_assume_ivdep) Init(0) Optimization
 Assume every inner loop carries #pragma GCC ivdep; for measurement only, not a legal transformation, and rejected without -mlms-probe.
 
 mcms-mcrl-release=
-Target RejectNegative Joined UInteger Var(lvx_cms_mcrl_release) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_mcrl_release) Init(0) Optimization
 -mcms-mcrl-release=N	Seed the SWO release dates from the minimum cumulative register lifetime solution: 0 off, 1 the first construction only, 2 as a persistent base the release policy diversifies around.
 
 mcms-mcrl-gate
-Target Var(lvx_cms_mcrl_gate) Init(1) Optimization
+Target Var(lms_cms_mcrl_gate) Init(1) Optimization
 Reach for the minimum cumulative register lifetime dates at the current initiation interval when an unseeded construction fails there, or when its makespan overshoots the dependence graph's own bound.
 
 mcms-mcrl-feedback=
-Target RejectNegative Joined UInteger Var(lvx_cms_mcrl_feedback) Init(1) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_mcrl_feedback) Init(1) Optimization
 -mcms-mcrl-feedback=N	Carry the makespan a construction actually reached back into the window the minimum cumulative register lifetime dates are solved in, and use those dates as the next pass's release dates: 0 off, 1 the span of the last complete copy whether or not it converged, 2 the shortest span seen at this interval.  The dependence-only window can sit below what list scheduling achieves, so solving inside it asks for dates the resources have already disproved.  On by default: it improves both the initiation interval and the register pressure, for about one percent of compile time.
 
 mlms-codegen
-Target Var(lvx_lms_codegen) Init(0) Optimization
+Target Var(lms_codegen) Init(0) Optimization
 Emit the modulo schedule as code rather than only measuring it; -mlms-pipeline adds the software pipeline itself.  Enables the loop walk by itself, so -mlms-probe is needed only for the dump.
 
 mlms-pipeline
-Target Var(lvx_lms_pipeline) Init(0) Optimization
+Target Var(lms_pipeline) Init(0) Optimization
 Emit the software pipeline itself, not only the body in schedule order.  Requires -mlms-codegen and is refused without it; separate from it so that a broken pipeline cannot regress the reordering, which is verified.
 
 mlms-force-p2unroll=
-Target RejectNegative Joined UInteger Var(lvx_lms_force_p2unroll) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_force_p2unroll) Init(0) Optimization
 -mlms-force-p2unroll=N	Give every renamed live range kunroll names instead of the minimum its lifetime needs, so each name carries one kernel copy: 0 off, 1 interior ranges only, 2 including ranges live on an exit edge, which costs reconciliation copies in each drain.  Changes no II on this target; a control for comparison with other register allocators.
 
 mlms-drop-liveout-arcs
-Target Var(lvx_lms_drop_liveout_arcs) Init(0) Optimization
+Target Var(lms_drop_liveout_arcs) Init(0) Optimization
 Omit the CTRL_LIVEOUT control arcs, to size what splitting the live-out definition would be worth; measurement only, requires -mlms-probe and refused with -mlms-codegen.
 
 mlms-copy-prop
-Target Var(lvx_lms_copy_prop) Init(0) Optimization
+Target Var(lms_copy_prop) Init(0) Optimization
 Redirect a reader of a register copy onto the copy's source in the dependence graph, shortening recurrences through the copy; measurement only, requires -mlms-probe and refused with -mlms-codegen until emission performs the matching operand rewrite.
 
 mlms-recompute-heights
-Target Var(lvx_lms_recompute_heights_p) Init(0) Optimization
+Target Var(lms_recompute_heights_p) Init(0) Optimization
 Recompute the dependence heights by relaxation over the intra-iteration arcs instead of taking what graph construction left; measurement only, and required by -mlms-copy-prop whose redirected arcs construction's values do not describe.
 
 mlms-copy-pref
-Target Var(lvx_lms_copy_pref) Init(0) Optimization
+Target Var(lms_copy_pref) Init(0) Optimization
 Prefer a live-out range's own architected register when colouring, so the drain's copy back to it is deleted (Moon & Ebcioglu 1992).
 
 mlms-liveout-verify-applied
-Target Var(lvx_lms_liveout_verify_applied) Init(1) Optimization
+Target Var(lms_liveout_verify_applied) Init(1) Optimization
 Check the CTRL_LIVEOUT commitment only on loops that actually dropped an arc, so a loop that considered the drop and declined it -- because it did not improve the bounds -- is not refused for breaking a promise it never made.  -mno-lms-liveout-verify-applied checks every loop, so the cost of those refusals can be measured on one compiler.
 
 mlms-liveout-renamed-only
-Target Var(lvx_lms_liveout_renamed_only) Init(1) Optimization
-Keep a live-out range's CTRL_LIVEOUT arc when the renaming is going to decline the range, instead of dropping it and refusing the loop after the fact.  Whether a range gets a name of its own is decided by lvx_lms_build_lranges, which reads only the body and takes neither sigma nor II, so the answer is available where the drop is decided; without it a loop can build a schedule at the II lower bound and then be refused because a range kept its architected register.  -mno-lms-liveout-renamed-only drops the arc on exit-liveness alone, for measurement.
+Target Var(lms_liveout_renamed_only) Init(1) Optimization
+Keep a live-out range's CTRL_LIVEOUT arc when the renaming is going to decline the range, instead of dropping it and refusing the loop after the fact.  Whether a range gets a name of its own is decided by lms_build_lranges, which reads only the body and takes neither sigma nor II, so the answer is available where the drop is decided; without it a loop can build a schedule at the II lower bound and then be refused because a range kept its architected register.  -mno-lms-liveout-renamed-only drops the arc on exit-liveness alone, for measurement.
 
 mlms-liveout-split
-Target Var(lvx_lms_liveout_split) Init(1) Optimization
+Target Var(lms_liveout_split) Init(1) Optimization
 Omit the CTRL_LIVEOUT control arcs for live-out ranges the renaming gives a name of their own, the drain reconciling that name to the architected register on the way out.  The commitment is verified before emission and the loop refused if a range kept its architected register.  On by default; -mno-lms-liveout-split restores the arcs.
 
 mcms-vbss=
-Target RejectNegative Joined UInteger Var(lvx_cms_vbss) Init(1) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_vbss) Init(1) Optimization
 -mcms-vbss=N	Value-biased stochastic sampling of the ready set instead of its argmax, N being the bias exponent: 0 off, 1 gentle, higher collapses back towards the argmax.  Pass 0 of each initiation interval stays deterministic, so -mcms-swo-budget bounds the sample count.
 
 mcms-rwc=
-Target RejectNegative Joined UInteger Var(lvx_cms_rwc) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_rwc) Init(0) Optimization
 -mcms-rwc=N	Add N times the resource-weighted cost to the list-scheduling priority: the heaviest downstream chain of resource demand, each instruction's demand weighted by that counter's scarcity over the initiation interval.  0 disables it.
 
 mcms-rwc-probe
-Target Var(lvx_cms_rwc_probe) Init(0) Optimization
+Target Var(lms_cms_rwc_probe) Init(0) Optimization
 -mcms-rwc-probe	Report each instruction's own and chain resource-weighted cost beside its critical-path priority.
 
 mcms-clock-trace
-Target Var(lvx_cms_clock_trace) Init(0) Optimization
+Target Var(lms_cms_clock_trace) Init(0) Optimization
 -mcms-clock-trace	Report each pick the cycle-based constructor makes: the clock, the eligible set, how many of them avoid a residue overflow, and whether an overflower was forced.
 
 mcms-rolling-mrt=
-Target RejectNegative Joined UInteger Var(lvx_cms_rolling_mrt) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_rolling_mrt) Init(0) Optimization
 -mcms-rolling-mrt=N	Maintain a residue table of each instruction's latest instance while scheduling, and report its distance to resource feasibility: 0 off, 1 per-construction summary, 2 per placement.  Read-only probe.
 
 mcms-place-trace
-Target Var(lvx_cms_place_trace) Init(0) Optimization
+Target Var(lms_cms_place_trace) Init(0) Optimization
 -mcms-place-trace	Report each placement in the order the constructor makes it, to see whether the assigned dates are monotone.
 
 mcms-vbss-seed=
-Target RejectNegative Joined UInteger Var(lvx_cms_vbss_seed) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_vbss_seed) Init(0) Optimization
 -mcms-vbss-seed=N	Salt VBSS's seed.  Changes only which schedules are sampled, not the distribution, so it is the control that measures how much of a VBSS result is sampling variance.
 
 mcms-vbss-probe
-Target Var(lvx_cms_vbss_probe) Init(0) Optimization
+Target Var(lms_cms_vbss_probe) Init(0) Optimization
 -mcms-vbss-probe	Report each VBSS draw: the ready-set size, which candidate was taken, and how far its heuristic value sat above the best.
 
 mcms-jump-last-on-node
-Target Var(lvx_cms_jump_last_on_node) Init(0) Optimization
+Target Var(lms_cms_jump_last_on_node) Init(0) Optimization
 -mcms-jump-last-on-node	Order every jump last among the slots sharing its plan node, exempting read-before-write within that node.  Clears the terminator refusals but miscompiles some programs; for diagnosis only.
 
 mcms-best-of-n
-Target Var(lvx_cms_best_of_n) Init(0) Optimization
+Target Var(lms_cms_best_of_n) Init(0) Optimization
 -mcms-best-of-n	Spend the whole squeaky-wheel budget at each initiation interval and keep the schedule with the shortest local length, instead of returning the first one that verifies.
 
 mcms-release-rand=
-Target RejectNegative Joined UInteger Var(lvx_cms_release_rand) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_release_rand) Init(0) Optimization
 -mcms-release-rand=N	Randomise how long a released task is held past its ready date rather than sending it to its ALAP: 0 off, 1 uniform over its slack, 2 biased towards the ALAP.  SWO's analysis still chooses which tasks are released; this chooses how long.
 
 mcms-release-grade=
-Target RejectNegative Joined UInteger Var(lvx_cms_release_grade) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_release_grade) Init(0) Optimization
 -mcms-release-grade=N	How far SWO's release lever moves a task it decides to move: 0 all the way to its ALAP, 1 half its slack, 2 by the worst construction delay observed in the pass, 3 the same with a floor of one cycle.
 
 mcms-squeak=
-Target RejectNegative Joined UInteger Var(lvx_cms_squeak) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_cms_squeak) Init(0) Optimization
 -mcms-squeak=N	Where SWO's per-instruction failure signal comes from: 0 none, 1 the convergence oracle's named culprits, 2 the same with the delay path's writes suppressed.  The construction delay itself always drives the priority escalation and the release policies that read it; only the per-instruction attribution is selected here.
 
 mlms-only-loop=
-Target RejectNegative Joined UInteger Var(lvx_lms_only_loop) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_only_loop) Init(0) Optimization
 -mlms-only-loop=N	Consider only loop N of each function, to bisect which pipelined loop a wrong answer comes from; 0 considers them all.  Measurement only.
 
 
 mlms-rotate-bottom-test
-Target Var(lvx_lms_rotate_bottom_test) Init(1) Optimization
+Target Var(lms_rotate_bottom_test) Init(1) Optimization
 Rotate an innermost loop whose latch carries no exit by duplicating the header onto the preheader edge, so the copy jumps around the loop and the remaining body is bottom-tested, then merge the two remaining blocks.  Makes the latch carry the exit the drain needs and entering the loop run the body unconditionally, so the loop satisfies both gates rather than either being weakened.  On by default: it admits a few percent more loops, for a few percent of text in the files that rotate.
 
 mlms-drain-from-exit
-Target Var(lvx_lms_drain_from_exit) Init(0) Optimization
+Target Var(lms_drain_from_exit) Init(0) Optimization
 Where the latch has no edge leaving the loop, put the drain on the latest exit in body order instead of declining.  Recovers the loops whose back edge comes from a latch that only jumps back, with the exit test earlier in the body.
 
 mlms-ph-mask=
-Target RejectNegative Joined UInteger Var(lvx_lms_ph_mask) Init(4294967295) Optimization
+Target RejectNegative Joined UInteger Var(lms_ph_mask) Init(4294967295) Optimization
 -mlms-ph-mask=N	Un-pin only the use-headed ranges whose ordinal within the loop has its bit set in N, so which range's un-pinning breaks a program can be bisected one range at a time.  Measurement only.
 
 mlms-subst-trace
-Target Var(lvx_lms_subst_trace) Init(0) Optimization
+Target Var(lms_subst_trace) Init(0) Optimization
 Trace every APPLIED rename substitution with the node it is emitted into, its slot, iteration and chosen register, so two arms can be diffed reference by reference.  Measurement only.
 
 mlms-ph-parts=
-Target RejectNegative Joined UInteger Var(lvx_lms_ph_parts) Init(15) Optimization
+Target RejectNegative Joined UInteger Var(lms_ph_parts) Init(15) Optimization
 -mlms-ph-parts=N	Which consequences of -mlms-preheader-copy to take, as a bitmask, to bisect which one is unsound: 1 un-pin the colouring and emit the copy, 2 relax the register anti-dependences, 4 relax the live-out arc keeps, 8 extend the live-out verifier and its exclusion.  15 is all of them.  Measurement only.
 
 mlms-preheader-copy
-Target Var(lvx_lms_preheader_copy) Init(0) Optimization
+Target Var(lms_preheader_copy) Init(0) Optimization
 Free name 0 of a use-headed range by copying the incoming value into it in the preheader instead of pinning it.  Off by default: the copy and the anti-dependence relaxation gain nothing on their own, and the gain from also dropping the use-headed live-out arcs is unsound, because the drain identifies its iteration by `best' and the drop lets a later iteration's definition precede the exit.  Kept for the probes it drives (-mlms-ph-parts, -mlms-usefirst-unpinned).
 
 mlms-usefirst-unpinned
-Target Var(lvx_lms_usefirst_unpinned) Init(0) Optimization
+Target Var(lms_usefirst_unpinned) Init(0) Optimization
 Size what a PREHEADER COPY would be worth, by pretending name 0 of a use-headed range is not pinned to the register the preheader wrote.  Measurement only: requires -mlms-probe and refused with -mlms-codegen, because without the copy the body really does write the architected register.
 
 mlms-only-fn=
-Target RejectNegative Joined Var(lvx_lms_only_fn) Optimization
+Target RejectNegative Joined Var(lms_only_fn) Optimization
 -mlms-only-fn=NAMES	Pipeline only loops in the functions whose name contains one of NAMES, a comma-separated list of substrings, to bisect which function a wrong answer comes from; empty considers them all.  A list rather than one pattern because a fault can need two functions pipelined at once, and their names need not share a prefix.  Measurement only.
 
 mlms-claim-floor=
-Target RejectNegative Joined UInteger Var(lvx_lms_claim_floor) Init(1) Optimization
+Target RejectNegative Joined UInteger Var(lms_claim_floor) Init(1) Optimization
 -mlms-claim-floor=N	Lowest claim_def_cycle the negotiation tries, running upward to 2 and accepting an attempt only if it both linearises and survives the rename dry-run.  0 claims nothing, so intervals are [def+1, last] and two live ranges may share a register across a same-cycle WAR -- legal inside a bundle, where every source is read before any result is written, but inexpressible in GCC's sequential insn stream, where a jump must come last.  1 claims for every range, [def, last], removing the hazard.  2 claims for every range except those carrying a tie, since a tied range cannot take a second name and claiming for one can cost a loop its whole pipeline at `recog'.  So 1 is the most conservative and 2 the middle.  Default 1: at 0 the no-claim model is tried first, linearises, and is accepted with the hazard in it, while from 1 the fallback to 2 still rescues the tied ranges.
 
 mlms-relax-self-claim
-Target Var(lvx_lms_relax_self_claim) Init(0) Optimization
+Target Var(lms_relax_self_claim) Init(0) Optimization
 Let a live range share the claim cycle of its inclusive interval (-mlms-claim-floor) with its own next instance.  A value defined at phase p and read by the next iteration at the same phase has a last date exactly II after its definition; the inclusive claim counts that cycle for both instances and asks for a second name, where the original loop uses one register because the read precedes the write in the bundle.  With this, such a range -- its last date exactly one period after its definition, every effect there a delayed read by an instruction that is not the block's jump, and no early-clobber destination -- gets its life counted as II and one name.  Two different values still never share a claim cycle, and the jump exclusion keeps out the one case the sequential stream cannot express.  Off by default pending measurement; the cost of leaving it off is that a same-phase carried value in a tight pool pays an extra name, and a few loops are left without a schedule for a second name they could not have.
 
 
 mlms-exit-live-span
-Target Var(lvx_lms_exit_live_span) Init(1) Optimization
+Target Var(lms_exit_live_span) Init(1) Optimization
 Extend a live-out live range's interval to the end of the schedule, so the drain's replayed work cannot overwrite the register its reconciliation copy reads.  On by default; -mno-lms-exit-live-span restores the interval that ends at the last in-loop use, for measuring what the extension costs.
 
 mlms-tied-copy
-Target Var(lvx_lms_tied_copy) Init(0) Optimization
+Target Var(lms_tied_copy) Init(0) Optimization
 Insert a copy after an instruction whose constraint group has a delayed read, so the group keeps one register while its downstream readers rotate.  Off by default: it mutates the loop body post-RA and needs a spare hard register.
 
 mlms-partial-arcs
-Target Var(lvx_lms_partial_arcs) Init(1) Optimization
+Target Var(lms_partial_arcs) Init(1) Optimization
 Where a partial definition reaches a use, make an arc from every definition that contributes to the value instead of declining the loop.  -mno-lms-partial-arcs restores the refusal, for measuring what it costs.
 
 mvect-empty-mask-cheap
@@ -344,36 +344,36 @@ Target Var(lvx_vect_empty_mask_cheap) Init(0) Optimization
 Tell the vectorizer an all-zero mask is cheap, so it does not branch around a masked store.  The branch splits a loop body with a join, which the software pipeliner cannot schedule; without it the body is a single block.  Off by default: with the pipeliner off, removing the branch can only lose.
 
 mlms-assert-groups
-Target Var(lvx_lms_assert_groups) Init(1) Optimization
+Target Var(lms_assert_groups) Init(1) Optimization
 ICE when bundling splits a parallel instruction group across a write: one slot writes a register a slot earlier in program order reads, and a bundle boundary lands between them, so the reader sees the new value where one bundle would have given it the old one.  On by default: the invariant holds by construction, the pipeliner placing its own bundles, and no split is found on the five benchmark suites, the gate and the validation suite.  -mno-lms-assert-groups turns the ICE into a report in the RTL dump.
 
 mlms-sched2-acyclic
-Target Var(lvx_lms_sched2_acyclic) Init(1) Optimization
-Leave the pipeline's acyclic blocks -- the prologue, the leftover copy and every drain -- to sched2, and let the pipeliner own only a kernel that loops in software.  Those blocks are straight-line code no modulo schedule has to survive; sched2's resource model is the finer one (it models the GUARD/MASKS/MASKM prefixes and the slot they share), and it absorbs the software counted-exit instances the schedule never costed -- the K - 1 decrement-and-branch pairs of the leftover copy and the prologue's -- as ordinary instructions, where the pipeliner could only place them into bundles with room or add one.  Implemented by not tagging those nodes' instances with a group, since lvx_lms_own_blocks derives BB_DISABLE_SCHEDULE from the tags; the exit-free copy the hardware loop runs is not tagged either.  Register renaming is a different matter: the inner-loop renamer is designed for code that does not go through the pipeliner and is kept out of every pipelined block, the exit-free copy included, by a mark of its own (lvx_lms_mark_pipelined), because renaming the acyclic blocks gives wrong answers.  -mno-lms-sched2-acyclic restores ownership of every emitted block, for bisection.
+Target Var(lms_sched2_acyclic) Init(1) Optimization
+Leave the pipeline's acyclic blocks -- the prologue, the leftover copy and every drain -- to sched2, and let the pipeliner own only a kernel that loops in software.  Those blocks are straight-line code no modulo schedule has to survive; sched2's resource model is the finer one (it models the GUARD/MASKS/MASKM prefixes and the slot they share), and it absorbs the software counted-exit instances the schedule never costed -- the K - 1 decrement-and-branch pairs of the leftover copy and the prologue's -- as ordinary instructions, where the pipeliner could only place them into bundles with room or add one.  Implemented by not tagging those nodes' instances with a group, since lms_own_blocks derives BB_DISABLE_SCHEDULE from the tags; the exit-free copy the hardware loop runs is not tagged either.  Register renaming is a different matter: the inner-loop renamer is designed for code that does not go through the pipeliner and is kept out of every pipelined block, the exit-free copy included, by a mark of its own (lms_mark_pipelined), because renaming the acyclic blocks gives wrong answers.  -mno-lms-sched2-acyclic restores ownership of every emitted block, for bisection.
 
 mlms-own-bundles
-Target Var(lvx_lms_own_bundles) Init(1) Optimization
-Let the pipeliner own the bundles of the kernel blocks it emits that loop in software -- a counted kernel, the K = 1 kernel whose doloop_end is relinked, and the exit-free copy a hardware loop runs: mark them BB_DISABLE_SCHEDULE so sched2 leaves them alone and put TImode on each parallel group's first insn, which is how the list scheduler marks its own bundles and what final reads.  A modulo-schedule cycle is then a bundle, which is what makes the group invariant hold by construction rather than be asserted.  The prologue, the leftover copy and every drain are not owned: they go to sched2 (see -mlms-sched2-acyclic), and register renaming is kept out of every pipelined block by a mark of its own, not by this one.  Owning a bundle is sound only if every scheduled cycle fits one: lvx_sched_dfa_new_cycle lets ops under an identical GUARD/MASKS/MASKM prefix share one BCU slot, and lvx_lms_resources_add_prefix applies the same rule.  Without this the pipelined kernels are rescheduled by sched2 and renamed by lvx_regrename_inner_loops, which breaks the assignment the modulo schedule computed, same-cycle WAR pairs included.
+Target Var(lms_own_bundles) Init(1) Optimization
+Let the pipeliner own the bundles of the kernel blocks it emits that loop in software -- a counted kernel, the K = 1 kernel whose doloop_end is relinked, and the exit-free copy a hardware loop runs: mark them BB_DISABLE_SCHEDULE so sched2 leaves them alone and put TImode on each parallel group's first insn, which is how the list scheduler marks its own bundles and what final reads.  A modulo-schedule cycle is then a bundle, which is what makes the group invariant hold by construction rather than be asserted.  The prologue, the leftover copy and every drain are not owned: they go to sched2 (see -mlms-sched2-acyclic), and register renaming is kept out of every pipelined block by a mark of its own, not by this one.  Owning a bundle is sound only if every scheduled cycle fits one: lvx_sched_dfa_new_cycle lets ops under an identical GUARD/MASKS/MASKM prefix share one BCU slot, and lms_resources_add_prefix applies the same rule.  Without this the pipelined kernels are rescheduled by sched2 and renamed by lvx_regrename_inner_loops, which breaks the assignment the modulo schedule computed, same-cycle WAR pairs included.
 
 mbundle-per-block
 Target Var(lvx_bundle_per_block) Init(1) Optimization
 Never let a bundle span a basic-block boundary.  A bundle otherwise ends only where the next insn starts a new cycle, and schedule_ebbs -- which pulls a block and its fall-through successor into ONE region -- can give the successor's first insn the branch's cycle.  Every instruction in an LVX bundle issues and the branch redirects only at bundle end, so that insn would execute on the taken path, which never enters its block: correct only when it happens to be dead there.  A block the pipeliner owns always closes its bundle.  -mno-bundle-per-block restores the old packing elsewhere.
 
 mlms-hwkern
-Target Var(lvx_lms_hwkern) Init(1) Optimization
+Target Var(lms_hwkern) Init(1) Optimization
 Keep an unrolled doloop kernel a hardware loop: the count rounded down to whole trips of KUNROLL iterations over an exit-free copy of the kernel, and the leftover iterations in a remainder copy after it.  A body whose only jump is the loopback always qualifies; one with a data-dependent exit qualifies under -mlms-hwkern-dataexit, and otherwise keeps its counted kernel and becomes a branch loop.  Off, every unrolled kernel is a branch loop.
 
 mlms-hwkern-dataexit
-Target Var(lvx_lms_hwkern_dataexit) Init(1) Optimization
+Target Var(lms_hwkern_dataexit) Init(1) Optimization
 Let hwkern take a body with a data-dependent exit, the exit staying in the exit-free copy.  Sound as long as a drain never re-runs what the branch's bundle destroyed, which the emission respects; on by default.  -mno-lms-hwkern-dataexit restores the single-jump restriction, for bisection.
 
 mlms-hwrelink
-Target Var(lvx_lms_hwrelink) Init(1) Optimization
+Target Var(lms_hwrelink) Init(1) Optimization
 Relink a mapped hardware loop onto the kernel the pipeliner builds from it: the LOOPDO moves to the fall-through into the kernel, where it reads the right count without arithmetic, its end marker moves to the kernel's closing doloop_end, and the counter is zeroed on exit as the software loop would have left it.  Off, the kernel becomes a branch loop, which is what a second reorg_loops pass would leave it as, since that pass declines a loop whose counter is live into the epilogue.  A kernel unrolled more than once stays a branch loop either way.
 
 mlms-const-trip
-Target Var(lvx_lms_const_trip) Init(1) Optimization
-Specialise the pipeline of a hardware loop whose trip count is a compile-time constant -- the counter set from a constant in the preheader, which lvx_lms_doloop_trip_count recovers.  The counted exits that cannot fire are not emitted and their drains are deleted, the leftover copy of an unrolled kernel is cut at the one exit that does fire, and the trip-count arithmetic folds to an immediate.  Off, every counted exit is emitted as a test, as for a run-time count.
+Target Var(lms_const_trip) Init(1) Optimization
+Specialise the pipeline of a hardware loop whose trip count is a compile-time constant -- the counter set from a constant in the preheader, which lms_doloop_trip_count recovers.  The counted exits that cannot fire are not emitted and their drains are deleted, the leftover copy of an unrolled kernel is cut at the one exit that does fire, and the trip-count arithmetic folds to an immediate.  Off, every counted exit is emitted as a test, as for a run-time count.
 
 ; THE OLD SPELLINGS, KEPT AS ALIASES.
 ;
@@ -512,99 +512,99 @@ mcms-hwkern
 Target Alias(mlms-hwkern) Undocumented
 
 mlms-engine=
-Target RejectNegative Joined UInteger Var(lvx_lms_which_engine) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_which_engine) Init(0) Optimization
 -mlms-engine=N	Which modulo scheduler decides the dates: 0 convergent modulo scheduling with its Squeaky Wheel search (the default), 1 swing modulo scheduling, 2 RCMS, the time-indexed integer program solved by an external solver.  Everything else is the same -- the same dependence graph, the same bounds, the same resource model, the same acceptance test and the same code generation -- so that two arms differ in the scheduler and in nothing else.
 
 mlms-sms-recmii=
-Target RejectNegative Joined UInteger Var(lvx_sms_recmii_llvm) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_sms_recmii_llvm) Init(0) Optimization
 -mlms-sms-recmii=N	How swing modulo scheduling bounds the recurrence of one node set: 0 the exact period of the subgraph it induces, from the parametric solver, 1 LLVM's rule, which is the circuit's latency with the distance assumed to be one.  The second is wrong by a factor of the distance and exists so that a divergence from LLVM can be attributed rather than guessed at.
 
 mlms-sms-trace
-Target Var(lvx_sms_trace) Init(0) Optimization
+Target Var(lms_sms_trace) Init(0) Optimization
 Dump swing modulo scheduling's node functions, its node sets and the order it computes, which is what a mis-transcribed sweep shows up in.
 
 mlms-sms-ctrl-order
-Target Var(lvx_sms_ctrl_order) Init(0) Optimization
+Target Var(lms_sms_ctrl_order) Init(0) Optimization
 Let the control arcs decide swing modulo scheduling's node order as well as its placement.  Off by default, which matches the original SMS formulation (Llosa et al.), whose graph holds only data dependences because the loops it handles have one branch and that is the last instruction; an LVX body may hold several branches, each a hub that turns dependence chains into diamonds the two-level ordering was not designed for.  The arcs constrain placement and are verified either way; this decides only whether they also decide what is ordered next.
 
 mlms-rcms-solver=
-Target RejectNegative Joined Var(lvx_lms_rcms_solver) Optimization
+Target RejectNegative Joined Var(lms_rcms_solver) Optimization
 -mlms-rcms-solver=PROG	The program RCMS execs to solve one model, called as PROG <model.lp> <solution> <seconds>.  It is a program and not a command line the compiler composes, so the compiler never learns any solver's flag spelling and a new solver is a new wrapper script rather than a new compiler.  The wrapper also owns determinism -- single-threaded, fixed seed, fixed limit -- because a parallel MIP is not reproducible and a compiler whose output depends on how busy the machine was is not a compiler.
 
 mlms-rcms-seconds=
-Target RejectNegative Joined UInteger Var(lvx_lms_rcms_seconds) Init(10) Optimization
+Target RejectNegative Joined UInteger Var(lms_rcms_seconds) Init(10) Optimization
 -mlms-rcms-seconds=N	The time limit handed to the solver wrapper for one model.  Feasibility at a fixed interval is NP-complete, so this is the budget after which the answer is UNKNOWN rather than INFEASIBLE -- a distinction the ladder must keep, or the interval it reports is an upper bound wearing a minimum's name.
 
 mlms-rcms-margin=
-Target RejectNegative Joined UInteger Var(lvx_lms_rcms_margin) Init(1) Optimization
+Target RejectNegative Joined UInteger Var(lms_rcms_margin) Init(1) Optimization
 -mlms-rcms-margin=N	How many intervals of slack the scheduling horizon gets above the critical path.  Each one widens every window and so multiplies the binary count; zero makes the model smallest and can make a feasible interval look infeasible, because it forbids placing an operation a stage later than its earliest date.
 
 mlms-rcms-max-pressure=
-Target RejectNegative Joined Var(lvx_lms_rcms_max_pressure) Optimization
+Target RejectNegative Joined Var(lms_rcms_max_pressure) Optimization
 -mlms-rcms-max-pressure=N|pool	Bound the folded register pressure of an RCMS schedule by N registers, under any objective -- the report's RCISP -- or, with `pool', by the registers the loop's own values may use: 64 less the fixed ones, the untouched call-saved ones and those live through the loop.  A schedule the allocator would refuse afterwards is then refused inside the solver, as an infeasible interval.  Off by default; the pressure rows are emitted anyway under -mlms-rcms-objective=3 and 4, with R at most 64.
 
 mlms-rcms-deps=
-Target RejectNegative Joined Enum(lvx_rcms_deps) Var(lvx_lms_rcms_deps) Init(1) Optimization
+Target RejectNegative Joined Enum(lms_rcms_deps) Var(lms_rcms_deps) Init(1) Optimization
 -mlms-rcms-deps=FORM	How RCMS writes a dependence i -> j of latency L = theta - II*omega: aggregated, one row sum_t t*x_i_t - sum_t t*x_j_t <= -L, which constrains only the average date in the LP relaxation; or disaggregated (the default, as in LAO), one row per date t, sum_{s>=t} x_i_s + sum_{s<=t+L-1} x_j_s <= 1, whose relaxation is the strong one.  Under the cumulative-lifetime objective the killer follows: one integer k_i with aggregated rows, a time-indexed node k_i_t with disaggregated ones.  Both forms are the same integer program, so their optima are equal; only the relaxation, and so the solve time, differs.
 
 Enum
-Name(lvx_rcms_deps) Type(int)
+Name(lms_rcms_deps) Type(int)
 
 EnumValue
-Enum(lvx_rcms_deps) String(aggregated) Value(0)
+Enum(lms_rcms_deps) String(aggregated) Value(0)
 
 EnumValue
-Enum(lvx_rcms_deps) String(disaggregated) Value(1)
+Enum(lms_rcms_deps) String(disaggregated) Value(1)
 
 mlms-rcms-check
-Target Var(lvx_lms_rcms_check) Init(0) Optimization
+Target Var(lms_rcms_check) Init(0) Optimization
 Verify the integer program against a schedule CMS found at the same interval, instead of trusting that it is right.  A schedule the framework accepted must satisfy every row the model emits, so a failure is a bug in the MODEL -- a sign the wrong way round, a residue off by one, a window a cycle too tight -- and the test needs no solver and runs on the real corpus.
 
 mlms-rcms-dir=
-Target RejectNegative Joined Var(lvx_lms_rcms_dir) Optimization
+Target RejectNegative Joined Var(lms_rcms_dir) Optimization
 -mlms-rcms-dir=DIR	Keep each emitted model in DIR instead of a temporary file.  The model is then an artefact that can be archived beside a measurement and re-solved later by a DIFFERENT solver, which is the only way to tell a formulation bug from a solver bug.
 
 mlms-rcms-keep
-Target Var(lvx_lms_rcms_keep) Init(0) Optimization
+Target Var(lms_rcms_keep) Init(0) Optimization
 Do not delete the temporary model and solution files.
 
 mlms-rcms-trace
-Target Var(lvx_lms_rcms_trace) Init(0) Optimization
+Target Var(lms_rcms_trace) Init(0) Optimization
 Dump what RCMS asked of the solver and what came back, including the acceptance verdict on the returned schedule.
 
 mlms-rcms-objective=
-Target RejectNegative Joined UInteger Var(lvx_lms_rcms_objective) Init(2) Optimization
+Target RejectNegative Joined UInteger Var(lms_rcms_objective) Init(2) Optimization
 -mlms-rcms-objective=N	What RCMS asks the solver for at a fixed interval: 0 feasibility alone, 1 the minimum makespan, 2 the minimum cumulative register lifetime (MCRL, the default) -- the sum over producers of nregs times (killer minus definition), which is what the register allocator has to fit, 3 the minimum maximum register pressure (MMRP: Dinechin 2006's modulo RCISP, eqs. 26-31, with the register availability R a variable and minimised, over the lifetimes the colouring occupies), 4 MMRP with ties broken by MCRL (one solve, objective M*R + MCRL with M above any MCRL).  Each value is weighted by its tuple width, because a 128-bit value lives in a register pair and a 256-bit one in a quad, and weighting every value 1 under-prices exactly the lifetimes that hurt.  The minimum makespan is the more parallel schedule at a given interval, so it holds more values in flight and is the one the register allocator most often refuses, which is why MCRL is the default.  Every objective is solved over the same rows, so the difference between them is attributable to the objective alone.
 
 
 mlms-unfold-emit
-Target Var(lvx_lms_unfold_emit) Init(0) Optimization
+Target Var(lms_unfold_emit) Init(0) Optimization
 Apply the unfold: round the loop's trip count up to ceil (n / u) for the factor the ladder chose, replace its body with that many copies, re-analyse, and pipeline the result with the surplus copies of the last trip suppressed outside the kernel.  The body scheduled is exactly the unfolded body, and the kernel the hardware loop runs carries no guard and no predicate computation; the guards go in the prologue, the leftover copy and the drains, where they cost the loop once.  That is sound because no non-speculatable instance of the exiting iteration can fall inside the hardware loop (the loopback's control arc has theta 1 at distance 1, so a store of iteration L is dated no earlier than L's own slab, and the slab whose loopback exits is the leftover copy by construction), which is why an unfolded loop takes the exit-free copy at every KUNROLL.  Under a constant count the exiting iteration is known and a surplus copy's instance of it is simply not emitted; under a run-time count each such instance is predicated on `iv + j * step < limit', with `limit = iv0 + n * step' computed once in the preheader into one register the colouring is told about.  A loop that carries a value through a surplus copy (a reduction), whose surplus would define a live-out value, or whose body is already predicated is refused by the gate before anything is transformed (`carried-value', `exit-live', `predicated-body').  The materialisation is a transaction: every step is dry-run first, and if the re-analysis then emits no pipeline the body, the count and the preheader are rolled back and the loop is pipelined at u = 1 -- register allocation being the only reason entitled to cause that, and the rollback naming any other.  Requires -mlms-unfold-ladder for the factor and -mlms-unfold-build=3 for the verified body.
 
 mlms-unfold-ladder
-Target Var(lvx_lms_unfold_ladder) Init(0) Optimization
+Target Var(lms_unfold_ladder) Init(0) Optimization
 Measurement only, emits nothing: choose the unfold factor by climbing rather than by predicting it.  The gain test reads a factor off the bounds, `gain (u) = u * MII (1) - MII (u)', and -mlms-unfold-probe asks the engine what it reaches at that one factor; this schedules and allocates at u = 1 (which happens anyway, so the first rung is free), tries u = 2 only if u = 1 reached its bound and there is a rounding to divide, tries u = 4 only if u = 2 did as well, and keeps whichever rung costs least per original iteration -- min II (u) / u, the same per-iteration comparison the gain test makes, moved from bounds onto schedules.  A rung above its own bound stops the climb, because the packing binds there rather than the rounding, and dividing a rounding that is no longer what costs buys nothing.  Two properties follow that a descending ladder lacks: it always holds the last rung that worked, so a rung that is not colourable even after borrowing needs no backtracking and no path ends with no schedule at all -- which matters because register pressure is what binds -- and the predictive model's accuracy stops mattering, since it underestimates for a loop whose induction variables collapse (MII (u) is computed on u times the original demand while the built body carries less) and a ladder that re-measures does not care.  Reports LADDER and the per-loop uladu/uladii/ulad1/ulad2/ulad4/uladwhy.
 
 mlms-unfold-build=
-Target RejectNegative Joined UInteger Var(lvx_lms_unfold_build) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_unfold_build) Init(0) Optimization
 Measurement only, emits nothing: build the unrolled body an unfold at `unroll=' would modulo-schedule, check every copy against recog and constrain_operands, read each rewritten address back out of the RTL, and report the result as UFBUILD/UFBCOLL/UFBFOREIGN/UFBWHY.  UFITS asks whether copy c's displacement `off + c * step' fits the field, which is arithmetic over the address description; this asks whether the instruction carrying it exists, which only the recogniser can answer -- an address rewritten from `(reg)' to `(plus (reg) (const_int))' changes the operand's shape even when the number is in range.  A base register is collapsed when its every use in the body is a reference this rewrites or one of its own increments: the increments then go away in all u copies and one increment of `u * step' is appended, which is what makes the per-copy displacement correct.  A base that something else reads is left replicated instead and counted in UFBFOREIGN, so collapsing is an optimisation per base and not a condition on the loop.  Nothing is inserted: the trip arithmetic an unfolded loop needs is not written here, so there is nothing to emit.  The value is how far to go, so that the one part of the unfold's analysis which allocates RTL rather than reading it can be bisected from a single compiler: 0 off, 1 build only, 2 also recog and constrain_operands, 3 also the address read-back and the instruction count.  Off by default, and not only because it is a measurement: building the body allocates RTL, which can move a bundle boundary in the emitted code even though the pipelining decision and the RTL at the end of the pass are unchanged, so `assembly identical either way' is a thing to check rather than to argue.
 
 mlms-unfold-probe=
-Target RejectNegative Joined UInteger Var(lvx_lms_unfold_probe) Init(0) Optimization
+Target RejectNegative Joined UInteger Var(lms_unfold_probe) Init(0) Optimization
 Measurement only, emits nothing: hand the real engine a graph over `unroll=' iterations of this loop and report the interval it reaches, so that what unfolding would buy is answered by the scheduler rather than by the bound.  Reported twice, because doing this after register allocation is the hard case: the u copies name the same hard registers, so the REG_WAR/REG_WAW arcs the retiming turns into distance-zero arcs between copies serialise them and the unfold buys nothing -- `ufii' keeps those (unfolding with no renaming) and `ufiir' drops them (unfolding with modulo variable expansion renaming across copies too, which is what the codegen has to add), and the gap between the two is the cost of that renaming.  Dropping an arc is sound only for a measurement: emitting ufiir's schedule would let copy c+1 clobber a value copy c still wants, which is why nothing is emitted.  The register pool is modelled: schedule_at_ii colours the kernel's live ranges against the real hard registers less the reserved ones and refuses an II when they do not fit, building the ranges by position so each copy opens its own range on the same register, so both figures are intervals at which the unfolded kernel was actually coloured -- and a refusal reads `kernel not colourable' rather than `ladder exhausted', because the binding constraint on unfolding is pressure rather than the anti-dependences.  Also reports UFSPAN/UFNS and UFRSPAN/UFRNS, the unfolded kernel's span and its stage count ceil (span / II) in each arm: the interval says what unfolding buys and the stage count what it costs, since modulo variable expansion replicates the kernel once per name and a value needs ceil (span / II) of them; unfolding moves both terms -- II up by about u, span up by the stagger between the copies -- so neither can be inferred from the other.  The value is the ladder length in cycles above the unfolded bound: 8 is the ordinary search, and anything above 8 also reports each refused rung (UNFOLDII) so that pressure against II can be read off -- raising II is what ordinarily relieves a modulo schedule's pressure, so a refusal surviving a long ladder says the binding constraint is not II-sensitive.
 
 mlms-borrow-livethrough
-Target Var(lvx_lms_borrow_livethrough) Init(-1) Optimization
+Target Var(lms_borrow_livethrough) Init(-1) Optimization
 Lend the kernel registers that only pass through the loop, spilling them around it.  A register live into the header is excluded from the pool unconditionally, even when the body never mentions it, since it holds a value a consumer after the loop wants; but one the body never touches can be lent for a store before the loop and a load after, which a pipelined loop amortises over its trip count -- and unlike an in-kernel spill it sits outside the loop, so no producer-latency window has to admit it and no interval has to absorb it.  The sequence: modulo schedule, try to allocate with the pool as it stands, and only on failure lend registers one at a time until the allocation succeeds, so a loop that colours borrows nothing and a loop that cannot borrows the fewest that let it.  The spill is emitted only if the pipeline is emitted; a pipeline declined for any other reason leaves the loop untouched.  It also lends the hardware loop's counter when the colouring left no register for it.  On whenever the pipeliner emits (-mlms-pipeline) unless given explicitly: the borrow area is then reserved in every frame of a function compiled with the pipeliner on, and a loop that colours without a loan still takes none.
 
 mlms-borrow-slots=
-Target RejectNegative Joined UInteger Var(lvx_lms_borrow_slots) Init(16) Optimization
+Target RejectNegative Joined UInteger Var(lms_borrow_slots) Init(16) Optimization
 -mlms-borrow-slots=N	How many words of frame the borrow area reserves, and so the ceiling on how many live-through registers one loop may be lent.  Default 16, maximum 32, 0 disables the area.  It is a ceiling and not a quota: the escalation lends one register at a time and stops at the first colourable set, typically about four registers, so raising this costs frame in every function compiled with the borrow enabled and buys nothing unless a loop is short of more than 16.  Reserved at frame-layout time because that is the only time it can be -- the prologue is emitted before the pipeliner runs -- so the cost is paid whether a loop borrows or not.
 
 mlms-held-interfere
-Target Var(lvx_lms_held_interfere) Init(0) Optimization
+Target Var(lms_held_interfere) Init(0) Optimization
 Ask at acceptance whether two held live ranges share a register, so the interval ladder absorbs it instead of the loop being refused after emission is planned.  A held range is excluded from the colouring's interference graph and its register kept out of AVAIL instead, which protects renamed ranges from it and nothing else: two held ranges are invisible to each other, and their overlap is tuple containment rather than register equality, a narrow range at a register belonging to a wider one.  Sequentially they do not conflict; pipelining makes their instances concurrent.  This is a check moving earlier, not a dependence moving later: the graph is untouched, so RecMII is computed from the same arc set and no earlier decision is invalidated, which is what makes it sound where reinstating a dropped anti-dependence is not.  Narrow: only the held count gates, and only a conflict between two different ranges; the self-overlap case needs `life <= II' for a range that cannot be expanded, and forcing that through the ladder lands as `no gain'.  Off by default: acceptance builds its live ranges without the copy propagation and exit-liveness the codegen ones carry, so it may refuse an interval codegen would have accepted.
 
 mlms-acceptance-claim
-Target Var(lvx_lms_acceptance_claim) Init(0) Optimization
+Target Var(lms_acceptance_claim) Init(0) Optimization
 Pass the claim floor at the acceptance colouring, so it predicts the allocation it is meant to predict.  Without it acceptance decides feasibility on the exact interval [def + !earlyclobber, last] while codegen recolours with the negotiated claim and allocates on [def, last] -- one cycle per range more permissive than the allocation it predicts, so acceptance admits intervals codegen can still refuse.  The floor is the minimum the negotiation can settle on and therefore the honest assumption before it has run.  Off by default, as a measurement arm rather than a fix: the optimism is not confined to the held-against-held check of -mlms-held-interfere -- the register pressure acceptance tests and every interval it admits are computed on the narrow interval too -- so turning this on moves the whole acceptance path at once, and the corpus effect is what decides whether it is right.

@@ -32,14 +32,14 @@ mkoffload$(exeext): mkoffload.o collect-utils.o libcommon-target.a \
 	+$(LINKER) $(ALL_LINKERFLAGS) $(LDFLAGS) -o $@ \
 	  mkoffload.o collect-utils.o libcommon-target.a $(LIBIBERTY) $(LIBS)
 
-lvx-plc.o: $(srcdir)/config/lvx/lvx-plc.cc \
-  $(srcdir)/config/lvx/lvx-plc.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+lms-plc.o: $(srcdir)/config/lvx/lms-plc.cc \
+  $(srcdir)/config/lvx/lms-plc.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
   $(BACKEND_H) selftest.h
 	$(COMPILE) $<
 	$(POSTCOMPILE)
 
-lvx-network.o: $(srcdir)/config/lvx/lvx-network.cc \
-  $(srcdir)/config/lvx/lvx-network.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+lms-network.o: $(srcdir)/config/lvx/lms-network.cc \
+  $(srcdir)/config/lvx/lms-network.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
   $(BACKEND_H) selftest.h
 	$(COMPILE) $<
 	$(POSTCOMPILE)
@@ -47,8 +47,8 @@ lvx-network.o: $(srcdir)/config/lvx/lvx-network.cc \
 # CMS, one engine of the LMS framework.  Its own object since 2026-11-11:
 # the framework and the engines are separate translation units so that a
 # second engine is a file rather than a region of lvx.cc.
-lvx-cms.o: $(srcdir)/config/lvx/lvx-cms.cc \
-  $(srcdir)/config/lvx/lvx-lms.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+lms-cms.o: $(srcdir)/config/lvx/lms-cms.cc \
+  $(srcdir)/config/lvx/lms.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
   $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
   $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc
 	$(COMPILE) $<
@@ -56,16 +56,16 @@ lvx-cms.o: $(srcdir)/config/lvx/lvx-cms.cc \
 
 # The LMS framework: everything a modulo scheduler needs except the
 # scheduling itself.  Its own object since 2026-11-11.
-lvx-lms.o: $(srcdir)/config/lvx/lvx-lms.cc \
-  $(srcdir)/config/lvx/lvx-lms.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+lms.o: $(srcdir)/config/lvx/lms.cc \
+  $(srcdir)/config/lvx/lms.h $(CONFIG_H) $(SYSTEM_H) coretypes.h \
   $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
   $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc
 	$(COMPILE) $<
 	$(POSTCOMPILE)
 
 # SMS, the second engine: Llosa et al., PACT 1996, after LLVM.
-lvx-sms.o: $(srcdir)/config/lvx/lvx-sms.cc \
-  $(srcdir)/config/lvx/lvx-lms.h $(srcdir)/config/lvx/lvx-plc.h \
+lms-sms.o: $(srcdir)/config/lvx/lms-sms.cc \
+  $(srcdir)/config/lvx/lms.h $(srcdir)/config/lvx/lms-plc.h \
   $(CONFIG_H) $(SYSTEM_H) coretypes.h \
   $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
   $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc
@@ -75,8 +75,8 @@ lvx-sms.o: $(srcdir)/config/lvx/lvx-sms.cc \
 # RCMS, the third engine: the time-indexed integer program, after LAO's
 # Formulation.c.  The solver is a separate process, so there is nothing to
 # link here.
-lvx-rcms.o: $(srcdir)/config/lvx/lvx-rcms.cc \
-  $(srcdir)/config/lvx/lvx-lms.h \
+lms-rcms.o: $(srcdir)/config/lvx/lms-rcms.cc \
+  $(srcdir)/config/lvx/lms.h \
   $(CONFIG_H) $(SYSTEM_H) coretypes.h \
   $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
   $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc

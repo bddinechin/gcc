@@ -77,8 +77,8 @@
 #include "selftest.h"
 #include "function-abi.h"
 #include "regrename.h"
-#include "config/lvx/lvx-plc.h"
-#include "config/lvx/lvx-network.h"
+#include "config/lvx/lms-plc.h"
+#include "config/lvx/lms-network.h"
 #include "reload.h"
 #include "rtl-iter.h"
 #include "sched-int.h"
@@ -122,7 +122,7 @@ static struct lvx_ifcvt
 /* The processor resources each issue class occupies, generated from the
    machine description and indexed by the "issue" attribute.  */
 #include "config/lvx/lvx-issue-table.inc"
-#include "config/lvx/lvx-lms.h"
+#include "config/lvx/lms.h"
 
 /* Anything that reads memory into a register.  Was a range test over the type
    enum; "type" is semantic now, so ask directly.  */
@@ -141,7 +141,7 @@ lvx_load_class_p (enum attr_type type)
 
 
 /* Defined with the scheduler hooks, used by lvx_insn_cost above them.  */
-/* Declared in lvx-lms.h.  */
+/* Declared in lms.h.  */
 
 /* THE BUNDLER'S STATE, kept across the second scheduling pass and read by
    final.  The bundle BOUNDARIES are not here: they are TImode on the first
@@ -1307,8 +1307,8 @@ lvx_compute_frame_info (void)
   /* The borrow area, reserved with the locals so the prologue's one SP
      adjustment covers it and no second adjustment is ever needed.  */
   frame->lms_spill_size
-    = (lvx_lms_borrow_livethrough && lvx_lms_pipeline
-       ? lvx_lms_borrow_slots * UNITS_PER_WORD : 0);
+    = (lms_borrow_livethrough && lms_pipeline
+       ? lms_borrow_slots * UNITS_PER_WORD : 0);
 
   HOST_WIDE_INT local_vars_sz = get_frame_size () + frame->lms_spill_size;
   frame->padding1 = 0;
@@ -1624,11 +1624,11 @@ lvx_expand_epilogue (void)
    lms_spill_offset for why reserving at layout time is the only option.  */
 
 rtx
-lvx_lms_borrow_slot_mem (int k)
+lms_borrow_slot_mem (int k)
 {
   struct lvx_frame_info *frame = &cfun->machine->frame;
 
-  gcc_assert (k >= 0 && k < lvx_lms_borrow_slots);
+  gcc_assert (k >= 0 && k < lms_borrow_slots);
   gcc_assert (maybe_ne (frame->lms_spill_size, (HOST_WIDE_INT) 0));
   return gen_rtx_MEM (DImode,
 		      plus_constant (Pmode, stack_pointer_rtx,
@@ -9087,7 +9087,7 @@ lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn)
    C6x-style merge_unit_reqs fold over the counters must not be added on top
    of it: the same demand would be counted twice and the bound would come out
    too large.  */
-/* Declared in lvx-lms.h.  */
+/* Declared in lms.h.  */
 unsigned
 lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources)
 {
@@ -9664,7 +9664,7 @@ lvx_sched_set_sched_flags (struct spec_info_def *spec_info)
 #undef TARGET_SCHED_CAN_SPECULATE_INSN
 #define TARGET_SCHED_CAN_SPECULATE_INSN hook_bool_rtx_insn_true
 
-/* Declared in lvx-lms.h.  */
+/* Declared in lms.h.  */
 
 static int
 lvx_sched_sms_res_mii (struct ddg *g)
@@ -9687,8 +9687,8 @@ lvx_sched_sms_res_mii (struct ddg *g)
      kvx-unfold.cc used it the same way.  A piggyback rather than a design: the
      hook's job is to answer ResMII, and the probe is a side effect of being
      called with the right argument.  */
-  if (dump_file && lvx_lms_probe)
-    lvx_lms_probe_ddg (g, r);
+  if (dump_file && lms_probe)
+    lms_probe_ddg (g, r);
 
   return r;
 }
@@ -10633,19 +10633,19 @@ lvx_option_override (void)
      borrow a register.  32 is twice the default and already far above the
      measured median loan of 4; a loop short of more than that is short of
      something the pool cannot supply.  */
-  if (lvx_lms_borrow_slots > 32)
+  if (lms_borrow_slots > 32)
     {
       error ("%<-mlms-borrow-slots=%d%> exceeds the maximum of 32",
-	     lvx_lms_borrow_slots);
-      lvx_lms_borrow_slots = 32;
+	     lms_borrow_slots);
+      lms_borrow_slots = 32;
     }
   /* THE BORROW FOLLOWS THE PIPELINER.  -mlms-borrow-livethrough
      is on whenever -mlms-pipeline is, unless given explicitly either way:
      the area it reserves is the price of keeping a hardware loop whose
      colouring is one register short, and a loop that colours
      without a loan takes none.  Init(-1) is "not given".  */
-  if (lvx_lms_borrow_livethrough < 0)
-    lvx_lms_borrow_livethrough = lvx_lms_pipeline ? 1 : 0;
+  if (lms_borrow_livethrough < 0)
+    lms_borrow_livethrough = lms_pipeline ? 1 : 0;
 
   int i;
   cl_deferred_option *opt;
@@ -10709,14 +10709,14 @@ lvx_option_override (void)
      loop-variant-address load to its dismissible variant, which is what the
      schedule it measures actually requires, so it becomes mandatory rather
      than dangerous once codegen exists.  */
-  if (lvx_lms_free_doloop_end && !lvx_lms_probe)
+  if (lms_free_doloop_end && !lms_probe)
     error ("%<-mlms-free-doloop-end%> assumes a mapping that can still be "
 	   "refused and is for measurement only; it requires %<-mlms-probe%>");
-  if (lvx_lms_assume_ivdep && !lvx_lms_probe)
+  if (lms_assume_ivdep && !lms_probe)
     error ("%<-mlms-assume-ivdep%> drops real cross-iteration memory "
 	   "dependences and is for measurement only; it requires "
 	   "%<-mlms-probe%>");
-  if (lvx_lms_inductive_relaxation && !lvx_lms_probe)
+  if (lms_inductive_relaxation && !lms_probe)
     error ("%<-mlms-inductive-relaxation%> needs a displacement adjustment in "
 	   "code generation that does not exist yet, and is for measurement "
 	   "only; it requires %<-mlms-probe%>");
@@ -10729,16 +10729,16 @@ lvx_option_override (void)
      and one emitted under -mlms-assume-ivdep reorders real memory
      dependences, with nothing to say so either way.  A measurement lever
      must not be reachable from the emission path.  */
-  if (lvx_lms_assume_ivdep && (lvx_lms_codegen || lvx_lms_pipeline))
+  if (lms_assume_ivdep && (lms_codegen || lms_pipeline))
     error ("%<-mlms-assume-ivdep%> drops real cross-iteration memory "
 	   "dependences on an assumption nothing verifies; it is for "
 	   "measurement only and is incompatible with %<-mlms-codegen%>");
 
   /* Copy propagation's arcs are not the ones construction measured the
      heights from, so the two go together.  */
-  if (lvx_lms_copy_prop)
+  if (lms_copy_prop)
     SET_OPTION_IF_UNSET (&global_options, &global_options_set,
-			 lvx_lms_recompute_heights_p, 1);
+			 lms_recompute_heights_p, 1);
   /* NOT measurement-only: propagation implies it and that runs with code
      generation.  Construction UNDER-states the height, so recomputing is
      the more accurate answer for any caller; it stays off by default only
@@ -10765,33 +10765,33 @@ lvx_option_override (void)
      The refusal stays until that is one record.  Every defect found here is
      about a hard register standing for several values, which is a property
      of the post-RA representation rather than of the idea.  */
-  if (lvx_lms_copy_prop && (lvx_lms_codegen || lvx_lms_pipeline))
+  if (lms_copy_prop && (lms_codegen || lms_pipeline))
     error ("%<-mlms-copy-prop%> is not yet correct with code generation: the "
 	   "analysis is reached twice for a loop and may choose a different "
 	   "propagation each time; it is incompatible with %<-mlms-codegen%>");
 
-  if (lvx_lms_usefirst_unpinned && !lvx_lms_probe)
+  if (lms_usefirst_unpinned && !lms_probe)
     error ("%<-mlms-usefirst-unpinned%> is for measurement only; it requires "
 	   "%<-mlms-probe%>");
-  if (lvx_lms_usefirst_unpinned && (lvx_lms_codegen || lvx_lms_pipeline))
+  if (lms_usefirst_unpinned && (lms_codegen || lms_pipeline))
     error ("%<-mlms-usefirst-unpinned%> assumes a preheader copy that is not "
 	   "emitted, so name 0 of a use-headed range really is the register "
 	   "the preheader wrote and the body really does write it; it sizes "
 	   "the opportunity and is incompatible with %<-mlms-codegen%>");
 
-  if (lvx_lms_drop_liveout_arcs && !lvx_lms_probe)
+  if (lms_drop_liveout_arcs && !lms_probe)
     error ("%<-mlms-drop-liveout-arcs%> is for measurement only; it requires "
 	   "%<-mlms-probe%>");
-  if (lvx_lms_drop_liveout_arcs && (lvx_lms_codegen || lvx_lms_pipeline))
+  if (lms_drop_liveout_arcs && (lms_codegen || lms_pipeline))
     error ("%<-mlms-drop-liveout-arcs%> lets a definition of a live-out "
 	   "register move above the exit branch, so the exit returns a value "
 	   "from the wrong iteration; it is incompatible with "
 	   "%<-mlms-codegen%>");
 
   /* `-mlms-pipeline' EMITS NOTHING ON ITS OWN: its emission sits inside the
-     codegen path (`if (built && lvx_lms_pipeline)'), so alone it would be
+     codegen path (`if (built && lms_pipeline)'), so alone it would be
      silently inert.  A claim in help text is not a check.  */
-  if (lvx_lms_pipeline && !lvx_lms_codegen)
+  if (lms_pipeline && !lms_codegen)
     error ("%<-mlms-pipeline%> emits nothing without %<-mlms-codegen%>");
 
   /* A PIPELINE NEEDS DISMISSIBLE LOADS, AND THAT IS NOT A PREFERENCE.
@@ -10802,15 +10802,15 @@ lvx_option_override (void)
      unmapped page.  So pipelining implies the dismissible form
      rather than requiring the two flags to be remembered together --
      SET_OPTION_IF_UNSET, so an explicit choice is still the user's.  */
-  if (lvx_lms_pipeline)
+  if (lms_pipeline)
     SET_OPTION_IF_UNSET (&global_options, &global_options_set,
-			 lvx_lms_force_spec_loads, 1);
-  if (lvx_lms_pipeline && !lvx_lms_force_spec_loads)
+			 lms_force_spec_loads, 1);
+  if (lms_pipeline && !lms_force_spec_loads)
     error ("%<-mlms-pipeline%> hoists loads above the trip-count test and "
 	   "needs %<-mlms-force-speculative-loads%>; disabling it leaves the "
 	   "prologue reading past the end of the object");
 
-  if (lvx_lms_inductive_relaxation && (lvx_lms_codegen || lvx_lms_pipeline))
+  if (lms_inductive_relaxation && (lms_codegen || lms_pipeline))
     error ("%<-mlms-inductive-relaxation%> drops dependences that only the "
 	   "displacement adjustment of PaCT 1997 section 4 makes sound, and "
 	   "that adjustment is not implemented; it is for measurement only "
@@ -11930,7 +11930,7 @@ lvx_arc_latency (rtx_insn *prod, rtx_insn *cons, enum reg_note dep_type)
      bypasses above keep their effect.  Only a flow dependence carries the
      producer's result, so an anti or output arc is unaffected.  */
   if (dep_type == REG_DEP_TRUE)
-    cost += lvx_lms_load_latency_delta (prod);
+    cost += lms_load_latency_delta (prod);
 
   return cost < 0 ? 0 : cost;
 }
@@ -12143,7 +12143,7 @@ lvx_insn_dest_earlyclobber_p (rtx_insn *insn)
      insn.  An arbitrary `true' here costs a pipeline: it sets the range's
      EC, which lengthens its interval by a cycle, which pushes P2UNROLL past
      1, which splits a constraint group across two names and refuses the
-     loop at `recog'.  lvx_lms_operand_tied_p asks constrain_operands first
+     loop at `recog'.  lms_operand_tied_p asks constrain_operands first
      for the same reason.  */
   if (!constrain_operands (1, get_enabled_alternatives (insn)))
     return false;
@@ -12390,7 +12390,7 @@ lvx_superblock_inner_loops (void)
 
      Only where the body is a TRACE: a block with two in-loop predecessors is
      a side entry, and rotation cannot remove one.  */
-  if (lvx_lms_rotate_bottom_test)
+  if (lms_rotate_bottom_test)
     {
       auto_vec<class loop *> cand;
       auto_vec<basic_block> mergea, mergeb;
@@ -12460,7 +12460,7 @@ lvx_superblock_inner_loops (void)
 	  /* FOUND, NOT ASKED FOR: loop_preheader_edge asserts on
 	     LOOPS_HAVE_PREHEADERS, which AVOID_CFG_MODIFICATIONS does not
 	     set -- Phase A creates the preheaders without setting the state.
-	     The same reason lvx_lms_pipeline_loop finds its entry edge by hand.  */
+	     The same reason lms_pipeline_loop finds its entry edge by hand.  */
 	  FOR_EACH_EDGE (e2, ei2, loop->header->preds)
 	    if (!flow_bb_inside_loop_p (loop, e2->src))
 	      pre = e2;
@@ -12497,7 +12497,7 @@ lvx_superblock_inner_loops (void)
 	 most pipelined loops already have.
 
 	 The merge is not optional: without it the body is two blocks whose
-	 first has a single successor, and `lvx_lms_codegen_feasible_p'
+	 first has a single successor, and `lms_codegen_feasible_p'
 	 refuses that with "block does not have exactly two successors".  */
       if (!cand.is_empty ())
 	{
@@ -12657,7 +12657,7 @@ lvx_regrename_one_loop (class loop *loop, HARD_REG_SET fixed_unavail,
      owned kernels and not the prologue, leftover copy and drains, and
      renaming those produces wrong answers.  */
   for (unsigned i = 0; i < loop->num_nodes; i++)
-    if (lvx_lms_pipelined_bb_p (body[i]))
+    if (lms_pipelined_bb_p (body[i]))
       {
 	if (dump_file)
 	  fprintf (dump_file, ";; lvx regrename: loop %d is pipelined, left"
@@ -12672,7 +12672,7 @@ lvx_regrename_one_loop (class loop *loop, HARD_REG_SET fixed_unavail,
     auto_bitmap drop;
 
     EXECUTE_IF_SET_IN_BITMAP (blocks, 0, ix, bi)
-      if (lvx_lms_pipelined_bb_p (BASIC_BLOCK_FOR_FN (cfun, ix)))
+      if (lms_pipelined_bb_p (BASIC_BLOCK_FOR_FN (cfun, ix)))
 	bitmap_set_bit (drop, ix);
     bitmap_and_compl_into (blocks, drop);
   }
@@ -12842,16 +12842,16 @@ lvx_regrename_inner_loops (void)
 
 #if CHECKING_P
 namespace selftest {
-extern void lvx_plc_cc_tests (void);
-extern void lvx_network_cc_tests (void);
+extern void lms_plc_cc_tests (void);
+extern void lms_network_cc_tests (void);
 
 /* Implements TARGET_RUN_TARGET_SELFTESTS.  */
 
 static void
 lvx_run_selftests (void)
 {
-  lvx_plc_cc_tests ();
-  lvx_network_cc_tests ();
+  lms_plc_cc_tests ();
+  lms_network_cc_tests ();
 }
 
 } /* namespace selftest */
@@ -12958,27 +12958,27 @@ lvx_machine_dependent_reorg (void)
      FINAL kernel.
 
      CODE GENERATION ENABLES THE WALK AS MUCH AS THE PROBE DOES.  The dump is
-     one consumer and codegen the other (`if (!dump_file && !lvx_lms_codegen)
-     return;' in the function itself), so gating on `lvx_lms_probe' alone
+     one consumer and codegen the other (`if (!dump_file && !lms_codegen)
+     return;' in the function itself), so gating on `lms_probe' alone
      would make `-mlms-codegen -mlms-pipeline' silently inert -- a `probe'
      reads as reporting, not as the master switch.  */
-  bool cms_ok = (optimize && (lvx_lms_probe || lvx_lms_codegen)
+  bool cms_ok = (optimize && (lms_probe || lms_codegen)
 		 && optimize_function_for_speed_p (cfun));
 
   /* Doloop optimization. */
   if (optimize)
     {
       lvx_check_doloop_discoverable ();
-      if (lvx_lms_probe_cfg)
-	lvx_lms_dump_cfg ("reorg: before reorg_loops");
+      if (lms_probe_cfg)
+	lms_dump_cfg ("reorg: before reorg_loops");
       /* Charged to TV_SMS with the pipeliner.  The mapping is not modulo
 	 scheduling, but it is what the pipeliner's exact doloop_end charge
 	 depends on, so one line reports the cost of the pair.  */
       timevar_push (TV_SMS);
       reorg_loops (true, &lvx_doloop_hooks);
       timevar_pop (TV_SMS);
-      if (lvx_lms_probe_cfg)
-	lvx_lms_dump_cfg ("reorg: after reorg_loops");
+      if (lms_probe_cfg)
+	lms_dump_cfg ("reorg: after reorg_loops");
 
       /* NOTHING BETWEEN THE MAPPING AND THE END OF COMPILATION VERIFIES THE
 	 CFG unless the pipeliner runs: its loop_optimizer_init is the first
@@ -13002,7 +13002,7 @@ lvx_machine_dependent_reorg (void)
     {
       /* reorg_loops has just undone Phase A's straightening, and LMS
 	 refuses a loop with two entries.  Put them back before it looks.  */
-      lvx_lms_restore_preheaders ();
+      lms_restore_preheaders ();
 
       /* TV_SMS, GCC'S OWN MODULO-SCHEDULING TIMEVAR, REUSED.  Charged to
 	 TV_MACH_DEP as one line, `-ftime-report' could not say what the
@@ -13019,7 +13019,7 @@ lvx_machine_dependent_reorg (void)
 	 of the whole modulo-scheduling-plus-mapping machinery rather than of
 	 the pipeliner alone; the mapping's share is small.  */
       timevar_push (TV_SMS);
-      lvx_lms_pipeline_loops ();
+      lms_pipeline_loops ();
       timevar_pop (TV_SMS);
 
       /* NO SECOND reorg_loops.  The pipeliner relinks the inherited LOOPDO
@@ -13035,8 +13035,8 @@ lvx_machine_dependent_reorg (void)
      renumbers and merges blocks afterwards: the marks are derived from the
      emitted insns, which survive that.  Then its plan is checked against
      the bundles it got, while nothing has touched them.  */
-  bool owned = lvx_lms_own_blocks ();
-  lvx_lms_verify_bundles ();
+  bool owned = lms_own_blocks ();
+  lms_verify_bundles ();
 
   lvx_fix_pcreljump_ranges ();
 
@@ -13047,7 +13047,7 @@ lvx_machine_dependent_reorg (void)
   if ((optimize && flag_schedule_insns_after_reload) || owned)
     {
       lvx_bundle_ctor (get_max_uid () + 1);
-      lvx_lms_seed_dates (lvx_bundle->insn_cycle, lvx_bundle->max_uid);
+      lms_seed_dates (lvx_bundle->insn_cycle, lvx_bundle->max_uid);
     }
 
   df_analyze ();
@@ -13086,7 +13086,7 @@ lvx_machine_dependent_reorg (void)
 	}
     }
 
-  lvx_lms_bundles_free ();
+  lms_bundles_free ();
 
   if (lvx_bundle->max_uid)
     lvx_cfi_notes_for_bundles ();

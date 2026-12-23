@@ -34,10 +34,10 @@ along with GCC; see the file COPYING3.  If not see
    because they are what makes this a port rather than a re-derivation:
 
      IssueTable_availability      lvx_issue_availability
-     IssueItem_REQUIREMENTS       lvx_lms_resources_add into a zeroed vector
-     DDGraphArc THETA/OMEGA       lvx_lms_arc theta/omega
-     earlyDates/lateDates         lvx_rcms_windows, below
-     Formulation_buildResources   lvx_rcms_emit, the (resource, residue) rows
+     IssueItem_REQUIREMENTS       lms_resources_add into a zeroed vector
+     DDGraphArc THETA/OMEGA       lms_arc theta/omega
+     earlyDates/lateDates         lms_rcms_windows, below
+     Formulation_buildResources   lms_rcms_emit, the (resource, residue) rows
 
    WHAT IS DELIBERATELY NOT PORTED.  LAO owns its own ladder --
    Formulation_Schedule tries lambda_min, then lambda_max, then bisects --
@@ -79,7 +79,7 @@ along with GCC; see the file COPYING3.  If not see
    status line and name/value pairs back.
 
    AND WHY THAT IS SAFE.  Whatever the solver returns goes through
-   lvx_lms_accept_p exactly like any other engine's answer -- verified
+   lms_accept_p exactly like any other engine's answer -- verified
    against every arc and the modulo reservation table, then coloured.  A
    wrong solution cannot produce wrong code, only a refusal.  That property
    is what lets an external, untrusted, possibly buggy program sit inside
@@ -87,7 +87,7 @@ along with GCC; see the file COPYING3.  If not see
 
    HOW THE FORMULATION IS CHECKED WITHOUT A SOLVER.  -mlms-rcms-check takes
    the schedule another engine produced at this lambda and tests it against
-   every row this file would emit.  A schedule lvx_lms_accept_p has blessed
+   every row this file would emit.  A schedule lms_accept_p has blessed
    MUST be feasible in the model; if the model rejects it, the model is
    wrong -- a sign error, a residue off by one, a window too tight.  That is
    the control arm, it needs no solver, and it is what says the emitter is
@@ -147,8 +147,8 @@ along with GCC; see the file COPYING3.  If not see
 #include "selftest.h"
 #include "function-abi.h"
 #include "regrename.h"
-#include "config/lvx/lvx-plc.h"
-#include "config/lvx/lvx-network.h"
+#include "config/lvx/lms-plc.h"
+#include "config/lvx/lms-network.h"
 #include "reload.h"
 #include "rtl-iter.h"
 #include "sched-int.h"
@@ -165,33 +165,33 @@ along with GCC; see the file COPYING3.  If not see
 #include "target-def.h"
 #include "targhooks.h"
 #include "config/lvx/lvx-issue-table.inc"
-#include "config/lvx/lvx-lms.h"
-/* THE INCLUDE ORDER MATTERS at the tail: lvx-lms.h builds struct
+#include "config/lvx/lms.h"
+/* THE INCLUDE ORDER MATTERS at the tail: lms.h builds struct
    lvx_sched_resources by expanding LVX_ISSUE_RESOURCES, which
    lvx-issue-table.inc defines.  The other way round the struct comes out
    with no fields at all and every per-column accessor below fails on a
-   member that should exist.  Same order as lvx-cms.cc and lvx-sms.cc.  */
+   member that should exist.  Same order as lms-cms.cc and lms-sms.cc.  */
 
 /* A date beyond which no window is allowed to run.  The horizon is derived
    from the critical path, so this only bounds a pathological graph.  */
-#define LVX_RCMS_MAX_HORIZON 4096
+#define LMS_RCMS_MAX_HORIZON 4096
 
 /* Per-operation window, recomputed at every lambda.  */
-struct lvx_rcms_window
+struct lms_rcms_window
 {
   int lo;			/* earliest date, LAO's earlyDates */
   int hi;			/* latest date, LAO's lateDates */
 };
 
-struct lvx_rcms_state
+struct lms_rcms_state
 {
-  const struct lvx_lms_problem *p;
+  const struct lms_problem *p;
   unsigned n;
   /* b_i, one demand vector per operation, charged exactly as every other
-     engine charges it -- lvx_lms_resources_add, prefix included.  */
+     engine charges it -- lms_resources_add, prefix included.  */
   auto_vec<struct lvx_sched_resources> demand;
   /* Recomputed per lambda.  */
-  auto_vec<lvx_rcms_window> win;
+  auto_vec<lms_rcms_window> win;
   int horizon;
   /* Reported back to the driver.  */
   bool ok;
@@ -212,19 +212,19 @@ struct lvx_rcms_state
 /* One accessor per resource column, so that every place below which must
    stay in step with lvx-issue-table.inc is a use of LVX_ISSUE_RESOURCES
    and not a list to maintain.  */
-#define LVX_RCMS_ACCESSOR(R)						\
+#define LMS_RCMS_ACCESSOR(R)						\
   static unsigned							\
-  lvx_rcms_demand_##R (const struct lvx_sched_resources *s)		\
+  lms_rcms_demand_##R (const struct lvx_sched_resources *s)		\
   { return s->R##_count; }
-LVX_ISSUE_RESOURCES (LVX_RCMS_ACCESSOR)
-#undef LVX_RCMS_ACCESSOR
+LVX_ISSUE_RESOURCES (LMS_RCMS_ACCESSOR)
+#undef LMS_RCMS_ACCESSOR
 
 /* The latency an operation occupies for the makespan rows, p_i.  */
 
 static int
-lvx_rcms_plength (rtx_insn *insn)
+lms_rcms_plength (rtx_insn *insn)
 {
-  int l = lvx_lms_latency (insn);
+  int l = lms_latency (insn);
   return l > 0 ? l : 1;
 }
 
@@ -242,10 +242,10 @@ lvx_rcms_plength (rtx_insn *insn)
    moves on.  */
 
 static bool
-lvx_rcms_windows (struct lvx_rcms_state *st, int ii, const char **why)
+lms_rcms_windows (struct lms_rcms_state *st, int ii, const char **why)
 {
-  const struct lvx_lms_problem *p = st->p;
-  const auto_vec<lvx_lms_arc> &arcs = *p->arcs;
+  const struct lms_problem *p = st->p;
+  const auto_vec<lms_arc> &arcs = *p->arcs;
   const auto_vec<rtx_insn *> &seq = *p->seq;
   unsigned n = st->n, i;
   auto_vec<int> asap, alap;
@@ -260,7 +260,7 @@ lvx_rcms_windows (struct lvx_rcms_state *st, int ii, const char **why)
       bool moved = false;
       for (unsigned a = 0; a < arcs.length (); a++)
 	{
-	  const lvx_lms_arc *ar = &arcs[a];
+	  const lms_arc *ar = &arcs[a];
 	  int w = (int) (ar->theta - (HOST_WIDE_INT) ii * ar->omega);
 	  if (ar->src >= n || ar->dst >= n)
 	    continue;
@@ -286,9 +286,9 @@ lvx_rcms_windows (struct lvx_rcms_state *st, int ii, const char **why)
      later than its earliest.  */
   int h = 0;
   for (i = 0; i < n; i++)
-    h = MAX (h, asap[i] + lvx_rcms_plength (seq[i]));
-  h += MAX (0, lvx_lms_rcms_margin) * ii;
-  if (h > LVX_RCMS_MAX_HORIZON)
+    h = MAX (h, asap[i] + lms_rcms_plength (seq[i]));
+  h += MAX (0, lms_rcms_margin) * ii;
+  if (h > LMS_RCMS_MAX_HORIZON)
     {
       *why = "rcms: horizon too large";
       return false;
@@ -297,13 +297,13 @@ lvx_rcms_windows (struct lvx_rcms_state *st, int ii, const char **why)
 
   /* Latest: longest path to the sink, from the horizon back.  */
   for (i = 0; i < n; i++)
-    alap[i] = h - lvx_rcms_plength (seq[i]);
+    alap[i] = h - lms_rcms_plength (seq[i]);
   for (unsigned pass = 0; pass <= n; pass++)
     {
       bool moved = false;
       for (unsigned a = 0; a < arcs.length (); a++)
 	{
-	  const lvx_lms_arc *ar = &arcs[a];
+	  const lms_arc *ar = &arcs[a];
 	  int w = (int) (ar->theta - (HOST_WIDE_INT) ii * ar->omega);
 	  if (ar->src >= n || ar->dst >= n)
 	    continue;
@@ -346,11 +346,11 @@ lvx_rcms_windows (struct lvx_rcms_state *st, int ii, const char **why)
    verified, and a divergence between them cannot hide.  */
 
 static bool
-lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
+lms_rcms_model (struct lms_rcms_state *st, int ii, FILE *f,
 		const auto_vec<int> *check, const char **why)
 {
-  const struct lvx_lms_problem *p = st->p;
-  const auto_vec<lvx_lms_arc> &arcs = *p->arcs;
+  const struct lms_problem *p = st->p;
+  const auto_vec<lms_arc> &arcs = *p->arcs;
   const auto_vec<rtx_insn *> &seq = *p->seq;
   unsigned n = st->n, i;
   int t;
@@ -387,9 +387,9 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 
      The width weighting is the main difference from the LAO equations, and
      the framework's own MCRL relaxation makes the same adjustment --
-     lvx_lms_mcrl_dates makes the flow leaving a producer node NREGS (i).
+     lms_mcrl_dates makes the flow leaving a producer node NREGS (i).
      The criterion for which producers count, and how their width is read,
-     is the one lvx_lms_mcrl_dates applies, so the ILP and the relaxation
+     is the one lms_mcrl_dates applies, so the ILP and the relaxation
      price the same quantity.  */
   auto_vec<int> nregs;
   bool any_life = false;
@@ -416,21 +416,21 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
      objective.  */
   int rmax = 64;
   bool bound = false;
-  if (lvx_lms_rcms_max_pressure != NULL && lvx_lms_rcms_max_pressure[0])
+  if (lms_rcms_max_pressure != NULL && lms_rcms_max_pressure[0])
     {
       bound = true;
-      rmax = (!strcmp (lvx_lms_rcms_max_pressure, "pool")
-	      ? p->pool : atoi (lvx_lms_rcms_max_pressure));
+      rmax = (!strcmp (lms_rcms_max_pressure, "pool")
+	      ? p->pool : atoi (lms_rcms_max_pressure));
       rmax = MAX (rmax, 0);
     }
-  const bool mmrp = (lvx_lms_rcms_objective == 3
-		     || lvx_lms_rcms_objective == 4);
+  const bool mmrp = (lms_rcms_objective == 3
+		     || lms_rcms_objective == 4);
   const bool press = mmrp || bound;
 
   /* Under the pressure rows a value counts as soon as it holds a register
      past the loop, even with no reader inside it: one live on the exit edge
      keeps its register to the end of the drain
-     (lvx_lms_lrange_part::occ_last).  MaxLive counts the same set.  */
+     (lms_lrange_part::occ_last).  MaxLive counts the same set.  */
   if (press)
     for (i = 0; i < n; i++)
       if (nregs[i] == 0 && (*p->exitlive)[i])
@@ -440,8 +440,8 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 	  any_life = true;
 	}
 
-  const bool mcrl = ((lvx_lms_rcms_objective == 2
-		      || lvx_lms_rcms_objective == 4) && any_life);
+  const bool mcrl = ((lms_rcms_objective == 2
+		      || lms_rcms_objective == 4) && any_life);
   const bool want_span = !mcrl && !mmrp;
 
   /* AGGREGATED OR DISAGGREGATED.  -mlms-rcms-deps.  LAO's
@@ -451,7 +451,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
      relaxation, the disaggregated rows constrain every date.  The same
      integer program either way, so the optima must agree -- a difference
      between the two forms is a bug, not a result.  */
-  const bool disagg = (lvx_lms_rcms_deps == 1);
+  const bool disagg = (lms_rcms_deps == 1);
 
   /* THE KILLERS.  One per value, with no resource demand.  It is a general
      integer k_i only for aggregated MCRL; disaggregated, or wherever the
@@ -465,7 +465,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
      value alive a whole interval longer.  Under the pressure rows a value
      live on the exit edge also takes an arc from EVERY operation, latency
      II: the drain replays the work in flight, which must not overwrite the
-     register its reconciliation copy reads -- lvx_lms_lrange_part::occ_last,
+     register its reconciliation copy reads -- lms_lrange_part::occ_last,
      the schedule's last date plus one interval.  */
   struct kill_arc { unsigned v, j; int l, a; };
   auto_vec<kill_arc> karcs;
@@ -473,7 +473,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
     {
       for (unsigned a = 0; a < arcs.length (); a++)
 	{
-	  const lvx_lms_arc *ar = &arcs[a];
+	  const lms_arc *ar = &arcs[a];
 	  if (ar->kind != LVX_ARC_REG_RAW || ar->src >= n || ar->dst >= n
 	      || nregs[ar->src] == 0)
 	    continue;
@@ -578,7 +578,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 		  fprintf (f, " %+d x_%u_%d", -nregs[i] * t, i, t);
 	}
       if (want_span)
-	fprintf (f, " %sspan", lvx_lms_rcms_objective == 0 ? "0 " : "");
+	fprintf (f, " %sspan", lms_rcms_objective == 0 ? "0 " : "");
       fprintf (f, "\nSubject To\n");
     }
 
@@ -612,7 +612,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
      sums is empty and the row cannot bind.  ---- */
   for (unsigned a = 0; a < arcs.length (); a++)
     {
-      const lvx_lms_arc *ar = &arcs[a];
+      const lms_arc *ar = &arcs[a];
       int w = (int) (ar->theta - (HOST_WIDE_INT) ii * ar->omega);
 
       if (ar->src >= n || ar->dst >= n)
@@ -691,19 +691,19 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
   /* ---- resources: one row per (column, residue).  Exact rather than
      conservative because the stage offsets are uniform, so charging at
      issue only relabels the residues.  ---- */
-#define LVX_RCMS_RES_ROWS(R)						\
+#define LMS_RCMS_RES_ROWS(R)						\
   do {									\
     unsigned avail = lvx_issue_availability.R;				\
     unsigned total = 0;							\
     for (i = 0; i < n; i++)						\
-      total += lvx_rcms_demand_##R (&st->demand[i]);			\
+      total += lms_rcms_demand_##R (&st->demand[i]);			\
     if (total != 0 && avail != 0)					\
       for (int tau = 0; tau < ii; tau++)				\
 	{								\
 	  unsigned most = 0, used = 0;					\
 	  for (i = 0; i < n; i++)					\
 	    {								\
-	      unsigned b = lvx_rcms_demand_##R (&st->demand[i]);	\
+	      unsigned b = lms_rcms_demand_##R (&st->demand[i]);	\
 	      if (b == 0)						\
 		continue;						\
 	      for (t = st->win[i].lo; t <= st->win[i].hi; t++)		\
@@ -720,7 +720,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 	      fprintf (f, " res_%s_%d:", #R, tau);			\
 	      for (i = 0; i < n; i++)					\
 		{							\
-		  unsigned b = lvx_rcms_demand_##R (&st->demand[i]);	\
+		  unsigned b = lms_rcms_demand_##R (&st->demand[i]);	\
 		  if (b == 0)						\
 		    continue;						\
 		  for (t = st->win[i].lo; t <= st->win[i].hi; t++)	\
@@ -731,8 +731,8 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 	    }								\
 	}								\
   } while (0);
-  LVX_ISSUE_RESOURCES (LVX_RCMS_RES_ROWS)
-#undef LVX_RCMS_RES_ROWS
+  LVX_ISSUE_RESOURCES (LMS_RCMS_RES_ROWS)
+#undef LMS_RCMS_RES_ROWS
 
   /* ---- the lifetime rows: killer (i) >= sigma_j + l for every arc into
      it.  Integer killer, aggregated MCRL: one general integer k_i and one
@@ -842,7 +842,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
     }
 
   /* ---- the pressure rows, one per residue: press_<tau>.  A value occupies
-     [sigma_i, kill_i], CLOSED -- the interval lvx_lms_colour occupies at
+     [sigma_i, kill_i], CLOSED -- the interval lms_colour occupies at
      claim level 1, the default, which claims the defining cycle for every
      range.  Claim level 2's exception for tied ranges is NOT modelled:
      every range claims.  So value i is live at T iff sigma_i <= T and
@@ -930,7 +930,7 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
 	for (t = st->win[i].lo; t <= st->win[i].hi; t++)
 	  if (t != 0)
 	    fprintf (f, " %+d x_%u_%d", -t, i, t);
-	fprintf (f, " >= %d\n", lvx_rcms_plength (seq[i]));
+	fprintf (f, " >= %d\n", lms_rcms_plength (seq[i]));
       }
 
   if (f)
@@ -976,28 +976,28 @@ lvx_rcms_model (struct lvx_rcms_state *st, int ii, FILE *f,
    new script rather than a new compiler.  */
 
 static bool
-lvx_rcms_solve (const char *model, const char *sol, const char **why)
+lms_rcms_solve (const char *model, const char *sol, const char **why)
 {
   char secs[32];
   char *argv[5];
   int status = 0, err = 0;
   const char *msg;
 
-  if (lvx_lms_rcms_solver == NULL || lvx_lms_rcms_solver[0] == '\0')
+  if (lms_rcms_solver == NULL || lms_rcms_solver[0] == '\0')
     {
       *why = "rcms: no solver configured (-mlms-rcms-solver=)";
       return false;
     }
 
-  sprintf (secs, "%d", MAX (1, lvx_lms_rcms_seconds));
-  argv[0] = const_cast<char *> (lvx_lms_rcms_solver);
+  sprintf (secs, "%d", MAX (1, lms_rcms_seconds));
+  argv[0] = const_cast<char *> (lms_rcms_solver);
   argv[1] = const_cast<char *> (model);
   argv[2] = const_cast<char *> (sol);
   argv[3] = secs;
   argv[4] = NULL;
 
-  msg = pex_one (PEX_SEARCH | PEX_LAST, lvx_lms_rcms_solver, argv,
-		 "lvx-rcms", NULL, NULL, &status, &err);
+  msg = pex_one (PEX_SEARCH | PEX_LAST, lms_rcms_solver, argv,
+		 "lms-rcms", NULL, NULL, &status, &err);
   if (msg != NULL)
     {
       *why = "rcms: could not run the solver wrapper";
@@ -1019,7 +1019,7 @@ lvx_rcms_solve (const char *model, const char *sol, const char **why)
    wearing a minimum's name.  */
 
 static bool
-lvx_rcms_read (struct lvx_rcms_state *st, const char *sol,
+lms_rcms_read (struct lms_rcms_state *st, const char *sol,
 	       auto_vec<int> &sigma, const char **why)
 {
   FILE *f = fopen (sol, "r");
@@ -1112,24 +1112,24 @@ lvx_rcms_read (struct lvx_rcms_state *st, const char *sol,
    before any optimality claim rests on it, and it catches them on the real
    corpus rather than on a hand-written example.
 
-   A failure here is a bug in the MODEL, not in CMS: lvx_lms_accept_p has
+   A failure here is a bug in the MODEL, not in CMS: lms_accept_p has
    already verified the schedule against every arc and the reservation
    table.  That asymmetry is what makes the test worth having.  */
 
 static void
-lvx_rcms_selfcheck (struct lvx_rcms_state *st, int ii)
+lms_rcms_selfcheck (struct lms_rcms_state *st, int ii)
 {
-  const struct lvx_lms_problem *p = st->p;
+  const struct lms_problem *p = st->p;
   auto_vec<int> probe;
   const char *last_bad = NULL;
   int passes = 0;
   const char *why = NULL;
 
-  if (!lvx_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta, probe,
+  if (!lms_cms_swo_at_ii (*p->seq, *p->arcs, *p->height, ii, p->delta, probe,
 			  1, &passes, &last_bad, 0, -1, p->livein, p->crit))
     {
-      if (lvx_lms_rcms_trace)
-	lvx_lms_dump (";; lvx rcms:   check ii=%d: cms found nothing to"
+      if (lms_rcms_trace)
+	lms_dump (";; lvx rcms:   check ii=%d: cms found nothing to"
 		      " check\n", ii);
       return;
     }
@@ -1137,28 +1137,28 @@ lvx_rcms_selfcheck (struct lvx_rcms_state *st, int ii)
   auto_vec<int> cblame, cculprit;
   cblame.safe_grow_cleared (st->n);
   cculprit.safe_grow_cleared (st->n);
-  const char *acc = lvx_lms_accept_p (*p->seq, *p->arcs, ii, probe,
+  const char *acc = lms_accept_p (*p->seq, *p->arcs, ii, probe,
 				      p->livein, &cblame, &cculprit);
   if (acc != NULL)
     {
-      if (lvx_lms_rcms_trace)
-	lvx_lms_dump (";; lvx rcms:   check ii=%d: cms schedule not accepted"
+      if (lms_rcms_trace)
+	lms_dump (";; lvx rcms:   check ii=%d: cms schedule not accepted"
 		      " (%s), not a model test\n", ii, acc);
       return;
     }
 
-  if (lvx_rcms_model (st, ii, NULL, &probe, &why))
-    lvx_lms_dump (";; lvx rcms: fn=%s ii=%d modelcheck=ok\n",
+  if (lms_rcms_model (st, ii, NULL, &probe, &why))
+    lms_dump (";; lvx rcms: fn=%s ii=%d modelcheck=ok\n",
 		  current_function_name (), ii);
   else
-    lvx_lms_dump (";; lvx rcms: fn=%s ii=%d MODELCHECK=FAILED %s\n",
+    lms_dump (";; lvx rcms: fn=%s ii=%d MODELCHECK=FAILED %s\n",
 		  current_function_name (), ii, why);
 }
 
 /* Model size, for the dump: what the solver is being asked to do.  */
 
 static void
-lvx_rcms_size (struct lvx_rcms_state *st, int ii, int *nvar, int *nrow)
+lms_rcms_size (struct lms_rcms_state *st, int ii, int *nvar, int *nrow)
 {
   unsigned n = st->n, i;
   int v = 1, r = 0;
@@ -1166,10 +1166,10 @@ lvx_rcms_size (struct lvx_rcms_state *st, int ii, int *nvar, int *nrow)
   for (i = 0; i < n; i++)
     v += st->win[i].hi - st->win[i].lo + 1;
   r += n;			  /* assignments */
-  if (lvx_lms_rcms_deps == 1)	  /* dependences: a row per date of the source */
+  if (lms_rcms_deps == 1)	  /* dependences: a row per date of the source */
     for (unsigned a = 0; a < st->p->arcs->length (); a++)
       {
-	const lvx_lms_arc *ar = &(*st->p->arcs)[a];
+	const lms_arc *ar = &(*st->p->arcs)[a];
 	if (ar->src < n)
 	  r += st->win[ar->src].hi - st->win[ar->src].lo + 1;
       }
@@ -1182,9 +1182,9 @@ lvx_rcms_size (struct lvx_rcms_state *st, int ii, int *nvar, int *nrow)
 }
 
 static void *
-lvx_rcms_prepare (const struct lvx_lms_problem *p)
+lms_rcms_prepare (const struct lms_problem *p)
 {
-  struct lvx_rcms_state *st = new lvx_rcms_state;
+  struct lms_rcms_state *st = new lms_rcms_state;
   unsigned i;
 
   st->p = p;
@@ -1203,22 +1203,22 @@ lvx_rcms_prepare (const struct lvx_lms_problem *p)
   for (i = 0; i < st->n; i++)
     {
       memset (&st->demand[i], 0, sizeof (st->demand[i]));
-      lvx_lms_resources_add (&st->demand[i], (*p->seq)[i]);
+      lms_resources_add (&st->demand[i], (*p->seq)[i]);
     }
   return st;
 }
 
 static void
-lvx_rcms_finish (void *state)
+lms_rcms_finish (void *state)
 {
-  delete (struct lvx_rcms_state *) state;
+  delete (struct lms_rcms_state *) state;
 }
 
 static bool
-lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
+lms_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
 			 const char **why, int *passes)
 {
-  struct lvx_rcms_state *st = (struct lvx_rcms_state *) state;
+  struct lms_rcms_state *st = (struct lms_rcms_state *) state;
   const char *model = NULL, *sol = NULL;
   auto_vec<int> blame, culprit;
   bool ok = false;
@@ -1231,17 +1231,17 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
 
   (*passes)++;
 
-  if (!lvx_rcms_windows (st, ii, why))
+  if (!lms_rcms_windows (st, ii, why))
     goto out;
 
-  if (lvx_lms_rcms_check)
-    lvx_rcms_selfcheck (st, ii);
+  if (lms_rcms_check)
+    lms_rcms_selfcheck (st, ii);
 
-  if (dump_file && lvx_lms_probe)
+  if (dump_file && lms_probe)
     {
       int nvar, nrow;
-      lvx_rcms_size (st, ii, &nvar, &nrow);
-      lvx_lms_dump (";; lvx rcms: fn=%s ii=%d horizon=%d vars=%d rows<=%d\n",
+      lms_rcms_size (st, ii, &nvar, &nrow);
+      lms_dump (";; lvx rcms: fn=%s ii=%d horizon=%d vars=%d rows<=%d\n",
 		    current_function_name (), ii, st->horizon, nvar, nrow);
     }
 
@@ -1249,7 +1249,7 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
      -mlms-rcms-dir it is kept beside the measurement, so the same instance
      can be re-solved later and by a different solver.  That is the only way
      to tell a formulation bug from a solver bug.  */
-  if (lvx_lms_rcms_dir != NULL && lvx_lms_rcms_dir[0] != '\0')
+  if (lms_rcms_dir != NULL && lms_rcms_dir[0] != '\0')
     {
       /* The name has to carry the INTERVAL and a serial, not just the
 	 function: the ladder asks the same function for several intervals
@@ -1260,7 +1260,7 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
       char tag[64];
 
       sprintf (tag, ".ii%d.%d.lp", ii, serial++);
-      model = ACONCAT ((lvx_lms_rcms_dir, "/", current_function_name (),
+      model = ACONCAT ((lms_rcms_dir, "/", current_function_name (),
 			tag, NULL));
       sol = ACONCAT ((model, ".sol", NULL));
     }
@@ -1277,7 +1277,7 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
 	*why = "rcms: cannot write the model";
 	goto out;
       }
-    if (!lvx_rcms_model (st, ii, f, NULL, why))
+    if (!lms_rcms_model (st, ii, f, NULL, why))
       {
 	fclose (f);
 	goto out;
@@ -1285,9 +1285,9 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
     fclose (f);
   }
 
-  if (!lvx_rcms_solve (model, sol, why))
+  if (!lms_rcms_solve (model, sol, why))
     goto out;
-  if (!lvx_rcms_read (st, sol, sigma, why))
+  if (!lms_rcms_read (st, sol, sigma, why))
     {
       /* Distinguish the two refusals that look alike from outside: an
 	 interval proved impossible, and an interval the solver simply could
@@ -1301,31 +1301,31 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
   /* THE SOLVER'S ANSWER, CHECKED AGAINST THE ROWS IT WAS GIVEN.  Under
      -mlms-rcms-check the returned dates go through the same walk as the
      control arm: a solution that breaks a row is a model or solver bug,
-     named as such, whatever lvx_lms_accept_p goes on to say about it.  And
+     named as such, whatever lms_accept_p goes on to say about it.  And
      under the pressure rows the folded pressure of those dates, at the
      killers they imply, must not exceed the bound -- and must EQUAL the R
      the solver reports when MMRP was solved to optimality, since a lower
      pressure would be a better R.  */
-  if (lvx_lms_rcms_check || (dump_file && lvx_lms_probe))
+  if (lms_rcms_check || (dump_file && lms_probe))
     {
       const char *swhy = NULL;
-      bool press = (lvx_lms_rcms_objective == 3 || lvx_lms_rcms_objective == 4
-		    || (lvx_lms_rcms_max_pressure != NULL
-			&& lvx_lms_rcms_max_pressure[0]));
+      bool press = (lms_rcms_objective == 3 || lms_rcms_objective == 4
+		    || (lms_rcms_max_pressure != NULL
+			&& lms_rcms_max_pressure[0]));
       st->check_press = -1;
-      bool sok = lvx_rcms_model (st, ii, NULL, &sigma, &swhy);
-      if (lvx_lms_rcms_check)
-	lvx_lms_dump (";; lvx rcms: fn=%s ii=%d %s%s\n",
+      bool sok = lms_rcms_model (st, ii, NULL, &sigma, &swhy);
+      if (lms_rcms_check)
+	lms_dump (";; lvx rcms: fn=%s ii=%d %s%s\n",
 		      current_function_name (), ii,
 		      sok ? "solutioncheck=ok" : "SOLUTIONCHECK=FAILED ",
 		      sok ? "" : swhy);
       if (press && st->check_press >= 0)
 	{
 	  int r = (int) (st->sol_r + 0.5);
-	  bool mm = (lvx_lms_rcms_objective == 3
-		     || lvx_lms_rcms_objective == 4);
+	  bool mm = (lms_rcms_objective == 3
+		     || lms_rcms_objective == 4);
 	  bool bad = mm && st->sol_optimal && st->check_press != r;
-	  lvx_lms_dump (";; lvx rcms: fn=%s ii=%d rcmspress R=%d press=%d"
+	  lms_dump (";; lvx rcms: fn=%s ii=%d rcmspress R=%d press=%d"
 			" pool=%d %s%s\n", current_function_name (), ii, r,
 			st->check_press, st->p->pool,
 			st->sol_optimal ? "optimal" : "feasible",
@@ -1340,26 +1340,26 @@ lvx_rcms_schedule_at_ii (void *state, int ii, auto_vec<int> &sigma,
 
      BLAME AND CULPRIT ARE NOT OPTIONAL.  They look like out-parameters a
      caller may decline, but the colourability path writes through them
-     WITHOUT a null check (lvx-lms.cc, the flow-record loop), so passing
+     WITHOUT a null check (lms.cc, the flow-record loop), so passing
      NULL crashes the compiler on exactly the loops whose kernel will not
      colour -- a crash where a refusal should be reported.  Allocate them,
      as SMS does.  */
   blame.safe_grow_cleared (st->n);
   culprit.safe_grow_cleared (st->n);
-  *why = lvx_lms_accept_p (*st->p->seq, *st->p->arcs, ii, sigma,
+  *why = lms_accept_p (*st->p->seq, *st->p->arcs, ii, sigma,
 			   st->p->livein, &blame, &culprit);
   ok = (*why == NULL);
-  if (ok && dump_file && lvx_lms_probe)
+  if (ok && dump_file && lms_probe)
     /* SAY WHICH KIND OF ANSWER THIS IS.  An interval taken with nothing
        undecided below it is the MINIMUM, proved; one taken after the solver
        gave up somewhere lower is only an upper bound, and reporting the two
        the same way is what would let an optimality claim rest on a
        timeout.  */
-    lvx_lms_dump (";; lvx rcms: fn=%s ii=%d rcmsbound=%s undecided=%d\n",
+    lms_dump (";; lvx rcms: fn=%s ii=%d rcmsbound=%s undecided=%d\n",
 		  current_function_name (), ii,
 		  st->undecided == 0 ? "minimum" : "upper", st->undecided);
-  if (lvx_lms_rcms_trace)
-    lvx_lms_dump (";; lvx rcms:   ii=%d acceptance: %s\n", ii,
+  if (lms_rcms_trace)
+    lms_dump (";; lvx rcms:   ii=%d acceptance: %s\n", ii,
 		  ok ? "taken" : *why);
 
 out:
@@ -1367,13 +1367,13 @@ out:
      rarely the bottleneck: most refusals are a window, a model check or
      the acceptance failing before or after it, and this line is what makes
      the reasons countable.  */
-  if (!ok && dump_file && lvx_lms_probe)
-    lvx_lms_dump (";; lvx rcms: fn=%s ii=%d rcmsrefused: %s\n",
+  if (!ok && dump_file && lms_probe)
+    lms_dump (";; lvx rcms: fn=%s ii=%d rcmsrefused: %s\n",
 		  current_function_name (), ii,
 		  (why != NULL && *why != NULL) ? *why : "unstated");
 
-  if (!(lvx_lms_rcms_dir != NULL && lvx_lms_rcms_dir[0] != '\0')
-      && !lvx_lms_rcms_keep)
+  if (!(lms_rcms_dir != NULL && lms_rcms_dir[0] != '\0')
+      && !lms_rcms_keep)
     {
       if (model)
 	unlink (model);
@@ -1383,6 +1383,6 @@ out:
   return ok;
 }
 
-const struct lvx_lms_engine lvx_rcms_engine = {
-  "rcms", lvx_rcms_prepare, lvx_rcms_schedule_at_ii, lvx_rcms_finish
+const struct lms_engine lms_rcms_engine = {
+  "rcms", lms_rcms_prepare, lms_rcms_schedule_at_ii, lms_rcms_finish
 };

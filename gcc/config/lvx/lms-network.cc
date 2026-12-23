@@ -17,7 +17,7 @@ You should have received a copy of the GNU General Public License
 along with GCC; see the file COPYING3.  If not see
 <http://www.gnu.org/licenses/>.  */
 
-/* See lvx-network.h for what this is and why.  */
+/* See lms-network.h for what this is and why.  */
 
 #define IN_TARGET_CODE 1
 
@@ -27,14 +27,14 @@ along with GCC; see the file COPYING3.  If not see
 #include "backend.h"
 #include "vec.h"
 #include "selftest.h"
-#include "config/lvx/lvx-network.h"
+#include "config/lvx/lms-network.h"
 
 /* A cap on augmentations, so a mistake reports rather than hangs -- the same
-   discipline lvx-plc.cc applies to its relaxation rounds.  */
-#define LVX_NETWORK_MAX_ROUNDS 100000
+   discipline lms-plc.cc applies to its relaxation rounds.  */
+#define LMS_NETWORK_MAX_ROUNDS 100000
 
 unsigned
-lvx_network::add_node (HOST_WIDE_INT requirement)
+lms_network::add_node (HOST_WIDE_INT requirement)
 {
   node n;
   n.requirement = requirement;
@@ -46,7 +46,7 @@ lvx_network::add_node (HOST_WIDE_INT requirement)
 }
 
 unsigned
-lvx_network::add_arc (unsigned tail, unsigned head, HOST_WIDE_INT capacity,
+lms_network::add_arc (unsigned tail, unsigned head, HOST_WIDE_INT capacity,
 		      HOST_WIDE_INT cost)
 {
   gcc_checking_assert (tail < m_nodes.length () && head < m_nodes.length ());
@@ -61,7 +61,7 @@ lvx_network::add_arc (unsigned tail, unsigned head, HOST_WIDE_INT capacity,
 }
 
 void
-lvx_network::set_requirement (unsigned nd, HOST_WIDE_INT requirement)
+lms_network::set_requirement (unsigned nd, HOST_WIDE_INT requirement)
 {
   gcc_checking_assert (nd < m_nodes.length ());
   HOST_WIDE_INT was = m_nodes[nd].requirement;
@@ -80,7 +80,7 @@ lvx_network::set_requirement (unsigned nd, HOST_WIDE_INT requirement)
    means the formulation is wrong rather than the loop unschedulable.  */
 
 bool
-lvx_network::initial_potentials (void)
+lms_network::initial_potentials (void)
 {
   unsigned n = m_nodes.length ();
   for (unsigned i = 0; i < n; i++)
@@ -237,7 +237,7 @@ private:
    flows and potentials change after it.  */
 
 void
-lvx_network::build_incidence (void)
+lms_network::build_incidence (void)
 {
   unsigned n = m_nodes.length (), m = m_arcs.length ();
 
@@ -269,7 +269,7 @@ lvx_network::build_incidence (void)
    residual network, which is legitimate exactly because of that invariant.  */
 
 bool
-lvx_network::augment (unsigned src, unsigned dst, HOST_WIDE_INT amount)
+lms_network::augment (unsigned src, unsigned dst, HOST_WIDE_INT amount)
 {
   unsigned n = m_nodes.length ();
 
@@ -386,20 +386,20 @@ lvx_network::augment (unsigned src, unsigned dst, HOST_WIDE_INT amount)
   return true;
 }
 
-enum lvx_network_result
-lvx_network::solve (void)
+enum lms_network_result
+lms_network::solve (void)
 {
   unsigned n = m_nodes.length ();
   m_cost = 0;
   if (n == 0)
-    return LVX_NETWORK_SOLVED;
+    return LMS_NETWORK_SOLVED;
 
   for (unsigned a = 0; a < m_arcs.length (); a++)
     m_arcs[a].flow = 0;
 
   build_incidence ();
   if (!initial_potentials ())
-    return LVX_NETWORK_UNBOUNDED;
+    return LMS_NETWORK_UNBOUNDED;
 
   /* Route each supply to a deficit.  Taking them one pair at a time keeps the
      invariant simple at the cost of more searches, which is the trade this
@@ -409,8 +409,8 @@ lvx_network::solve (void)
     {
       while (m_nodes[s].requirement > 0)
 	{
-	  if (++rounds > LVX_NETWORK_MAX_ROUNDS)
-	    return LVX_NETWORK_ITERATION_LIMIT;
+	  if (++rounds > LMS_NETWORK_MAX_ROUNDS)
+	    return LMS_NETWORK_ITERATION_LIMIT;
 
 	  unsigned d = n;
 	  for (unsigned t = 0; t < n; t++)
@@ -427,7 +427,7 @@ lvx_network::solve (void)
 	    amount = -m_nodes[d].requirement;
 
 	  if (!augment (s, d, amount))
-	    return LVX_NETWORK_INFEASIBLE;
+	    return LMS_NETWORK_INFEASIBLE;
 
 	  m_nodes[s].requirement -= amount;
 	  m_nodes[d].requirement += amount;
@@ -436,12 +436,12 @@ lvx_network::solve (void)
 
   for (unsigned s = 0; s < n; s++)
     if (m_nodes[s].requirement != 0)
-      return LVX_NETWORK_INFEASIBLE;
+      return LMS_NETWORK_INFEASIBLE;
 
   for (unsigned a = 0; a < m_arcs.length (); a++)
     m_cost += m_arcs[a].flow * m_arcs[a].cost;
 
-  return LVX_NETWORK_SOLVED;
+  return LMS_NETWORK_SOLVED;
 }
 
 #if CHECKING_P
@@ -452,9 +452,9 @@ namespace selftest {
    cheap one.  */
 
 static void
-lvx_network_test_two_paths (void)
+lms_network_test_two_paths (void)
 {
-  lvx_network net;
+  lms_network net;
   unsigned s = net.add_node (3);
   unsigned m1 = net.add_node (0);
   unsigned m2 = net.add_node (0);
@@ -464,7 +464,7 @@ lvx_network_test_two_paths (void)
   unsigned dear1 = net.add_arc (s, m2, 10, 5);
   unsigned dear2 = net.add_arc (m2, t, 10, 5);
 
-  ASSERT_EQ (net.solve (), LVX_NETWORK_SOLVED);
+  ASSERT_EQ (net.solve (), LMS_NETWORK_SOLVED);
   ASSERT_EQ (net.flow (cheap1), 3);
   ASSERT_EQ (net.flow (cheap2), 3);
   ASSERT_EQ (net.flow (dear1), 0);
@@ -476,15 +476,15 @@ lvx_network_test_two_paths (void)
    which is what distinguishes a min-cost flow from a shortest path.  */
 
 static void
-lvx_network_test_capacity_forces_split (void)
+lms_network_test_capacity_forces_split (void)
 {
-  lvx_network net;
+  lms_network net;
   unsigned s = net.add_node (4);
   unsigned t = net.add_node (-4);
   unsigned cheap = net.add_arc (s, t, 1, 1);
   unsigned dear = net.add_arc (s, t, 10, 7);
 
-  ASSERT_EQ (net.solve (), LVX_NETWORK_SOLVED);
+  ASSERT_EQ (net.solve (), LMS_NETWORK_SOLVED);
   ASSERT_EQ (net.flow (cheap), 1);
   ASSERT_EQ (net.flow (dear), 3);
   ASSERT_EQ (net.cost (), 1 * 1 + 3 * 7);
@@ -497,16 +497,16 @@ lvx_network_test_capacity_forces_split (void)
    scaled.  */
 
 static void
-lvx_network_test_producer_supplies_nregs (void)
+lms_network_test_producer_supplies_nregs (void)
 {
-  lvx_network net;
+  lms_network net;
   unsigned single = net.add_node (1);		/* nregs = 1 */
   unsigned quad = net.add_node (4);		/* nregs = 4 */
   unsigned sink = net.add_node (-5);
   unsigned a1 = net.add_arc (single, sink, -1, 2);
   unsigned a4 = net.add_arc (quad, sink, -1, 2);
 
-  ASSERT_EQ (net.solve (), LVX_NETWORK_SOLVED);
+  ASSERT_EQ (net.solve (), LMS_NETWORK_SOLVED);
   ASSERT_EQ (net.flow (a1), 1);
   ASSERT_EQ (net.flow (a4), 4);
   /* 2 * (1 + 4): the quad costs four times the single over the same arc
@@ -518,61 +518,61 @@ lvx_network_test_producer_supplies_nregs (void)
    fills tuple widths in after the nodes exist.  */
 
 static void
-lvx_network_test_set_requirement (void)
+lms_network_test_set_requirement (void)
 {
-  lvx_network net;
+  lms_network net;
   unsigned s = net.add_node (0);
   unsigned t = net.add_node (0);
   unsigned e = net.add_arc (s, t, -1, 3);
   net.set_requirement (s, 2);
   net.set_requirement (t, -2);
 
-  ASSERT_EQ (net.solve (), LVX_NETWORK_SOLVED);
+  ASSERT_EQ (net.solve (), LMS_NETWORK_SOLVED);
   ASSERT_EQ (net.flow (e), 2);
   ASSERT_EQ (net.cost (), 6);
 
   /* And overwriting a supply replaces it rather than accumulating.  */
-  lvx_network net2;
+  lms_network net2;
   unsigned s2 = net2.add_node (9);
   unsigned t2 = net2.add_node (-1);
   net2.set_requirement (s2, 1);
   unsigned e2 = net2.add_arc (s2, t2, -1, 1);
-  ASSERT_EQ (net2.solve (), LVX_NETWORK_SOLVED);
+  ASSERT_EQ (net2.solve (), LMS_NETWORK_SOLVED);
   ASSERT_EQ (net2.flow (e2), 1);
 }
 
 /* A supply with nowhere to go is infeasible, and says so.  */
 
 static void
-lvx_network_test_infeasible (void)
+lms_network_test_infeasible (void)
 {
-  lvx_network net;
+  lms_network net;
   net.add_node (2);
   net.add_node (-2);
   /* No arc between them.  */
-  ASSERT_EQ (net.solve (), LVX_NETWORK_INFEASIBLE);
+  ASSERT_EQ (net.solve (), LMS_NETWORK_INFEASIBLE);
 }
 
 /* A negative circuit of unbounded capacity has no finite optimum.  */
 
 static void
-lvx_network_test_unbounded (void)
+lms_network_test_unbounded (void)
 {
-  lvx_network net;
+  lms_network net;
   unsigned a = net.add_node (1);
   unsigned b = net.add_node (-1);
   net.add_arc (a, b, -1, 1);
   net.add_arc (b, a, -1, -5);
-  ASSERT_EQ (net.solve (), LVX_NETWORK_UNBOUNDED);
+  ASSERT_EQ (net.solve (), LMS_NETWORK_UNBOUNDED);
 }
 
 /* An empty instance is solved, not a crash.  */
 
 static void
-lvx_network_test_empty (void)
+lms_network_test_empty (void)
 {
-  lvx_network net;
-  ASSERT_EQ (net.solve (), LVX_NETWORK_SOLVED);
+  lms_network net;
+  ASSERT_EQ (net.solve (), LMS_NETWORK_SOLVED);
   ASSERT_EQ (net.cost (), 0);
 }
 
@@ -591,7 +591,7 @@ lvx_network_test_empty (void)
    The generator is a fixed-seed xorshift so a failure is reproducible.  */
 
 static void
-lvx_network_test_optimality_certificate (void)
+lms_network_test_optimality_certificate (void)
 {
   unsigned state = 0x9e3779b9u;
   auto rnd = [&state] (unsigned m) -> unsigned
@@ -604,7 +604,7 @@ lvx_network_test_optimality_certificate (void)
 
   for (int trial = 0; trial < 40; trial++)
     {
-      lvx_network net;
+      lms_network net;
       unsigned n = 4 + rnd (12);
       auto_vec<HOST_WIDE_INT> req;
       HOST_WIDE_INT bal = 0;
@@ -641,7 +641,7 @@ lvx_network_test_optimality_certificate (void)
 			 (HOST_WIDE_INT) rnd (9));
 	}
 
-      if (net.solve () != LVX_NETWORK_SOLVED)
+      if (net.solve () != LMS_NETWORK_SOLVED)
 	continue;			/* infeasible draws are not the test */
 
       /* Conservation at every node.  */
@@ -678,16 +678,16 @@ lvx_network_test_optimality_certificate (void)
 /* Run all of the above.  */
 
 void
-lvx_network_cc_tests (void)
+lms_network_cc_tests (void)
 {
-  lvx_network_test_optimality_certificate ();
-  lvx_network_test_empty ();
-  lvx_network_test_two_paths ();
-  lvx_network_test_capacity_forces_split ();
-  lvx_network_test_producer_supplies_nregs ();
-  lvx_network_test_set_requirement ();
-  lvx_network_test_infeasible ();
-  lvx_network_test_unbounded ();
+  lms_network_test_optimality_certificate ();
+  lms_network_test_empty ();
+  lms_network_test_two_paths ();
+  lms_network_test_capacity_forces_split ();
+  lms_network_test_producer_supplies_nregs ();
+  lms_network_test_set_requirement ();
+  lms_network_test_infeasible ();
+  lms_network_test_unbounded ();
 }
 
 } /* namespace selftest */
