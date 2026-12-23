@@ -255,8 +255,7 @@ lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
 
 extern const char *lms_verify (const auto_vec<rtx_insn *> &,
 				   const auto_vec<lms_arc> &, int,
-				   const auto_vec<int> &,
-				   auto_vec<int> * = NULL);
+				   const auto_vec<int> &);
 
 /* THE PROBLEM ONE ENGINE IS ASKED TO SCHEDULE.
 

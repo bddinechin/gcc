@@ -2133,8 +2133,7 @@ lms_accept_p (const auto_vec<rtx_insn *> &seq,
 const char *
 lms_verify (const auto_vec<rtx_insn *> &seq,
 		const auto_vec<lms_arc> &arcs,
-		int ii, const auto_vec<int> &sigma,
-		auto_vec<int> *guilty)
+		int ii, const auto_vec<int> &sigma)
 {
   if (ii <= 0 || sigma.length () != seq.length ())
     return "malformed schedule";
@@ -2146,10 +2145,6 @@ lms_verify (const auto_vec<rtx_insn *> &seq,
 	{
 	  /* THE SQUEAK, NAMED.  Both ends are implicated:
 	     the destination is too early, or the source too late.  */
-	  if (guilty && arcs[a].dst < guilty->length ())
-	    (*guilty)[arcs[a].dst]++;
-	  if (guilty && arcs[a].src < guilty->length ())
-	    (*guilty)[arcs[a].src]++;
 	  return "dependence arc violated";
 	}
     }
@@ -2171,14 +2166,11 @@ lms_verify (const auto_vec<rtx_insn *> &seq,
       if (!lms_slot_fits_p (&slot[at], seq[i], sigma[i]))
 	{
 	  /* THE SQUEAK, NAMED.  An overflow is a COMPETITION
-	     for one residue, so everything already standing in it is as guilty
-	     as the instruction that did not fit -- blaming only the latter
-	     would make the squeak an artefact of iteration order.  */
-	  if (guilty && i < guilty->length ())
-	    (*guilty)[i]++;
-	  for (unsigned j = 0; guilty && j < i; j++)
-	    if (((sigma[j] % ii) + ii) % ii == at && j < guilty->length ())
-	      (*guilty)[j]++;
+	     for one residue, so everything already standing in it was as much
+	     the cause as the instruction that did not fit.  Attributing the
+	     refusal to instructions was measured four times and never moved
+	     the corpus, so the verifier names the reason and not the
+	     accused.  */
 	  return "modulo reservation overflows";
 	}
       lms_resources_add (&slot[at], seq[i], sigma[i]);

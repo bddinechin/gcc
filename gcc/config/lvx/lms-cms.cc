@@ -268,13 +268,12 @@ lms_cms_converge (const auto_vec<rtx_insn *> &seq,
      tasks, and a cycle scheduler never fails: it places every instruction, so
      the only signal of its own is `when - earliest', the delay a placement
      suffered, which says which task waited but not which task to move.  The
-     real failure is in the PROJECTION, and lms_verify knows exactly which
-     instructions caused it.  Every copy that completes asks the oracle, and
-     every refusal names its culprits here; what survives when the budget runs
-     out is the squeak, accumulated over the whole construction rather than
-     over one copy.  */
-  auto_vec<int> guilty;
-  guilty.safe_grow_cleared (n);
+     real failure is in the PROJECTION.  Attributing it to instructions --
+     asking the oracle which ones caused each refusal and accumulating that
+     over the construction -- was built and measured four times, and never
+     moved the corpus: what carries the mechanism is how far a released task
+     is delayed, which this signal does not control.  So the oracle is asked
+     whether the schedule settles and not who to blame.  */
   for (unsigned k = 0; k < cells; k++)
     date[k] = -1;
 
@@ -697,7 +696,7 @@ lms_cms_converge (const auto_vec<rtx_insn *> &seq,
 		auto_vec<int> cand;
 		for (unsigned i = 0; i < n; i++)
 		  cand.safe_push (date[(unsigned) bc * n + i] - bc * ii);
-		settled = lms_verify (seq, arcs, ii, cand, &guilty) == NULL;
+		settled = lms_verify (seq, arcs, ii, cand) == NULL;
 	      }
 	  }
 	  if (settled && lms_cms_rolling_mrt && dump_file && lms_probe)
@@ -731,20 +730,6 @@ lms_cms_converge (const auto_vec<rtx_insn *> &seq,
      Unlike the delay signal this one is attributed to INSTRUCTIONS and comes
      from an actual failure, which is what SWO's analysis phase assumes it has
      and what a cycle scheduler otherwise cannot give it.  */
-  if (culprit != NULL && lms_cms_squeak != 0)
-    {
-      unsigned named = 0, total = 0;
-      for (unsigned i = 0; i < n; i++)
-	{
-	  (*culprit)[i] += guilty[i];
-	  if (guilty[i] > 0)
-	    named++, total += guilty[i];
-	}
-      if (dump_file && lms_probe)
-	lms_dump (";; lvx cms: fn=%s II=%d SQUEAK named=%u/%u"
-		      " accusations=%u\n", current_function_name (), ii,
-		      named, n, total);
-    }
 
   return false;
 }
@@ -1335,10 +1320,6 @@ lms_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	     named task with slack moves whatever its blame; at squeak=2 the
 	     oracle REPLACES the arm, and the only tasks that move are the ones
 	     a failed projection actually accused.  */
-	  if (lms_cms_squeak == 1 && culprit[i] > 0 && slack[i] > 0)
-	    move = true;
-	  else if (lms_cms_squeak == 2 && lms_cms_release_policy != 0)
-	    move = (culprit[i] > 0 && slack[i] > 0);
 	  /* Its ALAP when moved.  When not moved, back to the MCRL date under
 	     the persistent-base reading and to nothing under the pass-0 one. */
 	  int home = (mcrl_release == 2 && !mcrl.is_empty ()
@@ -1379,13 +1360,13 @@ lms_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	    }
 	}
 
-      /* CAN THE SQUEAK BE ACTED ON AT ALL?  The release lever only ever DELAYS
+      /* CAN THE ATTRIBUTION BE ACTED ON AT ALL?  The release lever only ever DELAYS
 	 a task, and only one that has slack, so a named task at zero slack is
 	 a failure the analysis can see and the perturbation cannot touch --
 	 the next construction is then identical and SWO spins.  Reported
 	 because it is the question that decides whether the signal is useful
 	 or merely correct.  */
-      if (dump_file && lms_probe && lms_cms_squeak != 0 && sqk_named)
+      if (dump_file && lms_probe && sqk_named)
 	lms_dump (";; lvx cms: fn=%s II=%d SQUEAK pass=%d named=%u"
 		      " movable=%u\n", current_function_name (), ii, pass,
 		      sqk_named, sqk_movable);

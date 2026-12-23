@@ -241,10 +241,6 @@ mcms-clock-trace
 Target Var(lms_cms_clock_trace) Init(0) Optimization
 -mcms-clock-trace	Report each pick the cycle-based constructor makes: the clock, the eligible set, how many of them avoid a residue overflow, and whether an overflower was forced.
 
-mcms-squeak=
-Target RejectNegative Joined UInteger Var(lms_cms_squeak) Init(0) Optimization
--mcms-squeak=N	Where SWO's per-instruction failure signal comes from: 0 none, 1 the convergence oracle's named culprits, 2 the same with the delay path's writes suppressed.  The construction delay itself always drives the priority escalation and the release policies that read it; only the per-instruction attribution is selected here.
-
 mcms-rolling-mrt=
 Target RejectNegative Joined UInteger Var(lms_cms_rolling_mrt) Init(0) Optimization
 -mcms-rolling-mrt=N	Maintain a residue table of each instruction's latest instance while scheduling, and report its distance to resource feasibility: 0 off, 1 per-construction summary, 2 per placement.  Read-only probe.
