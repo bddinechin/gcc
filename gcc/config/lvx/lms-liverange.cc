@@ -3853,9 +3853,17 @@ lms_tied_copies (class loop *loop, basic_block *body)
    register:
 
        preheader:   s = r                 once
-       body:        r = r + x       ->    s = s + x
-                                          r = s                the kernel copy
+       body:        r = r + x       ->    r = s + x            the duplicate
+                                          s = s + x
        exit path:   reads r               unchanged
+
+   The instruction writing R is the definition DUPLICATED with R as its
+   destination, ahead of the update so that it reads the previous
+   iteration's value as the update does: it is ready in the same cycle, and
+   for a TINY-class operation costs the slot a copy would.  Where the
+   definition cannot be duplicated -- a memory reference, a side effect, a
+   resource demand above a copy's -- the plain copy `r = s' after the update
+   stands in, one latency later.
 
    S is a hard register nothing in the loop touches (lms_free_hard_reg); it
    carries the recurrence and is not live at any exit, so it has no control
@@ -4018,22 +4026,69 @@ lms_kernel_copies (class loop *loop, basic_block *body,
 		    loop->num, r, t);
 	  continue;
 	}
-      /* The preheader copy and the kernel copy.  */
+      /* The preheader copy.  */
       rtx_insn *pc = lms_emit_at_block_end (gen_rtx_SET (gen_rtx_REG (mode, t),
 						       gen_rtx_REG (mode, r)),
 					    pre);
-      rtx_insn *kc = emit_insn_after_noloc (gen_rtx_SET (gen_rtx_REG (mode, r),
-						       gen_rtx_REG (mode, t)),
-					    d, BLOCK_FOR_INSN (d));
+      /* THE KERNEL INSTRUCTION THAT WRITES R: A DUPLICATE OF THE DEFINITION
+	 WHERE IT COSTS NO MORE THAN A COPY, THE COPY OTHERWISE.
+
+	 A copy after the definition hands the exit its value one latency
+	 later than the definition computed it.  The definition repeated with
+	 R as its destination and the same sources -- placed BEFORE the
+	 update in the sequential stream, so it reads the value of the
+	 previous iteration as the update does -- is ready in the same cycle,
+	 and for a TINY-class operation occupies the slot the copy would.
+	 It must be a plain SET with no memory reference and no side effect,
+	 must recognise with R as destination, and must demand exactly the
+	 copy's resources; anything else takes the copy.  */
+      rtx_insn *kc = NULL;
+      const char *how = "copy";
+      if (GET_CODE (PATTERN (d)) == SET
+	  && !contains_mem_rtx_p (PATTERN (d))
+	  && !side_effects_p (PATTERN (d)))
+	{
+	  rtx dup = copy_rtx (PATTERN (d));
+	  SET_DEST (dup) = gen_rtx_REG (mode, r);
+	  rtx_insn *di = emit_insn_before_noloc (dup, d, BLOCK_FOR_INSN (d));
+	  rtx_insn *ci = emit_insn_before_noloc (gen_rtx_SET (gen_rtx_REG (mode, r),
+							    gen_rtx_REG (mode, t)),
+						 d, BLOCK_FOR_INSN (d));
+	  bool same = recog_memoized (di) >= 0 && recog_memoized (ci) >= 0;
+	  if (same)
+	    {
+	      struct lvx_sched_resources dres, cres;
+
+	      memset (&dres, 0, sizeof (dres));
+	      memset (&cres, 0, sizeof (cres));
+	      lvx_sched_resources_add (&dres, di);
+	      lvx_sched_resources_add (&cres, ci);
+#define LMS_SAME_RES(R) if (dres.R##_count != cres.R##_count) same = false;
+	      LVX_ISSUE_RESOURCES (LMS_SAME_RES)
+#undef LMS_SAME_RES
+	    }
+	  delete_insn (ci);
+	  if (same)
+	    {
+	      kc = di;
+	      how = "duplicate";
+	    }
+	  else
+	    delete_insn (di);
+	}
+      if (kc == NULL)
+	kc = emit_insn_after_noloc (gen_rtx_SET (gen_rtx_REG (mode, r),
+					       gen_rtx_REG (mode, t)),
+				    d, BLOCK_FOR_INSN (d));
       lms_kernel_copy_inserted.safe_push (pc);
       lms_kernel_copy_inserted.safe_push (kc);
       SET_HARD_REG_BIT (taken, r);
       for (unsigned k = 0; k < hard_regno_nregs (t, mode); k++)
 	SET_HARD_REG_BIT (taken, t + k);
       ncopy++;
-      lms_dump (";; lvx cms: fn=%s loop %d KERNELCOPY r%u -> r%d, copy after"
-		" insn %d\n", current_function_name (), loop->num, r, t,
-		INSN_UID (d));
+      lms_dump (";; lvx cms: fn=%s loop %d KERNELCOPY r%u -> r%d, %s %s"
+		" insn %d\n", current_function_name (), loop->num, r, t, how,
+		how[0] == 'd' ? "before" : "after", INSN_UID (d));
     }
   if (ncopy)
     df_analyze ();
