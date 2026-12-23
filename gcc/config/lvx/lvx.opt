@@ -331,6 +331,10 @@ mlms-exit-live-span
 Target Var(lms_exit_live_span) Init(1) Optimization
 Extend a live-out live range's interval to the end of the schedule, so the drain's replayed work cannot overwrite the register its reconciliation copy reads.  On by default; -mno-lms-exit-live-span restores the interval that ends at the last in-loop use, for measuring what the extension costs.
 
+mlms-kernel-copy
+Target Var(lms_kernel_copy) Init(0) Optimization
+Move a loop-carried live-out value out of its architected register: the recurrence runs in a spare hard register initialised in the preheader, and a copy in the kernel writes the architected register each iteration.  The exit-to-definition control arc, which pins the recurrence to the exit branch, moves onto the copy, where the live-out split drops it.  Applied only where RecMII exceeds ResMII and such an arc is on the critical circuit, and rolled back unless the lower bound improves; costs one TINY slot per iteration and a spare register.  Off by default.
+
 mlms-tied-copy
 Target Var(lms_tied_copy) Init(0) Optimization
 Insert a copy after an instruction whose constraint group has a delayed read, so the group keeps one register while its downstream readers rotate.  Off by default: it mutates the loop body post-RA and needs a spare hard register.

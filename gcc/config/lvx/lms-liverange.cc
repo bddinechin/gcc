@@ -3837,6 +3837,229 @@ lms_tied_copies (class loop *loop, basic_block *body)
   return ncopy;
 }
 
+/* THE KERNEL COPY FOR A LOOP-CARRIED LIVE-OUT VALUE.
+
+   A register that is live into the loop, carried across the back edge and
+   live out of it -- an accumulator the code after the loop reads -- gives a
+   use-headed live range: its first body reference reads the previous
+   iteration's value, which the preheader wrote into the register itself, so
+   name 0 is pinned to the architected register and every p2-th iteration
+   writes it.  The CTRL_LIVEOUT arc from each exit branch to the next
+   iteration's definition is therefore real, the live-out split cannot drop
+   it (lms_liveout_arc_pinned_p), and where the exit test reads the value
+   the arc closes a circuit through the branch that bounds II.
+
+   The copy breaks it by moving the recurrence out of the architected
+   register:
+
+       preheader:   s = r                 once
+       body:        r = r + x       ->    s = s + x
+                                          r = s                the kernel copy
+       exit path:   reads r               unchanged
+
+   S is a hard register nothing in the loop touches (lms_free_hard_reg); it
+   carries the recurrence and is not live at any exit, so it has no control
+   arc at all.  R is now written by the copy alone -- a definition-headed,
+   exit-live range, which is exactly the shape the live-out split handles:
+   the arc moves from the add to the copy, and the split drops it and lets
+   the drain reconcile.  The exit paths are untouched: at any exit the copy
+   stands where the definition stood in body order, so the value they read
+   is the one they read before.  The price is one TINY slot per iteration
+   for the copy and one copy in the preheader.
+
+   Only the definitions on the CRITICAL circuit are candidates, and only
+   while RecMII exceeds ResMII: a copy anywhere else costs a slot and buys
+   nothing.  The shape is kept simple -- one definition of R in the body, a
+   single_set of the whole register, every reference a plain REG of the same
+   mode -- and anything else declines the register.  Bound, transform,
+   re-bound: the caller rebuilds the graph and keeps the copies only if the
+   lower bound improves, rolling them back otherwise (lms_kernel_copies_rollback).  */
+
+struct lms_kernel_copy_saved
+{
+  rtx_insn *insn;
+  rtx pattern;
+};
+static auto_vec<lms_kernel_copy_saved> lms_kernel_copy_changed;
+static auto_vec<rtx_insn *> lms_kernel_copy_inserted;
+
+int
+lms_kernel_copies (class loop *loop, basic_block *body,
+		   const auto_vec<rtx_insn *> &seq,
+		   const auto_vec<lms_arc> &arcs,
+		   const auto_vec<int> &crit)
+{
+  int ncopy = 0;
+  HARD_REG_SET taken;
+  basic_block pre = NULL;
+  edge e;
+  edge_iterator ei;
+
+  CLEAR_HARD_REG_SET (taken);
+  lms_kernel_copy_changed.truncate (0);
+  lms_kernel_copy_inserted.truncate (0);
+  /* THE PREHEADER, found by hand: loop_preheader_edge asserts a loop state
+     this pass does not keep.  The copy needs the one entry block, and that
+     block must reach the header alone -- S is free in the loop, not
+     necessarily on another path out of a shared predecessor.  */
+  FOR_EACH_EDGE (e, ei, loop->header->preds)
+    if (!flow_bb_inside_loop_p (loop, e->src))
+      {
+	if (pre != NULL)
+	  return 0;
+	pre = e->src;
+      }
+  if (pre == NULL || pre == ENTRY_BLOCK_PTR_FOR_FN (cfun)
+      || !single_succ_p (pre))
+    return 0;
+
+  for (unsigned c = 0; c < crit.length (); c++)
+    {
+      if (crit[c] < 0 || (unsigned) crit[c] >= arcs.length ())
+	continue;
+      const lms_arc &arc = arcs[crit[c]];
+      if (arc.kind != LVX_ARC_CTRL_LIVEOUT)
+	continue;
+      rtx_insn *d = seq[arc.dst];
+      rtx set = NONJUMP_INSN_P (d) ? single_set (d) : NULL_RTX;
+      if (set == NULL_RTX || !REG_P (SET_DEST (set))
+	  || REGNO (SET_DEST (set)) >= FIRST_PSEUDO_REGISTER)
+	continue;
+      unsigned r = REGNO (SET_DEST (set));
+      machine_mode mode = GET_MODE (SET_DEST (set));
+      /* Carried: live into the header, or the range is not use-headed and
+	 the split already handles it.  */
+      if (!bitmap_bit_p (df_get_live_in (loop->header), r))
+	continue;
+      /* Already done for this register (several exits give several arcs).  */
+      if (TEST_HARD_REG_BIT (taken, r))
+	continue;
+
+      /* THE SHAPE: one definition, every reference a plain REG of MODE.  */
+      bool ok = true;
+      int ndef = 0;
+      auto_vec<rtx *> locs;
+      auto_vec<rtx_insn *> loc_insns;
+      for (unsigned b = 0; b < loop->num_nodes && ok; b++)
+	{
+	  rtx_insn *insn;
+	  FOR_BB_INSNS (body[b], insn)
+	    {
+	      df_ref ref;
+	      if (!INSN_P (insn))
+		continue;
+	      FOR_EACH_INSN_DEF (ref, insn)
+		if (DF_REF_REGNO (ref) == r)
+		  {
+		    if (insn != d || DF_REF_LOC (ref) == NULL
+			|| !REG_P (*DF_REF_LOC (ref))
+			|| GET_MODE (*DF_REF_LOC (ref)) != mode)
+		      ok = false;
+		    else
+		      {
+			ndef++;
+			locs.safe_push (DF_REF_LOC (ref));
+			loc_insns.safe_push (insn);
+		      }
+		  }
+	      FOR_EACH_INSN_USE (ref, insn)
+		if (DF_REF_REGNO (ref) == r)
+		  {
+		    if (DF_REF_LOC (ref) == NULL || !REG_P (*DF_REF_LOC (ref))
+			|| GET_MODE (*DF_REF_LOC (ref)) != mode)
+		      ok = false;
+		    else
+		      {
+			locs.safe_push (DF_REF_LOC (ref));
+			loc_insns.safe_push (insn);
+		      }
+		  }
+	    }
+	}
+      if (!ok || ndef != 1)
+	{
+	  lms_dump (";; lvx cms: fn=%s loop %d kernel copy declined for r%u:"
+		    " %s\n", current_function_name (), loop->num, r,
+		    ndef != 1 ? "several definitions" : "a reference is not"
+		    " a plain register of the definition's mode");
+	  continue;
+	}
+      int t = lms_free_hard_reg (loop, body, mode, &taken);
+      if (t < 0)
+	{
+	  lms_dump (";; lvx cms: fn=%s loop %d kernel copy declined for r%u:"
+		    " no spare hard register\n", current_function_name (),
+		    loop->num, r);
+	  continue;
+	}
+
+      /* Remember the patterns, then rewrite every reference to S.  */
+      unsigned first_saved = lms_kernel_copy_changed.length ();
+      for (unsigned i = 0; i < loc_insns.length (); i++)
+	{
+	  bool seen = false;
+	  for (unsigned j = first_saved; j < lms_kernel_copy_changed.length (); j++)
+	    if (lms_kernel_copy_changed[j].insn == loc_insns[i])
+	      seen = true;
+	  if (!seen)
+	    {
+	      lms_kernel_copy_saved sv;
+	      sv.insn = loc_insns[i];
+	      sv.pattern = copy_rtx (PATTERN (loc_insns[i]));
+	      lms_kernel_copy_changed.safe_push (sv);
+	    }
+	  validate_change (loc_insns[i], locs[i], gen_rtx_REG (mode, t), 1);
+	}
+      if (!apply_change_group ())
+	{
+	  lms_kernel_copy_changed.truncate (first_saved);
+	  lms_dump (";; lvx cms: fn=%s loop %d kernel copy declined for r%u:"
+		    " a reference refuses r%d\n", current_function_name (),
+		    loop->num, r, t);
+	  continue;
+	}
+      /* The preheader copy and the kernel copy.  */
+      rtx_insn *pc = lms_emit_at_block_end (gen_rtx_SET (gen_rtx_REG (mode, t),
+						       gen_rtx_REG (mode, r)),
+					    pre);
+      rtx_insn *kc = emit_insn_after_noloc (gen_rtx_SET (gen_rtx_REG (mode, r),
+						       gen_rtx_REG (mode, t)),
+					    d, BLOCK_FOR_INSN (d));
+      lms_kernel_copy_inserted.safe_push (pc);
+      lms_kernel_copy_inserted.safe_push (kc);
+      SET_HARD_REG_BIT (taken, r);
+      for (unsigned k = 0; k < hard_regno_nregs (t, mode); k++)
+	SET_HARD_REG_BIT (taken, t + k);
+      ncopy++;
+      lms_dump (";; lvx cms: fn=%s loop %d KERNELCOPY r%u -> r%d, copy after"
+		" insn %d\n", current_function_name (), loop->num, r, t,
+		INSN_UID (d));
+    }
+  if (ncopy)
+    df_analyze ();
+  return ncopy;
+}
+
+/* Undo lms_kernel_copies: the rewritten instructions get their patterns
+   back and the two copies per register go.  */
+void
+lms_kernel_copies_rollback (void)
+{
+  for (unsigned i = 0; i < lms_kernel_copy_changed.length (); i++)
+    {
+      rtx_insn *insn = lms_kernel_copy_changed[i].insn;
+      PATTERN (insn) = lms_kernel_copy_changed[i].pattern;
+      INSN_CODE (insn) = -1;
+      df_insn_rescan (insn);
+    }
+  for (unsigned i = 0; i < lms_kernel_copy_inserted.length (); i++)
+    delete_insn (lms_kernel_copy_inserted[i]);
+  if (!lms_kernel_copy_changed.is_empty () || !lms_kernel_copy_inserted.is_empty ())
+    df_analyze ();
+  lms_kernel_copy_changed.truncate (0);
+  lms_kernel_copy_inserted.truncate (0);
+}
+
 /* A CONSTRAINT GROUP, and the one shape of it that cannot rotate.
 
    A CONSTRAINT GROUP is the set of operands of one instruction that the

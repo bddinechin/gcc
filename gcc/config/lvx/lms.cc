@@ -214,6 +214,8 @@ lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
   auto &seq = ctx.seq;
   auto &arcs = ctx.arcs;
   auto &height = ctx.height;
+  auto &dropped_safelen = ctx.dropped_safelen;
+  auto &lrdropped = ctx.lrdropped;
   auto &losplit_applied = ctx.losplit_applied;
   auto &prop = ctx.prop;
   auto &m = ctx.m;
@@ -238,6 +240,60 @@ lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
       lms_dump (";; lvx cms: fn=%s loop %d declined, the recurrence"
 		    " bound did not solve\n", current_function_name (), loop->num);
       return false;
+    }
+
+  /* THE KERNEL COPY FOR A LOOP-CARRIED LIVE-OUT VALUE, decided on the bounds
+     and before the live-out drop, which then handles the copy's own arc.
+     Only where the recurrence binds and a pinned CTRL_LIVEOUT arc is on the
+     critical circuit (lms_kernel_copies reads CRIT); the body is mutated,
+     the graph rebuilt and the bound asked again, and the copies are rolled
+     back unless the lower bound improves.  */
+  if (lms_kernel_copy && k > r && !lms_copy_prop)
+    {
+      int nkc = lms_kernel_copies (loop, body, seq, arcs, crit);
+
+      if (nkc)
+	{
+	  auto_vec<rtx_insn *> seq2;
+	  auto_vec<lms_arc> arcs2;
+	  auto_vec<int> height2, crit2;
+	  int m2, r2, k2, ds2 = 0, lrd2[4] = { 0, 0, 0, 0 };
+	  const char *gwhy = "";
+
+	  if (lms_build_graph (loop, body, seq2, arcs2, height2, &ds2, lrd2,
+			       NULL, &gwhy)
+	      && lms_bounds (loop, body, seq2, arcs2, height2, &m2, &r2, &k2,
+			     &crit2)
+	      && MAX (k2, r2) < MAX (k, r))
+	    {
+	      lms_dump (";; lvx cms: fn=%s loop %d kernel copy: %d register(s),"
+			" lower %d -> %d\n", current_function_name (),
+			loop->num, nkc, MAX (k, r), MAX (k2, r2));
+	      seq.truncate (0);
+	      for (unsigned i = 0; i < seq2.length (); i++)
+		seq.safe_push (seq2[i]);
+	      arcs.truncate (0);
+	      for (unsigned a = 0; a < arcs2.length (); a++)
+		arcs.safe_push (arcs2[a]);
+	      height.truncate (0);
+	      for (unsigned i = 0; i < height2.length (); i++)
+		height.safe_push (height2[i]);
+	      crit.truncate (0);
+	      for (unsigned a = 0; a < crit2.length (); a++)
+		crit.safe_push (crit2[a]);
+	      m = m2, r = r2, k = k2;
+	      dropped_safelen = ds2;
+	      for (int i = 0; i < 4; i++)
+		lrdropped[i] = lrd2[i];
+	    }
+	  else
+	    {
+	      lms_dump (";; lvx cms: fn=%s loop %d kernel copy rolled back:"
+			" lower %d, %s\n", current_function_name (), loop->num,
+			MAX (k, r), *gwhy ? gwhy : "the bound did not improve");
+	      lms_kernel_copies_rollback ();
+	    }
+	}
     }
 
   /* THE LIVE-OUT DROP, DECIDED ON THE BOUNDS.

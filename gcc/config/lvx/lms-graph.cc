@@ -769,8 +769,7 @@ lms_mem_independent_p (const struct lvx_mem_iv &a,
   return !(delta > -b.size && delta < a.size);
 }
 
-inline void
-
+void
 lms_push_arc (auto_vec<lms_arc> &arcs, unsigned src, unsigned dst,
 		  HOST_WIDE_INT theta, HOST_WIDE_INT omega,
 		  enum lms_arc_kind kind)

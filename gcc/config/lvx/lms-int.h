@@ -824,8 +824,7 @@ extern int lms_ufread_kind;
 HOST_WIDE_INT
 lms_doloop_trip_count (class loop *loop, basic_block *body);
 
-inline void
-
+void
 lms_push_arc (auto_vec<lms_arc> &arcs, unsigned src, unsigned dst,
 		  HOST_WIDE_INT theta, HOST_WIDE_INT omega,
 		  enum lms_arc_kind kind);
@@ -890,6 +889,15 @@ lms_count_copy_prop (const auto_vec<rtx_insn *> &seq,
 			 int *nmultip_out, int *nwide_out);
 
 /* Defined in lms-liverange.cc.  */
+
+int
+lms_kernel_copies (class loop *loop, basic_block *body,
+		   const auto_vec<rtx_insn *> &seq,
+		   const auto_vec<lms_arc> &arcs,
+		   const auto_vec<int> &crit);
+
+void
+lms_kernel_copies_rollback (void);
 
 HOST_WIDE_INT
 lms_cumulative_lifetime (const auto_vec<rtx_insn *> &seq,
