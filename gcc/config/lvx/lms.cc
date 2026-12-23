@@ -11092,22 +11092,97 @@ lms_place_counted_exit (basic_block bb, int nd, rtx_insn *after, int date,
   return tail;
 }
 
-static bool
-lms_emit_pipeline (const struct lms_site *site,
-		       const auto_vec<rtx_insn *> &seq,
-		       const auto_vec<lms_slot> &slots,
-		       const auto_vec<lms_node> &nodes,
-		       const auto_vec<basic_block> &blocks,
-		       const auto_vec<lms_lrange_part *> &lr,
-		       unsigned HOST_WIDE_INT avail,
-		       int *nemit_out, const char **why,
-		       struct lms_hwkernel *hk = NULL,
-		       /* The register withheld from the colouring for the
-			  hardware loop's counter, or -1.  */
-		       int hwres = -1)
+/* THE STATE OF ONE EMISSION, carried from phase to phase.  The first
+   eleven members are the emitter's arguments; the rest were its locals.
+   Each phase below aliases the members it reads or writes, so the list at
+   its top is its interface.  */
+struct lms_emit_ctx
 {
-  unsigned nnode = nodes.length ();
+  const struct lms_site *site;
+  const auto_vec<rtx_insn *> &seq;
+  const auto_vec<lms_slot> &slots;
+  const auto_vec<lms_node> &nodes;
+  const auto_vec<basic_block> &blocks;
+  const auto_vec<lms_lrange_part *> &lr;
+  unsigned HOST_WIDE_INT avail;
+  int *nemit_out;
+  const char **why;
+  struct lms_hwkernel *hk;
+  int hwres;
+
+  lms_emit_ctx (const struct lms_site *site_, const auto_vec<rtx_insn *> &seq_, const auto_vec<lms_slot> &slots_, const auto_vec<lms_node> &nodes_, const auto_vec<basic_block> &blocks_, const auto_vec<lms_lrange_part *> &lr_, unsigned HOST_WIDE_INT avail_, int *nemit_out_, const char **why_, struct lms_hwkernel *hk_, int hwres_)
+    : site (site_), seq (seq_), slots (slots_), nodes (nodes_), blocks (blocks_), lr (lr_), avail (avail_), nemit_out (nemit_out_), why (why_), hk (hk_), hwres (hwres_)
+  {}
+
+  unsigned nnode;
   int nemit = 0;
+  int loopback = -1;
+  int njump = 0;
+  bool doloop;
+  bool data_exit = false;
+  bool uguard;
+  bool hwkern;
+  int kfirst = -1;
+  int mainep = -1;
+  bool ctrip = false;
+  bool ct_cut = false;
+  bool ct_prolog = false;
+  bool ct_nohw = false;
+  int ct_R = 0;
+  int ct_T = 0;
+  int ct_live_iter = -1;
+  int ct_nlb = 0;
+  int ct_creg = -1;
+  int hwreg = -1;
+  basic_block hw_sbb = NULL;
+  basic_block hw_kbb = NULL;
+  basic_block hw_last = NULL;
+  int ugreg = -1;
+  int ubidx = -1;
+  int ubslot = -1;
+  int nuguard = 0;
+  int nudrop = 0;
+  rtx ulimit_rtx;
+  int nse0 = 0;
+  int nsel = 0;
+  int nse0g = 0;
+  int nse0u = 0;
+  auto_vec<rtx_insn *> tail;
+  auto_vec<int> order;
+};
+
+static bool
+lms_emit_pipeline_pre (lms_emit_ctx &c)
+{
+  auto &site = c.site;
+  auto &seq = c.seq;
+  auto &nodes = c.nodes;
+  auto &blocks = c.blocks;
+  auto &lr = c.lr;
+  auto &avail = c.avail;
+  auto &nemit_out = c.nemit_out;
+  auto &why = c.why;
+  auto &hk = c.hk;
+  auto &hwres = c.hwres;
+  auto &nnode = c.nnode;
+  auto &loopback = c.loopback;
+  auto &njump = c.njump;
+  auto &doloop = c.doloop;
+  auto &data_exit = c.data_exit;
+  auto &uguard = c.uguard;
+  auto &hwkern = c.hwkern;
+  auto &kfirst = c.kfirst;
+  auto &mainep = c.mainep;
+  auto &ctrip = c.ctrip;
+  auto &ct_prolog = c.ct_prolog;
+  auto &ct_nohw = c.ct_nohw;
+  auto &ct_R = c.ct_R;
+  auto &ct_T = c.ct_T;
+  auto &ct_live_iter = c.ct_live_iter;
+  auto &ct_creg = c.ct_creg;
+  auto &hwreg = c.hwreg;
+
+  nnode = nodes.length ();
 
   if (hk)
     memset (hk, 0, sizeof (*hk));
@@ -11124,7 +11199,6 @@ lms_emit_pipeline (const struct lms_site *site,
      jump is an exit with its own destination.  The last jump in body order
      often happens to agree, and agreeing by accident is not the same as
      being derived.  */
-  int loopback = -1, njump = 0;
   for (unsigned i = 0; i < seq.length (); i++)
     if (JUMP_P (seq[i]))
       {
@@ -11180,7 +11254,7 @@ lms_emit_pipeline (const struct lms_site *site,
      computed: the hardware loop is exactly the one the loop already had.
      KUNROLL > 1 needs the count divided, and the division is not the whole
      story -- see ROUNDING DOWN below.  */
-  bool doloop = lvx_doloop_end_p (seq[loopback]);
+  doloop = lvx_doloop_end_p (seq[loopback]);
 
   /* The pipeliner considers any superblock inner loop, doloop or while; the
      doloop form is the cheaper one in code, since the loopback branch is
@@ -11260,7 +11334,6 @@ lms_emit_pipeline (const struct lms_site *site,
      compute from a stale value -- a VLIW reads every operand before any
      write lands, a replay does not.  -mno-lms-hwkern-dataexit restores the
      single-jump restriction for bisection.  */
-  bool data_exit = false;
   for (unsigned i = 0; i < seq.length (); i++)
     if (JUMP_P (seq[i]) && (int) i != loopback)
       data_exit = true;
@@ -11274,9 +11347,8 @@ lms_emit_pipeline (const struct lms_site *site,
      than the first cycle of L's slab, and the slab whose loopback exits is
      by construction in the leftover copy.  At KUNROLL = 1 the structure is
      the same with T = M - 1 trips and a leftover of one window.  */
-  bool uguard = (lms_unfold_did && lms_unfold_rem != 0);
-  bool hwkern = (doloop && (site->kunroll > 1 || uguard) && lms_hwkern
-		 && (!data_exit || lms_hwkern_dataexit));
+  uguard = (lms_unfold_did && lms_unfold_rem != 0);
+  hwkern = (doloop && (site->kunroll > 1 || uguard) && lms_hwkern && (!data_exit || lms_hwkern_dataexit));
   if (doloop && (site->kunroll > 1 || uguard) && lms_hwkern && data_exit
       && !lms_hwkern_dataexit)
     lms_dump (";; lvx cms:   hwkern declined: a data-dependent exit"
@@ -11299,7 +11371,6 @@ lms_emit_pipeline (const struct lms_site *site,
      main epilogue carries the ITER_SLOT instance -- which is how an emitted
      loopback is told from an early exit.  Reading the kernel node's own
      EXIT_DATE would not work: a kernel node has none, it is -1.  */
-  int kfirst = -1, mainep = -1;
   for (unsigned k = 0; k < nnode; k++)
     if (nodes[k].kind == LMS_NODE_KERNEL)
       {
@@ -11368,7 +11439,6 @@ lms_emit_pipeline (const struct lms_site *site,
      been asked, since one of them is answered by the constant trip: a
      hardware loop that mentions the pipeline's counter nowhere can count
      its trips in the counter's own register.  */
-  bool ctrip = false, ct_cut = false;
   /* The counted exits' software instances are PLACED into bundles with room
      by lms_place_counted_exit, which also counts what it could not
      place.  */
@@ -11379,8 +11449,6 @@ lms_emit_pipeline (const struct lms_site *site,
      runs once in straight line (T = 1) or not at all (T = 0).  A trip count
      shorter than the pipeline exits from the prologue and needs no guard; a
      hardware loop counted to one is only its overhead.  */
-  bool ct_prolog = false, ct_nohw = false;
-  int ct_R = 0, ct_T = 0, ct_live_iter = -1, ct_nlb = 0;
   if (lms_const_trip && doloop && site->trip > 0
       && (hwkern || site->kunroll == 1))
     {
@@ -11425,7 +11493,6 @@ lms_emit_pipeline (const struct lms_site *site,
     }
   /* The counter's register, for that fallback: the one SETUP would read,
      found as SETUP finds it, and only when the range does not rotate.  */
-  int ct_creg = -1;
   if (ctrip)
     {
       rtx cpat = PATTERN (seq[loopback]);
@@ -11438,10 +11505,8 @@ lms_emit_pipeline (const struct lms_site *site,
 	ct_creg = cg ? lms_lrange_reg (cg, 0, cdly) : (int) REGNO (cnt);
     }
 
-  int hwreg = -1;
   /* The hardware loop's own blocks -- SETUP and the exit-free chain -- kept
      so the whole pipeline can be marked as built at the end.  */
-  basic_block hw_sbb = NULL, hw_kbb = NULL, hw_last = NULL;
   if (hwkern && kfirst == 0)
     {
       lms_dump (";; lvx cms:   hwkern declined: no prologue to set the"
@@ -11506,6 +11571,48 @@ lms_emit_pipeline (const struct lms_site *site,
   if (hk)
     hk->const_trip = ctrip;
 
+  return true;
+}
+
+static bool
+lms_emit_pipeline_walk (lms_emit_ctx &c)
+{
+  auto &site = c.site;
+  auto &seq = c.seq;
+  auto &slots = c.slots;
+  auto &nodes = c.nodes;
+  auto &blocks = c.blocks;
+  auto &lr = c.lr;
+  auto &avail = c.avail;
+  auto &why = c.why;
+  auto &hk = c.hk;
+  auto &nnode = c.nnode;
+  auto &nemit = c.nemit;
+  auto &loopback = c.loopback;
+  auto &uguard = c.uguard;
+  auto &hwkern = c.hwkern;
+  auto &kfirst = c.kfirst;
+  auto &mainep = c.mainep;
+  auto &ctrip = c.ctrip;
+  auto &ct_cut = c.ct_cut;
+  auto &ct_prolog = c.ct_prolog;
+  auto &ct_R = c.ct_R;
+  auto &ct_live_iter = c.ct_live_iter;
+  auto &ct_nlb = c.ct_nlb;
+  auto &hwreg = c.hwreg;
+  auto &ugreg = c.ugreg;
+  auto &ubidx = c.ubidx;
+  auto &ubslot = c.ubslot;
+  auto &nuguard = c.nuguard;
+  auto &nudrop = c.nudrop;
+  auto &ulimit_rtx = c.ulimit_rtx;
+  auto &nse0 = c.nse0;
+  auto &nsel = c.nsel;
+  auto &nse0g = c.nse0g;
+  auto &nse0u = c.nse0u;
+  auto &tail = c.tail;
+  auto &order = c.order;
+
   /* WHICH NODES THE PIPELINER OWNS.  Only a kernel that loops
      in software -- the counted kernel, hwkern demoted -- keeps its group
      tags and so its bundles; the prologue, the leftover copy (the plan's
@@ -11534,8 +11641,7 @@ lms_emit_pipeline (const struct lms_site *site,
      register, the exit-free copy having survived its own demotions -- and
      the one it did ask (lms_unfold_guard_feasible_p) re-asked on this
      body.  */
-  int ugreg = -1, ubidx = -1, ubslot = -1, nuguard = 0, nudrop = 0;
-  rtx ulimit_rtx = NULL_RTX;
+  ulimit_rtx = NULL_RTX;
   if (uguard)
     {
       *why = "the unfold's guard needs the exit-free copy, and hwkern was"
@@ -11668,7 +11774,6 @@ lms_emit_pipeline (const struct lms_site *site,
      cheap, is decided on the plan, and refuses the loop if the arc is ever
      absent or the dates disagree -- rather than trusting that it is there.  */
   *why = "a prologue side effect precedes the branch that admits it";
-  int nse0 = 0, nsel = 0, nse0g = 0, nse0u = 0;
   for (unsigned q = 0; q < slots.length (); q++)
     {
       int nd = slots[q].node;
@@ -12013,7 +12118,6 @@ lms_emit_pipeline (const struct lms_site *site,
   /* EMIT.  The slot list is already in (date, iteration, order), which is the
      order the instructions have to appear in, so this is one pass with no
      sorting and no per-block bookkeeping beyond where the last insn went.  */
-  auto_vec<rtx_insn *> tail;
   for (unsigned k = 0; k < nnode; k++)
     tail.safe_push (NULL);
 
@@ -12021,7 +12125,6 @@ lms_emit_pipeline (const struct lms_site *site,
      the terminator last.  Asked again here rather than passed in, so the
      emission cannot be handed an order computed from a different
      assignment.  */
-  auto_vec<int> order;
 
   *why = "a cycle's reads and writes cannot be linearised";
   if (!lms_slot_order (seq, slots, lr, loopback, order, NULL, nodes))
@@ -12552,6 +12655,26 @@ lms_emit_pipeline (const struct lms_site *site,
 		  lms_cex_placed_dec, lms_cex_placed_br,
 		  lms_cex_extra);
 
+  return true;
+}
+
+static bool
+lms_emit_pipeline_liveout (lms_emit_ctx &c)
+{
+  auto &seq = c.seq;
+  auto &slots = c.slots;
+  auto &nodes = c.nodes;
+  auto &blocks = c.blocks;
+  auto &lr = c.lr;
+  auto &avail = c.avail;
+  auto &why = c.why;
+  auto &nnode = c.nnode;
+  auto &nemit = c.nemit;
+  auto &loopback = c.loopback;
+  auto &ctrip = c.ctrip;
+  auto &ct_live_iter = c.ct_live_iter;
+  auto &tail = c.tail;
+
   /* THE EPILOGUE COPIES FOR THE LIVE-OUT LIVE RANGES.
 
      A modulo-expanded live range ends its last instance in one of its rotating
@@ -12812,6 +12935,21 @@ lms_emit_pipeline (const struct lms_site *site,
 		      k, (int) nodes[k].kind, odst[z], osrc[z]);
     }
 
+  return true;
+}
+
+static bool
+lms_emit_pipeline_entry (lms_emit_ctx &c)
+{
+  auto &site = c.site;
+  auto &seq = c.seq;
+  auto &blocks = c.blocks;
+  auto &lr = c.lr;
+  auto &avail = c.avail;
+  auto &why = c.why;
+  auto &nnode = c.nnode;
+  auto &nemit = c.nemit;
+
   /* THE ENTRY-SIDE RECONCILIATION.
 
      Register allocation's assignment is not valid for the unrolled kernel,
@@ -13004,6 +13142,35 @@ lms_emit_pipeline (const struct lms_site *site,
 			  odst[z], osrc[z]);
 	}
     }
+
+  return true;
+}
+
+static bool
+lms_emit_pipeline_hwloop (lms_emit_ctx &c)
+{
+  auto &site = c.site;
+  auto &seq = c.seq;
+  auto &slots = c.slots;
+  auto &nodes = c.nodes;
+  auto &blocks = c.blocks;
+  auto &lr = c.lr;
+  auto &why = c.why;
+  auto &hk = c.hk;
+  auto &nnode = c.nnode;
+  auto &nemit = c.nemit;
+  auto &loopback = c.loopback;
+  auto &hwkern = c.hwkern;
+  auto &kfirst = c.kfirst;
+  auto &mainep = c.mainep;
+  auto &ctrip = c.ctrip;
+  auto &ct_nohw = c.ct_nohw;
+  auto &ct_T = c.ct_T;
+  auto &hwreg = c.hwreg;
+  auto &hw_sbb = c.hw_sbb;
+  auto &hw_kbb = c.hw_kbb;
+  auto &hw_last = c.hw_last;
+  auto &order = c.order;
 
   /* THE HARDWARE LOOP ITSELF: the exit-free copy of the kernel, and the two
      blocks around it, continued from ROUNDING DOWN above.
@@ -13330,6 +13497,25 @@ lms_emit_pipeline (const struct lms_site *site,
 	  }
     }
 
+  return true;
+}
+
+static bool
+lms_emit_pipeline_finish (lms_emit_ctx &c)
+{
+  auto &seq = c.seq;
+  auto &slots = c.slots;
+  auto &nodes = c.nodes;
+  auto &blocks = c.blocks;
+  auto &nemit_out = c.nemit_out;
+  auto &why = c.why;
+  auto &nnode = c.nnode;
+  auto &nemit = c.nemit;
+  auto &hw_sbb = c.hw_sbb;
+  auto &hw_kbb = c.hw_kbb;
+  auto &hw_last = c.hw_last;
+  auto &order = c.order;
+
   /* THE INSTANCE SET EACH BLOCK RECEIVED, printed so that what EXECUTES can
      be traced against the plan rather than reasoned about.
      One line per node: its kind, its block, and every (insn/iteration@date)
@@ -13404,6 +13590,35 @@ lms_emit_pipeline (const struct lms_site *site,
   *nemit_out = nemit;
   *why = NULL;
   return true;
+}
+
+static bool
+lms_emit_pipeline (const struct lms_site *site,
+		       const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<lms_slot> &slots,
+		       const auto_vec<lms_node> &nodes,
+		       const auto_vec<basic_block> &blocks,
+		       const auto_vec<lms_lrange_part *> &lr,
+		       unsigned HOST_WIDE_INT avail,
+		       int *nemit_out, const char **why,
+		       struct lms_hwkernel *hk = NULL,
+		       /* The register withheld from the colouring for the
+			  hardware loop's counter, or -1.  */
+		       int hwres = -1)
+{
+  lms_emit_ctx c (site, seq, slots, nodes, blocks, lr, avail, nemit_out, why, hk, hwres);
+
+  if (!lms_emit_pipeline_pre (c))
+    return false;
+  if (!lms_emit_pipeline_walk (c))
+    return false;
+  if (!lms_emit_pipeline_liveout (c))
+    return false;
+  if (!lms_emit_pipeline_entry (c))
+    return false;
+  if (!lms_emit_pipeline_hwloop (c))
+    return false;
+  return lms_emit_pipeline_finish (c);
 }
 
 /* Repair an uncolourable kernel by SPILL/RESTORE at the current II.
