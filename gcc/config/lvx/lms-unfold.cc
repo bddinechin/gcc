@@ -2329,6 +2329,19 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
 	 because the implication is worth stating where the gate is read
 	 rather than inferred from it.  */
       bool climb = (ugain > 0 && r > k);
+      /* THE BEST RUNG THE TRIP COUNT ADMITS.  A rung needs the surplus
+	 guard unless a constant trip is a multiple of it, and the guard can
+	 be refused outright (a value live at the exit, an instruction with
+	 no GUARD form) -- decided on this body before the ladder, as
+	 UGUARDOK.  Selecting on II (u) / u alone chose u = 4 for trips of
+	 22, 42 and 30 (PolyBench 2mm, atax, gramschmidt), the apply then
+	 declined it for the guard, and the loop ran at u = 1 although u = 2
+	 divides every one of them and needs no guard at all.  So the
+	 admissible rung is tracked beside the best one and preferred; when
+	 none is, the best stands, and the apply's refusal names why.  */
+      bool uconstl = (strcmp (utrip, "const") == 0);
+      double abest = (double) found;
+      int aladu = 1, aladii = found;
 
       uladu = 1, uladii = found, ulad1 = found;
       uladwhy = (ugain <= 0 ? "no-rounding"
@@ -2386,6 +2399,9 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
 	    }
 	  if ((double) ii / u < best)
 	    best = (double) ii / u, uladu = u, uladii = ii;
+	  if ((uguardok || (uconstl && utripn > 0 && utripn % u == 0))
+	      && (double) ii / u < abest)
+	    abest = (double) ii / u, aladu = u, aladii = ii;
 	  /* AND THE NEXT RUNG IS GATED THE SAME WAY, for the same reason: that
 	     this rung's schedule sat above its own bound is a fact about the
 	     engine at this factor, not about whether a larger factor still has
@@ -2393,6 +2409,15 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
 	     test still shows slack at 2u, which is what it was asked for 2 and
 	     4 before the climb began.  */
 	  climb = (u < 4);
+	}
+      if (aladu > 1 && aladu != uladu)
+	{
+	  lms_dump (";; lvx cms: fn=%s loop %d LADDER u=%d needs the guard"
+			" (%s) and trip " HOST_WIDE_INT_PRINT_DEC
+			" leaves a surplus: u=%d instead\n",
+			current_function_name (), loop->num, uladu,
+			uguardwhy, utripn, aladu);
+	  uladu = aladu, uladii = aladii, best = abest;
 	}
       /* CAN THE CHOSEN SCHEDULE BE PLANNED?  The question
 	 lms_unfold_build_body asks of the BODY, asked of the SCHEDULE, and
