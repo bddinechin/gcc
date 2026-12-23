@@ -500,4 +500,653 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx);
 bool
 lms_pipeline_loop_unfold (lms_loop_ctx &ctx);
 
+/* SHARED BETWEEN THE FRAMEWORK'S FILES, since the split of 2026-12-23.
+   Types and macros first, then state, then the functions by the file that
+   defines them.  A function declared here keeps its default arguments on
+   the declaration; its definition carries none.  */
+
+/* INSN's processing time in cycles: how long after its issue date its result
+   is ready, which is what a makespan runs to.  Floored at one cycle because an
+   instruction occupies its issue cycle whatever the DFA says, and some say
+   zero -- a doloop_end among them, whose `all'/alu attribute pair matches no
+   reservation at all.  A mapped-back decrement-test-branch is a branch, and a
+   branch feeds no in-iteration consumer, so one cycle is its whole cost.  */
+
+/* Interference graph over the UNROLLED modulo kernel, coloured by Smith's
+   squeeze.
+
+   Why unroll first rather than test interference cyclically.  kvx-unfold.cc
+   replicates each range p2unroll - 1 times and then asks
+   unfold_range_overlap_p, which shifts one range's dates by multiples of II in
+   both directions until it finds an overlap or runs past.  That is correct but
+   delicate -- and its two `first_def_p' terms are commented out, so the
+   earlyclobber adjustment is not applied.  Materialising KUNROLL instances
+   instead turns the question back into a plain overlap, and the power-of-two
+   closure of the degrees is what makes it exact: p2unroll divides KUNROLL, so
+   name J of a value occupies exactly KUNROLL / p2unroll intervals, evenly
+   spaced p2unroll * II apart, and a lifetime never exceeds p2unroll * II so
+   those intervals cannot overlap each other.
+
+   A node is therefore (value, name) with an occupancy bitmap over the unrolled
+   period P = KUNROLL * II, and two nodes interfere iff their bitmaps meet.  */
+
+#define LMS_IG_MAX_NODES 512
+#define LMS_IG_MAX_PERIOD 1024
+/* LIVE RANGES WITH EFFECTS, the rename unit.
+
+   A renaming built over VALUES -- one per instruction defining a register
+   something reads -- or over tie CLASSES that merge only what the target
+   forbids separating is a strictly smaller merge than a live range, and
+   every consequence is a guard: two classes sharing a hard register, a class
+   live out with its reader unrewritten, a pin forcing degree 1, a tied
+   operand with no class to merge with.
+
+   kvx-unfold.cc's unit is the live range, and each range enumerates its own
+   references:
+
+       struct unfold_range_ { .. unfold_effect_ *effects; .. };
+       int index = (iteration + use_first - delayed) & (p2unroll - 1);
+       return rename->ranges[index];
+
+   A RANGE IS ONE DEFINITION OF ONE HARD REGISTER plus every reference to it.
+   Two values in one register are two ranges, and they are told apart not by
+   the register but by WHICH REFERENCE is being rewritten: the def lookup
+   matches a range whose first effect is this instruction, a use lookup
+   searches past the first effect.  An instruction cannot read one register
+   for two ranges, because two reads of one register in one instruction read
+   the same value.
+
+   THE CYCLIC WRAP IS A NORMALISATION, not a special case.  If a register's
+   first range begins with a definition and its last begins with uses -- uses
+   that precede the first def in body order, so they read the previous
+   iteration -- the last range's effects move into the first, flagged DELAYED,
+   and the range is marked USE_FIRST.  The index arithmetic then carries both:
+   `+ use_first' shifts the stack so the incoming value sits at index 0 and
+   the first definition at index 1, and `- delayed' sends a wrapped reference
+   back one instance.  No pinned name 0, so no forced degree 1, and none of
+   the unsoundness a pin brings.
+
+   This part of the pass BUILDS and CHECKS the structure and renames nothing.  */
+
+/* AN EFFECT IS ONE READ OR WRITE OF ONE OPERAND, not an instruction.
+
+   A key of (insn, is_def) identifies a reference only up to the
+   instruction, and that is not enough in two places.  `x * x' reads one
+   register through two operands, which the structural check would have to
+   count TWICE because the lookup could not tell them apart; and
+   `fixedd.rz r0 = r0' reads two different live ranges that RA put in one
+   register, where answering with either is wrong half the time.
+
+   SLOT is the operand: the ordinal of the reference's location in a
+   deterministic sub-rtx walk of the pattern, which is exactly what
+   lms_reg_index computes from DF_REF_LOC.  It is an index rather than the
+   location because the rewrite runs on a COPY, where a pointer into the
+   original addresses nothing and the traversal order is identical.  Keyed on
+   (insn, slot) the lookup needs no is_def argument and cannot be ambiguous --
+   one operand belongs to one live range.  */
+
+/* AN INDIRECT USE HAS NO OPERAND, so it has no slot.  A branch reads, by
+   transferring control to a block where the register is live, every register
+   live-in on its exit edge -- a use that is entirely real while the OPERAND is
+   not there to be found, which is why it cannot be keyed like the others.
+
+   The term is the KVX unfold's: `indirect' says the use is mediated by the CFG
+   edge rather than by the instruction's operands.  Not `pseudo', which in a
+   GCC back end means a pseudo-REGISTER -- FIRST_PSEUDO_REGISTER is all over
+   this file -- and these are hard registers after allocation, so the word
+   would say the opposite of what is meant.
+
+   The value is -2 and not -1 so that it cannot be confused with
+   lms_reg_index's "not in this pattern", and it is negative so that every
+   lookup keyed on a real operand position passes it by: lms_lrange_of
+   returns null for a negative slot, and the renaming walks the pattern's REGs
+   and so never visits an effect that has none.  */
+#define LMS_SLOT_INDIRECT (-2)
+#define LMS_MAX_KUNROLL 32
+#define LMS_MAX_LINEAR_RETRIES 4
+
+/* Register classes, by how many consecutive registers a value occupies.  */
+enum lms_rclass { LVX_RC_SINGLE = 0, LVX_RC_PAIR, LVX_RC_QUAD, LVX_RC_N };
+
+/* AN EFFECT IS ON A SUB-OPERAND, so it carries its OFFSET within the
+   live range's span as well as its width.
+
+   A live range is the renaming unit for a whole tuple, and references to it need
+   not all be the same width: a quad is loaded whole and read as two pairs,
+
+       insn 1 slot 0  defines  r32 r33 r34 r35
+       insn 8 slot 1  reads    r32 r33            offset 0, nregs 2
+       insn 9 slot 1  reads    r34 r35            offset 2, nregs 2
+
+   which is the out-tree of effects on sub-operands: the root is the widest
+   span and every reference hangs on the node it covers.  For LVX that tree is
+   at most quad -> two pairs -> four singles, because the ISA has only ALIGNED
+   sub-tuples -- singleReg, pairedReg, quadReg -- so the spans nest perfectly
+   and every reference lands on exactly one node.  The offset is what the
+   renaming adds to the live range's name: reg[index] + offset, at the
+   reference's own width.  */
+
+struct lms_effect
+{
+  unsigned insn;		/* index into SEQ */
+  int slot;			/* the operand: ordinal in the REG walk */
+  int nregs;			/* THIS reference's width in registers */
+  bool is_def;			/* a write (it may also head the range) */
+  bool delayed;			/* reads the previous instance */
+  int offset;			/* registers from the live range's REGNO */
+};
+
+/* A PART OF A LIVE RANGE, NOT A LIVE RANGE.
+
+   The renaming unit -- the thing that gets P2UNROLL names, one occupancy and
+   one colour -- is a UNION of these, identified by its root through
+   lms_lrange_root.  One object is a member of it, and only a root object
+   stands for the whole; the colouring says so where it skips the others
+   ("ONE UNIT PER LIVE RANGE"), and so does the verifier ("one live range, one
+   occupancy").
+
+   Most live ranges are a single part: on a five-suite corpus roughly one
+   unit in sixteen belongs to a union.  That is exactly why the distinction is
+   easy to forget -- the compensating call to lms_lrange_root is correct in
+   all but a sixteenth of cases even if omitted.
+
+   The functions keep the `lms_lrange_' prefix as a module name: .._root
+   maps a part to its live range, .._union joins two, and the rest take a
+   part and are written to be called on the root where the answer is the live
+   range's.  */
+
+struct lms_lrange_part
+{
+  unsigned regno;
+  int nregs;
+  bool use_first;
+  bool exit_live;
+  /* THE OCCUPANCY END, SEPARATE FROM LAST_DATE.
+     LAST_DATE is the last reference INSIDE the body, and it is what the
+     DEGREE must be computed from: that is how long the value really lives,
+     so that is how many names its copies need.  OCC_LAST is how long its
+     REGISTER must be reserved, which for a live-out range runs to the end of
+     the schedule because the drain's replayed work must not overwrite the
+     register the reconciliation copy will read.  Folding the two into one
+     field would move the degree as a side effect -- forcing modulo expansion
+     on ranges that then fail `recog', for a requirement that is only about
+     not SHARING.  */
+  int occ_last;
+  bool renamed;			/* its union gets a stack of names */
+  int first_date, last_date;
+  int p2unroll;
+  bool ec;			/* the early clobber the COLOURING used, stored so the
+			   verifier cannot recompute a different one. */
+  /* Whether the range's last date is exactly one period after its
+     definition and every effect there is a delayed read by a non-jump --
+     the shape whose claim cycle may be shared with the range's own next
+     instance (SELF_BOUNDARY_OK, set with the dates), and whether the
+     colouring DID share it (SELF_BOUNDARY, stored for the verifier).  */
+  bool self_boundary_ok;
+  bool self_boundary;
+  bool capped;			/* p2unroll was forced to 1 by LMS_MAX_KUNROLL,
+			   not derived from LIFE. */
+  /* WHY `noname' was set, because the bit alone is not actionable: three
+     sites set it and they call for three different responses.  FIRST WINS,
+     the same rule lms_hold_range uses for guards: the earliest cause is
+     the one that would have to be lifted first.  */
+  unsigned char noname_why;	/* enum lms_noname_cause */
+  bool noname;			/* this PART cannot take a stack of names, so its
+			   union cannot either.  Sticky because `renamed' is
+			   RESET optimistically once the unions are final:
+			   a guard that fires before that point has to leave
+			   its answer somewhere the reset does not touch.  */
+  int self;			/* own index into LR */
+  int parent;			/* union-find over LR: the live range */
+  int reg[LMS_MAX_KUNROLL];
+  auto_vec<lms_effect> effects;
+};
+
+/* MAKE_NODES: build the pipeline's block structure.
+
+   The construction is in two phases -- build the whole CFG, then fill it --
+   because that is what lets the epilogue shape be settled before an insn is
+   committed.  This is phase one.
+
+   PHASE ONE USES `split_edge', NOT HAND-ROLLED SURGERY.  The usual reason
+   for avoiding split_edge when building a pipeline -- that the block the
+   edge leaves is still empty -- is about filling blocks that do not exist
+   yet; this inserts an empty block between two blocks that both already have
+   insns, which is exactly what split_edge is for.  It gets the
+   NOTE_INSN_BASIC_BLOCK in the right place, the layout right (load-bearing,
+   since `schedule_ebbs' walks `bb->next_bb' rather than the edges), the loop
+   registration right, and the redirect right.  Hand-rolled edge work is what
+   the emission needs, not make_nodes.
+
+   WHAT THIS BUILDS AND WHAT IT DOES NOT.  The prologue stages and the epilogue
+   are created EMPTY and the body is left where it is, so the loop still runs
+   exactly as before: an empty block with a fall-through edge is a no-op, and
+   the function is semantically unchanged.  That is deliberate -- the edge
+   surgery is the part most likely to be wrong, and this way it can be verified
+   against a known-good program (`verify_flow_info' plus a differential run)
+   before the schedule is allowed to move a single instruction.
+
+   Returns false and leaves the CFG untouched if anything cannot be built,
+   which the caller treats as "do not pipeline this loop".  */
+
+/* What one pipelineable loop needs, gathered in one place so make_nodes takes
+   a described site rather than eight arguments.  Raw basic blocks, with the
+   edges re-derived at use: an edge pointer is CFG state and would survive, but
+   re-finding it cannot go stale against a redirect elsewhere.  */
+struct lms_site
+{
+  /* The loop itself, so the emission can ask which of a jump's successors
+     leaves it -- a multi-exit body needs that per jump, not once.  */
+  class loop *loop;
+  basic_block preheader, header, latch, exit_src, exit_dest;
+  int nstages;
+  struct lms_plan plan;
+  /* Whether every slot's insn survives the rename substitution and still
+     recognises.  Recorded rather than gated on here: phase one
+     renames nothing, so declining a loop for it would cost coverage for no
+     reason -- but the phase that emits a second instance must require it,
+     because a tied operand makes the substitution unrealisable rather than
+     merely unwise.  */
+  bool renameable;
+  /* Whether every register the renaming leaves alone keeps its order.  A
+     pinned class is such a register by construction, so this is the check
+     that pinning does not reintroduce an anti-dependence violation.  */
+  bool antidep_ok;
+  /* Whether the CLASS-level assignment -- the one codegen renames from --
+     passes the occupancy check, independently of the value-level one.  */
+  bool classocc_ok;
+  /* The unroll factor the plan and the renaming agreed on,
+     which the hardware loop's trip count has to be divided by.  */
+  int kunroll;
+  /* DOES ENTERING THE LOOP GUARANTEE THAT ITERATION 0 COMPLETES?  The
+     prologue's iteration-0 side effects are sound only if it does, and that
+     is a property of the loop's SHAPE: with a single jump in the body and
+     every exit leaving from that jump's block, the path from the header to
+     it is unconditional, so entering runs the whole body once -- a
+     bottom-tested loop, where the zero-trip case was decided before the
+     preheader.  A TOP-tested loop has its single jump at the head and can be
+     entered with nothing to do, and there an iteration-0 store in the
+     prologue is a real speculation.
+
+     Checked rather than assumed: an iteration-0 side effect in the prologue
+     is sound only if that sentence is true of the loop in hand.  */
+  bool entry_admits;
+  /* The lvx_loopdo that reorg_loops put on this loop, or NULL.  RECORDED
+     HERE because it must be found BEFORE make_nodes splits the preheader
+     edge: after that the header's non-loop predecessor is LMS's own prologue
+     block and the LOOPDO is no longer reachable from it.  */
+  rtx_insn *loopdo;
+  /* THE TRIP COUNT, WHEN IT IS A CONSTANT, else -1.  The
+     number of loopback instances the original loop executes -- the value
+     the preheader sets the doloop counter to -- from lms_doloop_trip_count,
+     which reads exactly that and nothing looser.  Found before make_nodes
+     splits the preheader edge, like LOOPDO above.  */
+  HOST_WIDE_INT trip;
+};
+
+/* WHAT THE EMISSION HANDS BACK ABOUT THE KERNEL'S HARDWARE LOOP.  Filled
+   only for a doloop whose closing instance was emitted; the caller decides
+   between relinking the inherited LOOPDO onto it and turning it into a
+   branch loop, and needs the geometry to do either.  */
+struct lms_hwkernel
+{
+  rtx_insn *closing;	/* the kernel's one doloop_end copy, or NULL */
+  basic_block before;	/* the block that falls through into the kernel */
+  basic_block entry;	/* blocks[kfirst] */
+  basic_block exit;	/* the main epilogue the closing copy falls into */
+  long bytes;		/* the kernel blocks' summed insn lengths */
+  /* Counted exits emitted INSIDE a kernel node: each is a software decrement
+     of the counter the hardware would not make, so one of these is what
+     forbids the hardware loop -- not the unroll factor as such.  */
+  int kernel_exits;
+  /* The emission resolved the counted exits from a constant trip count, so
+     blocks nothing reaches any more -- drains of exits that cannot fire, the
+     leftover copy past its cut -- are to be deleted once the LOOPDO has been
+     relinked.  */
+  bool const_trip;
+};
+
+extern const char *const lms_arc_kind_name[];
+extern const int lms_rclass_size[LVX_RC_N];
+extern bool lms_delayed_war_drop_on;
+extern int lms_delayed_war_drops;
+extern bool lms_wide_inside_on;
+extern int lms_wide_inside_releases;
+extern bool lms_retry_wanted;
+extern int lms_ii_floor;
+extern int lms_linear_retry_ii;
+extern bool lms_borrow_allowed;
+extern int lms_ufread_node;
+extern int lms_ufread_kind;
+
+/* Defined in lms-graph.cc.  */
+
+HOST_WIDE_INT
+lms_doloop_trip_count (class loop *loop, basic_block *body);
+
+inline void
+
+lms_push_arc (auto_vec<lms_arc> &arcs, unsigned src, unsigned dst,
+		  HOST_WIDE_INT theta, HOST_WIDE_INT omega,
+		  enum lms_arc_kind kind);
+
+int
+lms_reg_index (rtx pat, rtx *loc);
+
+rtx *
+lms_reg_at (rtx *pat, int idx);
+
+bool
+lms_speculated_load_p (rtx_insn *insn, bitmap bodydef);
+
+int
+lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
+				 bitmap bodydef, vec<rtx_insn *> *changed_insns,
+				 vec<rtx> *changed_mems);
+
+enum lms_rclass
+lms_rclass_of (int nregs);
+
+int
+lms_squeeze (enum lms_rclass n, const int deg[LVX_RC_N]);
+
+int
+lms_stage_schedule (const auto_vec<lms_arc> &arcs, unsigned n,
+			auto_vec<int> &sigma, int ii);
+
+bool
+lms_repair_fits_ii_p (const auto_vec<rtx_insn *> &seq,
+			    const auto_vec<lms_arc> &arcs,
+			    const struct lvx_sched_resources *demand,
+			    unsigned i, int ii, int extra_lat, int cost_tiny,
+			    int cost_lsu = 0, int cost_memw = 0);
+
+void
+lms_lineages (const auto_vec<lms_arc> &arcs, unsigned n,
+		  const auto_vec<bool> &defines,
+		  auto_vec<int> &lin, int *nlin_out, int *nseq_out);
+
+int
+lms_sigma_min (const auto_vec<int> &sigma);
+
+bool
+lms_build_graph (class loop *loop, basic_block *body,
+		     auto_vec<rtx_insn *> &seq,
+		     auto_vec<lms_arc> &arcs,
+		     auto_vec<int> &height,
+		     int *dropped_safelen, int *lrdrop_out /* [4] */ = NULL,
+		    const auto_vec<lms_prop> *prop = NULL,
+		    const char **why = NULL);
+
+int
+lms_find_copy_prop (const auto_vec<rtx_insn *> &seq,
+			const auto_vec<lms_arc> &arcs,
+			auto_vec<lms_prop> *prop);
+
+void
+lms_count_copy_prop (const auto_vec<rtx_insn *> &seq,
+			 const auto_vec<lms_arc> &arcs,
+			 int *ncand_out, int *ntied_out, int *nmultidef_out,
+			 int *nmultip_out, int *nwide_out);
+
+/* Defined in lms-liverange.cc.  */
+
+HOST_WIDE_INT
+lms_cumulative_lifetime (const auto_vec<rtx_insn *> &seq,
+			     const auto_vec<lms_arc> &arcs,
+			     const auto_vec<int> &dates, int ii);
+
+int
+lms_lrange_root (const auto_vec<lms_lrange_part *> &lr, int k);
+
+bool
+lms_operand_tied_p (rtx_insn *insn, int useidx);
+
+bool
+lms_liveout_arc_reconciled_p (const auto_vec<lms_lrange_part *> &lr,
+				  unsigned q);
+
+bool
+lms_liveout_arc_pinned_p (class loop *loop,
+			      const auto_vec<rtx_insn *> &seq, unsigned q);
+
+bool
+lms_verify_liveout_split (const auto_vec<lms_lrange_part *> &lr,
+			      int *nbad_out);
+
+const lms_prop *
+lms_prop_lookup (const auto_vec<lms_prop> *prop, unsigned i, int slot);
+
+void
+lms_capture_exit_live (const auto_vec<rtx_insn *> &seq,
+			   auto_vec<HARD_REG_SET> &xl);
+
+bool
+lms_lrange_invariant_p (const auto_vec<lms_lrange_part *> &lr,
+			    int root);
+
+bool
+lms_relaxed_p (void);
+
+void
+lms_build_lranges (const auto_vec<rtx_insn *> &seq,
+		       auto_vec<lms_lrange_part *> &lr, int *ntie_out,
+		       int *nunit_out, int *nheld_out, int *nwiden_out = NULL,
+		       const auto_vec<HARD_REG_SET> *pre_xlive = NULL,
+		       const auto_vec<lms_prop> *prop = NULL);
+
+void
+lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
+			  auto_vec<lms_lrange_part *> &lr,
+			  const auto_vec<int> &sigma, int ii, bitmap liveout);
+
+void
+lms_dump_lranges (const auto_vec<rtx_insn *> &seq,
+		      const auto_vec<lms_lrange_part *> &lr, const char *tag);
+
+int
+lms_lrange_overlaps (const auto_vec<lms_lrange_part *> &lr);
+
+bool
+lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
+			   const auto_vec<lms_lrange_part *> &lr,
+			   int ii, int lo, int kunroll, int *nconf_out,
+			   int *first_a, int *first_b, int *first_reg,
+			   int *first_cycle, int *nheld_out, int *ninv_out,
+			   int *nocc_out);
+
+bool
+lms_antidep_real_p (const auto_vec<lms_lrange_part *> &lr,
+			lms_lrange_part *ga, lms_lrange_part *gb,
+			int *why /* [3]: unresolved, one live range, both keep */,
+			HOST_WIDE_INT omega, unsigned ia = ~0u,
+			unsigned ib = ~0u, bool src_is_def = false);
+
+void
+lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
+			 HARD_REG_SET *out);
+
+void
+lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
+			 const auto_vec<lms_lrange_part *> &lr,
+			 bitmap livein, HARD_REG_SET *reserved,
+			 int *pool_out = NULL);
+
+int
+lms_tied_copies (class loop *loop, basic_block *body);
+
+bool
+lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
+			auto_vec<lms_lrange_part *> &lr, int ii, int lo,
+			unsigned HOST_WIDE_INT avail, int *nn_out,
+			int *stuck_out, int *maxreg_out, int *kun_out,
+			int *pin_out, int *pinfail_out, int *wide_out,
+			int claim_def_cycle = 0,
+			auto_vec<int> *stuck_lr = NULL,
+			/* Registers name 0 of a use-headed range may
+			   not take, because the entry copy would destroy
+			   an incoming value the pipeline still reads.
+			   Zero where there is no entry copy.  */
+			unsigned HOST_WIDE_INT entrybusy = 0);
+
+bool
+lms_colour_borrowing (const auto_vec<rtx_insn *> &seq,
+			  auto_vec<lms_lrange_part *> &lr,
+			  int ii, int lo, unsigned HOST_WIDE_INT avail,
+			  HARD_REG_SET borrowable, int *nn, int *stuck,
+			  int *mx, int *kun, int *pin, int *pinf, int *wide,
+			  int split_wide, auto_vec<int> *stuckv,
+			  unsigned HOST_WIDE_INT entry,
+			  unsigned HOST_WIDE_INT *avail_out,
+			  HARD_REG_SET *borrowed, int *nborrow);
+
+lms_lrange_part *lms_lrange_of (const auto_vec<lms_lrange_part *> &,
+					  unsigned, int, bool *,
+					  int * = NULL, int * = NULL);
+
+lms_lrange_part *
+lms_lrange_def_of (const auto_vec<lms_lrange_part *> &, unsigned, unsigned);
+
+int
+lms_lrange_reg (lms_lrange_part *g, int iteration, bool delayed);
+
+bool
+lms_verify_lranges (const auto_vec<rtx_insn *> &seq,
+			const auto_vec<lms_lrange_part *> &lr,
+			int *nrange_out, int *orphan_out, int *dup_out,
+			int *noloc_out, int *hole_out = NULL);
+
+int lms_value_p2 (const auto_vec<int> &, int);
+
+int lms_anode_of (const auto_vec<int> &, const auto_vec<int> &,
+			     int, int);
+
+bool
+lms_verify_rename (const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<lms_arc> &arcs,
+		       const auto_vec<int> &def_, const auto_vec<int> &last_,
+		       const auto_vec<int> &nregs_, const auto_vec<int> &ec_,
+		       const auto_vec<int> &owner, const auto_vec<int> &vregno,
+		       const auto_vec<int> &vusefirst, bitmap livein,
+		       const auto_vec<int> &anode_value,
+		       const auto_vec<int> &anode_name,
+		       const auto_vec<int> &anode_regno,
+		       int ii, int lo, int kunroll,
+		       int *conflicts_out, int *unseen_out, int *ambig_out,
+		       int *unassigned_out, int *misaligned_out,
+		       int *nondiv_out, int *reserved_out, int *clash_out);
+
+int
+lms_tie_find (auto_vec<int> &parent, int v);
+
+void
+lms_tie_classes (const auto_vec<rtx_insn *> &seq,
+		     const auto_vec<lms_arc> &arcs,
+		     const auto_vec<int> &owner,
+		     const auto_vec<int> &vregno,
+		     const auto_vec<int> &anode_value,
+		     const auto_vec<int> &anode_name,
+		     const auto_vec<int> &anode_regno,
+		     auto_vec<int> &parent, int *nclass_out,
+		     int *nmerged_out, int *biggest_out, int *orphan_out);
+
+bool
+lms_rename_lr_insn_p (rtx_insn *orig, rtx_insn *target, unsigned self,
+			  int iter, const auto_vec<lms_lrange_part *> &lr,
+			  int *nsubst, bool apply, bool trace0 = false);
+
+bool
+lms_rename_lr_dryrun (const auto_vec<rtx_insn *> &seq,
+			  const auto_vec<lms_slot> &slots,
+			  const auto_vec<lms_lrange_part *> &lr,
+			  int *subst_out, int *fail_out,
+			  auto_vec<int> *refused = NULL);
+
+bool
+lms_rename_dryrun (const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<lms_arc> &arcs,
+		       const auto_vec<lms_slot> &slots,
+		       const auto_vec<int> &insn2cls,
+		       const auto_vec<int> &cregno,
+		       const auto_vec<int> &anode_value,
+		       const auto_vec<int> &anode_name,
+		       const auto_vec<int> &anode_regno,
+		       int *subst_out, int *fail_out,
+		       auto_vec<int> *refused = NULL);
+
+bool
+lms_verify_slots (const auto_vec<rtx_insn *> &seq,
+		      const auto_vec<lms_arc> &arcs,
+		      const auto_vec<lms_slot> &slots,
+		      const auto_vec<lms_node> &nodes,
+		      int *undef_out, int *order_out, int *paths_out);
+
+/* Defined in lms-construct.cc.  */
+
+void
+lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<int> &def_, const auto_vec<int> &last_,
+		       const auto_vec<int> &nregs_, const auto_vec<int> &ec_,
+		       const auto_vec<int> &vregno,
+		       const auto_vec<int> &vusefirst,
+		       bitmap livein, HARD_REG_SET *reserved);
+
+int
+lms_emit_borrow_saves (const struct lms_site *site,
+			   const auto_vec<lms_node> &nodes,
+			   const auto_vec<basic_block> &blocks,
+			   HARD_REG_SET borrowed);
+
+bool
+lms_make_nodes (const struct lms_site *site, class loop *loop,
+		    const auto_vec<lms_node> *nodes,
+		    auto_vec<basic_block> *blocks, const char **why);
+
+bool
+lms_verify_antidep (const auto_vec<rtx_insn *> &seq,
+			const auto_vec<int> &sigma, int ii,
+			const HARD_REG_SET *surviving,
+			const auto_vec<int> &classreg,
+			const auto_vec<int> &classlife,
+			const auto_vec<int> &classnames,
+			int *short_out, int *pair_out,
+			int *first_a, int *first_b, int *first_c);
+
+bool
+lms_slot_order (const auto_vec<rtx_insn *> &seq,
+		    const auto_vec<lms_slot> &slots,
+		    const auto_vec<lms_lrange_part *> &lr, int loopback,
+		    auto_vec<int> &order, bool *any_rw,
+		    const auto_vec<lms_node> &nodes);
+
+bool
+lms_emit_pipeline (const struct lms_site *site,
+		       const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<lms_slot> &slots,
+		       const auto_vec<lms_node> &nodes,
+		       const auto_vec<basic_block> &blocks,
+		       const auto_vec<lms_lrange_part *> &lr,
+		       unsigned HOST_WIDE_INT avail,
+		       int *nemit_out, const char **why,
+		       struct lms_hwkernel *hk = NULL,
+		       /* The register withheld from the colouring for the
+			  hardware loop's counter, or -1.  */
+		       int hwres = -1);
+
+int
+lms_spill_until_colourable (const auto_vec<rtx_insn *> &seq,
+				const auto_vec<lms_arc> &arcs,
+				const auto_vec<int> &sigma,
+				const struct lvx_sched_resources *demand,
+				int ii, int lo, int *spill_out, int *nodes_out,
+				int *spill0_out);
+
+int
+lms_split_until_colourable (const auto_vec<rtx_insn *> &seq,
+				const auto_vec<lms_arc> &arcs,
+				const auto_vec<int> &sigma,
+				const struct lvx_sched_resources *demand,
+				int ii, int lo, int *spill_out, int *nodes_out,
+				int *spill0_out);
+
 #endif /* GCC_LMS_INT_H */

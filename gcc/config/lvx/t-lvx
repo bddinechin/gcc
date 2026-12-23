@@ -63,6 +63,33 @@ lms.o: $(srcdir)/config/lvx/lms.cc \
 	$(COMPILE) $<
 	$(POSTCOMPILE)
 
+# The dependence graph, the bounds and the resource model.
+lms-graph.o: $(srcdir)/config/lvx/lms-graph.cc \
+  $(srcdir)/config/lvx/lms.h $(srcdir)/config/lvx/lms-int.h \
+  $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+  $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
+  $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc
+	$(COMPILE) $<
+	$(POSTCOMPILE)
+
+# Live ranges, register assignment and renaming.
+lms-liverange.o: $(srcdir)/config/lvx/lms-liverange.cc \
+  $(srcdir)/config/lvx/lms.h $(srcdir)/config/lvx/lms-int.h \
+  $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+  $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
+  $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc
+	$(COMPILE) $<
+	$(POSTCOMPILE)
+
+# The construction: plan, emitter, repairs, bundle carrier.
+lms-construct.o: $(srcdir)/config/lvx/lms-construct.cc \
+  $(srcdir)/config/lvx/lms.h $(srcdir)/config/lvx/lms-int.h \
+  $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+  $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
+  $(RECOG_H) $(srcdir)/config/lvx/lvx-issue-table.inc
+	$(COMPILE) $<
+	$(POSTCOMPILE)
+
 # The unfold: unrolling before the modulo schedule, the driver's two
 # unfold phases and what only they call.
 lms-unfold.o: $(srcdir)/config/lvx/lms-unfold.cc \
