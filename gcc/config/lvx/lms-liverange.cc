@@ -2812,51 +2812,45 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
       }
   }
 
-  /* THE CYCLES THE SEQUENTIAL STREAM CANNOT ORDER, and the definitions that
-     must therefore claim their own cycle.
+  /* THE ONE PAIRING THE SEQUENTIAL STREAM CANNOT ORDER, AS AN INTERFERENCE
+     AND NOT AS A LONGER LIFE.
 
-     A bundle reads every source before it writes any result, so a cycle's
-     reads and the same cycle's writes commute and two live ranges may share
-     one register across that boundary -- in the MACHINE.  In GCC's insn
-     stream the bundle is a list, and only an emission that puts the reader
-     first expresses it.  lms_slot_order can do that for every reader but one,
-     and says so in its own edges: it adds `reader before writer' for each
-     same-cycle pair and exempts exactly `jx && same', a reader that is the
-     jump of that node, because another edge forces the jump last.  So a
-     jump's read is the only one that makes a cycle unorderable -- which is
-     the whole content of the inclusive claim.  Collected here, where the
-     dates are, as the set of such cycles; a definition landing on one of them
-     claims it, every other definition keeps the exact interval.  This is the narrow
-     claim; the negotiation's attempt 1 is the blanket one, which claims for
-     every range at every cycle and is reached only when this fails.
+     A bundle reads every source before it writes any result, so a range whose
+     last read is at cycle t and a range defined at t may share one register:
+     the emission expresses it by putting the reader first, and lms_slot_order
+     adds exactly that edge.  It cannot do so for one reader, the jump of that
+     node, which must come last -- and the emission then refuses the period
+     rather than mis-ordering it ("a slot follows its own path's exit
+     branch").
 
-     Conservative in one direction still: the exemption is per node, so a jump
-     reading in a different node from the definition is ordered anyway, and
-     the node is not known here.  The claim is therefore taken for the whole
-     cycle rather than for the node.  */
-  {
-    auto_bitmap unorderable;
+     So the pair to keep apart is a range whose last read IS a jump's read and
+     a range defined in that same cycle.  That is an interference between two
+     ranges, which is what the colouring is for, and not a property of either
+     interval: marking it here as JUMP_TAIL lets the OCCUPANCY carry it while
+     the LIFE stays exact, so the range asks for the names its span needs and
+     no more.  Reserving a register longer costs no extra name -- the same
+     separation OCC_LAST already relies on.
 
-    for (unsigned k = 0; k < lr.length (); k++)
-      {
-	if (lr[k]->effects.is_empty ())
-	  continue;
-	for (unsigned e = 0; e < lr[k]->effects.length (); e++)
-	  {
-	    unsigned i = lr[k]->effects[e].insn;
+     An early-clobber definition is the other way round and keeps the longer
+     interval instead: its destination is written BEFORE the sources are read,
+     so a reader in that cycle really does conflict, and the claim for it is
+     the semantics rather than a workaround.  */
+  for (unsigned k = 0; k < lr.length (); k++)
+    {
+      lr[k]->jump_tail = false;
+      if (lr[k]->effects.is_empty ())
+	continue;
+      for (unsigned e = 0; e < lr[k]->effects.length (); e++)
+	{
+	  unsigned i = lr[k]->effects[e].insn;
 
-	    if (i >= sigma.length () || lr[k]->effects[e].relaxed
-		|| lr[k]->effects[e].is_def)
-	      continue;
-	    if (JUMP_P (seq[i]))
-	      bitmap_set_bit (unorderable,
-			      lms_effect_date (lr, k, e, sigma, ii));
-	  }
-      }
-    for (unsigned k = 0; k < lr.length (); k++)
-      lr[k]->claim_jump = (!lr[k]->effects.is_empty ()
-			   && bitmap_bit_p (unorderable, lr[k]->first_date));
-  }
+	  if (i >= sigma.length () || lr[k]->effects[e].relaxed
+	      || lr[k]->effects[e].is_def || !JUMP_P (seq[i]))
+	    continue;
+	  if (lms_effect_date (lr, k, e, sigma, ii) == lr[k]->last_date)
+	    lr[k]->jump_tail = true;
+	}
+    }
 
   /* Each live range's unroll factor: the instances its life spans, rounded up to
      a power of two so the index is a mask.  A live range that is not renamed is
@@ -2922,13 +2916,6 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	  }
 	lr[k]->self_boundary_ok = ok && any;
 	lr[k]->self_boundary = false;
-	lr[k]->relaxed_iv = false;
-	for (unsigned q = 0; q < lr.length (); q++)
-	  if (!lr[q]->effects.is_empty ()
-	      && lms_lrange_root (lr, (int) q) == root)
-	    for (unsigned e = 0; e < lr[q]->effects.length (); e++)
-	      if (lr[q]->effects[e].relaxed)
-		lr[k]->relaxed_iv = true;
       }
 
       if (!lr[root]->renamed)
@@ -4662,14 +4649,14 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	bool tied_k = lms_lrange_tied_p (seq, lr, root_k);
 	bool ecp_k = lms_lrange_ec_p (seq, g);
 
-	/* CLAIM_JUMP is the narrow claim: this range's definition shares its
-	   cycle with a read the stream cannot order before it (the block's
-	   jump, a guard), so the cycle must be its own whatever the floor
-	   says.  At floor 1 every range claims anyway and it adds nothing;
-	   at floor 0 it is the only claim taken.  */
+	/* The jump's read is NOT here: it is an interference with the range
+	   defined in that cycle, carried by JUMP_TAIL in the occupancy below,
+	   and making it a longer life would ask for a name the span does not
+	   need.  What claims here is an early-clobber destination, whose
+	   write really does precede the reads, and the blanket attempts of
+	   the negotiation.  */
 	ec = ((claim_def_cycle == 1
 	       || (claim_def_cycle == 2 && !tied_k))
-	      || g->claim_jump
 	      || ecp_k) ? 1 : 0;
 	ec_tied_dbg = tied_k;
 	ec_ecp_dbg = ecp_k;
@@ -4677,12 +4664,20 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
       /* STORED, so the verifier checks the ec the colouring actually used
 	 rather than recomputing one that could diverge from it.  */
       g->ec = ec != 0;
-      /* The claim's cycle is not counted against the range's own next
-	 instance when the option says so and the shape allows it; a pattern
-	 early clobber (ECP) keeps it, since the destination is then written
-	 before the sources are read.  */
-      g->self_boundary = ((lms_relax_self_claim || g->relaxed_iv)
-			  && ec && !ec_ecp_dbg && g->self_boundary_ok);
+      /* THE CLAIM'S CYCLE IS NEVER COUNTED AGAINST THE RANGE'S OWN NEXT
+	 INSTANCE.  Where a value is read by its own next instance at the same
+	 phase, that one cycle holds instance i's read and instance i+1's
+	 definition of ONE range; the bundle reads before it writes, so one
+	 register serves and counting the cycle twice would ask for a second
+	 name.  The shape test already excludes the reader the stream cannot
+	 order first, and a pattern early clobber (ECP) keeps the claim, its
+	 destination being written before the sources are read.
+
+	 No option: with the exact interval this is reachable only through the
+	 negotiation's blanket attempts, and relaxing it there is right for
+	 the same reason it is right anywhere -- the pairing is a range with
+	 itself, which no interference can separate and no name needs to.  */
+      g->self_boundary = (ec && !ec_ecp_dbg && g->self_boundary_ok);
       life = g->last_date - g->first_date
 	     + (ec && !g->self_boundary ? 1 : 0);
       if (g->self_boundary && dump_file && lms_probe)
@@ -4696,7 +4691,14 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 "two nodes meet iff their occupancies share a cycle".  DEG below
 	 stays on LIFE, so reserving the register longer costs no extra
 	 name.  */
-      last_.safe_push (MAX (g->occ_last, g->last_date));
+      /* THE OCCUPANCY, which is what the interference edges are built from.
+	 A range whose last read is the jump's cannot hand its register to a
+	 range defined in that cycle -- the emission cannot put that reader
+	 first -- so its register stays reserved through the read, one cycle
+	 past the exact interval.  DEG below stays on LIFE, so this costs no
+	 name.  */
+      last_.safe_push (MAX (g->occ_last,
+			    g->last_date + (g->jump_tail ? 1 : 0)));
       /* An invariant range keeps ONE name, and relocation does not change
 	 that.  But one name only works while LIFE fits in it, so where it
 	 does not the range goes back to being held rather than silently
@@ -4711,10 +4713,11 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 		      g->first_date, g->last_date, ec, life, ii, deg.last (),
 		      claim_def_cycle,
 		      ec_tied_dbg ? 1 : 0, ec_ecp_dbg ? 1 : 0);
-      if (dump_file && lms_probe && g->claim_jump)
-	lms_dump (";; lvx cms:   CLAIMJUMP lr%u r%u def=%d: the cycle holds a"
-		  " read the stream cannot order after it\n", k, g->regno,
-		  g->first_date);
+      if (dump_file && lms_probe && g->jump_tail)
+	lms_dump (";; lvx cms:   JUMPTAIL fn=%s lr%u r%u last=%d: the jump"
+		  " reads it there, so no range defined in that cycle may"
+		  " share its register\n", current_function_name (), k,
+		  g->regno, g->last_date);
       /* WHICH REMEDY WOULD THIS RANGE NEED?
 
 	 A range that cannot rotate is forced to one name, and then the

@@ -253,10 +253,6 @@ mcms-vbss-seed=
 Target RejectNegative Joined UInteger Var(lms_cms_vbss_seed) Init(0) Optimization
 -mcms-vbss-seed=N	Salt VBSS's seed.  Changes only which schedules are sampled, not the distribution, so it is the control that measures how much of a VBSS result is sampling variance.
 
-mcms-jump-last-on-node
-Target Var(lms_cms_jump_last_on_node) Init(0) Optimization
--mcms-jump-last-on-node	Order every jump last among the slots sharing its plan node, exempting read-before-write within that node.  Clears the terminator refusals but miscompiles some programs; for diagnosis only.
-
 mcms-best-of-n
 Target Var(lms_cms_best_of_n) Init(0) Optimization
 -mcms-best-of-n	Spend the whole squeaky-wheel budget at each initiation interval and keep the schedule with the shortest local length, instead of returning the first one that verifies.
@@ -281,10 +277,6 @@ Trace every APPLIED rename substitution with the node it is emitted into, its sl
 mlms-only-fn=
 Target RejectNegative Joined Var(lms_only_fn) Optimization
 -mlms-only-fn=NAMES	Pipeline only loops in the functions whose name contains one of NAMES, a comma-separated list of substrings, to bisect which function a wrong answer comes from; empty considers them all.  A list rather than one pattern because a fault can need two functions pipelined at once, and their names need not share a prefix.  Measurement only.
-
-mlms-relax-self-claim
-Target Var(lms_relax_self_claim) Init(1) Optimization
-Let a live range share the claim cycle of its interval with its own next instance.  A value defined at phase p and read by the next iteration at the same phase has a last date exactly II after its definition; the inclusive claim counts that cycle for both instances and asks for a second name, where the original loop uses one register because the read precedes the write in the bundle.  With this, such a range -- its last date exactly one period after its definition, every effect there a delayed read by an instruction that is not the block's jump, and no early-clobber destination -- gets its life counted as II and one name.  Two different values still never share a claim cycle, and the jump exclusion keeps out the one case the sequential stream cannot express.  On by default; -mno-lms-relax-self-claim restores the claim's extra name, except for a relaxed induction (-mlms-inductive-relaxation), which needs its one register.
 
 
 mlms-exit-live-span

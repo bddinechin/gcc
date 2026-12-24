@@ -1341,18 +1341,23 @@ lms_slot_order (const auto_vec<rtx_insn *> &seq,
 	   has nothing to enforce.  Keeping both edges deadlocks the sort.  The
 	   exemption stays inside one node deliberately: a cycle's slots are
 	   spread over skeleton blocks, and across two blocks the pair is a
-	   sequential stream where order is the semantics.  */
+	   sequential stream where order is the semantics.
+
+	   THE EXEMPTION THAT USED TO SIT HERE IS GONE.  It ordered every jump
+	   last among the slots of its node and dropped the read-before-write
+	   edge for the jump's own reads, which cleared the refusals of a slot
+	   emitted after a branch -- and miscompiled, because the colouring was
+	   free to pair the jump's read with a definition in that cycle.  That
+	   pairing is now an interference (JUMP_TAIL), so the reason the
+	   exemption was unsound is gone; whether it is worth reinstating is a
+	   question for a measurement, not for a flag.  */
 	auto_vec<bool> edge;
 
 	edge.safe_grow_cleared (n * n);
 	for (unsigned x = 0; x < n; x++)
 	  for (unsigned y = 0; y < n; y++)
 	    {
-	      unsigned ux = (unsigned) slots[a + x].insn;
 	      unsigned uy = (unsigned) slots[a + y].insn;
-	      bool jx = ux < seq.length () && JUMP_P (seq[ux]);
-	      bool jy = uy < seq.length () && JUMP_P (seq[uy]);
-	      bool same = slots[a + x].node == slots[a + y].node;
 	      bool e = false;
 
 	      if (x == y)
@@ -1361,13 +1366,10 @@ lms_slot_order (const auto_vec<rtx_insn *> &seq,
 		{
 		  if (any_rw)
 		    *any_rw = true;
-		  if (!(lms_cms_jump_last_on_node && jx && same))
-		    e = true;			/* 1 */
+		  e = true;			/* 1 */
 		}
 	      if ((int) uy == loopback)
 		e = true;			/* 2 */
-	      if (lms_cms_jump_last_on_node && jy && !jx && same)
-		e = true;			/* 3 */
 	      if (e)
 		{
 		  edge[x * n + y] = true;

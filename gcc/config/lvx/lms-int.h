@@ -726,19 +726,15 @@ struct lms_lrange_part
      colouring DID share it (SELF_BOUNDARY, stored for the verifier).  */
   bool self_boundary_ok;
   bool self_boundary;
-  /* THE ONE CLAIM THE SEQUENTIAL STREAM REALLY NEEDS.  A cycle's reads all
-     precede its writes in the bundle, so two ranges may share a register
-     across a same-cycle WAR -- provided the emission puts the reader first,
-     which lms_slot_order can do for every reader except the block's jump,
-     which must come last, and a GUARD built beside its copy.  Set when some
-     read at THIS range's definition date is one of those two, which is
-     exactly when the definition must claim its own cycle and keep the
-     reader's register to itself.  */
-  bool claim_jump;
-  /* The range is a relaxed induction's: one of its parts holds a relaxed
-     read.  Its one register is what inductive relaxation rests on, so the
-     self-boundary is taken for it whatever -mlms-relax-self-claim says.  */
-  bool relaxed_iv;
+  /* THE ONE PAIRING THE SEQUENTIAL STREAM CANNOT ORDER.  A cycle's reads all
+     precede its writes in the bundle, so a range read for the last time at
+     cycle t may hand its register to a range defined at t -- provided the
+     emission puts the reader first, which lms_slot_order does for every
+     reader except the jump of that node, which must come last.  Set when
+     THIS range's last read is such a jump's, which makes it interfere with
+     whatever is defined in that cycle.  Carried in the OCCUPANCY and not in
+     the life, so it costs a register's reservation and never a name.  */
+  bool jump_tail;
   bool capped;			/* p2unroll was forced to 1 by LMS_MAX_KUNROLL,
 			   not derived from LIFE. */
   /* WHY `noname' was set, because the bit alone is not actionable: three
