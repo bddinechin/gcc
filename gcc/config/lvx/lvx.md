@@ -442,6 +442,30 @@
    (set_attr "predicable" "no")]
 )
 
+;; THE LATENCY A DRAIN INHERITS, CARRIED TO SCHED2 AND THEN DELETED.
+;;
+;; One insn at the head of a drain, naming the registers the iterations still
+;; in flight have not delivered.  It must be a RECOGNISED pattern: a bare
+;; PARALLEL of CLOBBERs computes nothing and does not survive scheduling.  The
+;; UNSPEC_VOLATILE is what makes it one, and it buys the ordering too, being
+;; kept in place relative to every hard-register effect, so SCHED2 issues it
+;; first and the residual latencies are measured from the drain's own cycle 0.
+;;
+;; `ghost' is latency ZERO, so the dependences it carries cost nothing until
+;; the dependence hook prices the ones whose consumer reads a register still
+;; owed; a latency here would delay the whole drain instead.  One TINY slot
+;; and length zero: it emits nothing, and nothing downstream should see it.
+(define_insn "lvx_dangle"
+  [(match_parallel 0 "lvx_dangle_operation"
+     [(match_operand 1 "" "")])]
+  ""
+  ""
+  [(set_attr "type" "ghost")
+   (set_attr "issue" "tiny")
+   (set_attr "length" "0")
+   (set_attr "predicable" "no")]
+)
+
 (define_insn "nop_volatile"
   [(unspec_volatile [(const_int 0)] UNSPECV_NOP)]
   ""

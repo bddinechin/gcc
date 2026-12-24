@@ -3321,6 +3321,161 @@ lms_unfold_guard_precheck (const auto_vec<rtx_insn *> &seq,
   return nbad == 0;
 }
 
+/* THE WAIT A DRAIN INHERITS, COUNTED RATHER THAN GUESSED.
+
+   A drain is left to SCHED2 (lms_emit_owned_p), which schedules it as a fresh
+   region and assumes every live-in is ready on entry.  A drain's live-ins are
+   exactly the values the iterations in flight have not delivered: the exit is
+   taken at the plan's date E, a producer issued at date d is ready at d + its
+   latency, and a consumer SCHED2 puts in the drain's first cycle waits
+   d + latency - E for it.  That difference is the exposure, and it is an
+   UPPER bound on the stall, reached when the consumer is placed first.
+
+   Reported per loop so the question `is meld scheduling worth building here'
+   (Abraham, Kathail and Deitrich, IJPP 1998) has a number rather than an
+   argument.  Probe only, and quadratic in the slots, which is why.  */
+
+/* THE LATENCY A DRAIN INHERITS, SAID IN THE INSN ITSELF.
+
+   A drain is left to SCHED2 (lms_emit_owned_p), which schedules it as a
+   fresh region and assumes every live-in is ready on entry.  A drain's
+   live-ins are what the iterations in flight have not delivered: the exit is
+   taken at the plan's date E, a producer issued at date d is ready at
+   d + its latency, and a consumer placed in the drain's first cycle waits
+   d + latency - E - the taken branch's own delivery.
+
+   One insn at the drain's head carries that, a PARALLEL whose first element
+   is an UNSPECV_DANGLE marker and whose rest are CLOBBERs of the registers
+   still owed -- the marker's operands being the residuals, one per clobber
+   and in the same order, so the insn is self-describing and nothing has to
+   remember anything between here and the scheduler.  It is emitted HERE,
+   where the dates are, rather than rebuilt in the reorg from a side table.
+
+   Why an insn at all, and why that one: a bare PARALLEL of CLOBBERs computes
+   nothing and does not survive scheduling, while an UNSPEC_VOLATILE is both
+   recognised and kept in order against every hard-register effect, so SCHED2
+   issues it first and the residuals are measured from the drain's own cycle
+   zero.  `ghost' is latency zero and one TINY slot: a real type would reserve
+   a bundle and push every real insn out a cycle, and a real latency would
+   delay the whole drain instead of the readers.  lvx.cc prices the
+   dependences leaving it and deletes it the moment scheduling is over.  */
+
+static void
+lms_drain_wait_report (const lms_emit_ctx &ctx, class loop *loop)
+{
+  int ndrain = 0, nval = 0, maxw = 0, sumw = 0;
+
+  for (unsigned n = 0; n < ctx.nnode; n++)
+    {
+      int E = ctx.nodes[n].exit_date;
+      auto_vec<int> regs, waits;
+
+      if (ctx.nodes[n].kind != LMS_NODE_EPILOGUE)
+	continue;
+      ndrain++;
+      for (unsigned z = 0; z < ctx.slots.length (); z++)
+	{
+	  df_ref use;
+	  rtx_insn *c;
+
+	  if (ctx.slots[z].node != (int) n
+	      || ctx.slots[z].insn < 0
+	      || (unsigned) ctx.slots[z].insn >= ctx.seq.length ())
+	    continue;
+	  c = ctx.seq[ctx.slots[z].insn];
+	  if (!NONDEBUG_INSN_P (c))
+	    continue;
+	  FOR_EACH_INSN_USE (use, c)
+	    {
+	      unsigned r = DF_REF_REGNO (use);
+	      int bestd = INT_MIN, wait = 0;
+	      rtx_insn *bestp = NULL;
+
+	      if (r >= FIRST_PSEUDO_REGISTER)
+		continue;
+	      /* The latest producer of R outside this drain that the exit
+		 has already issued.  */
+	      for (unsigned q = 0; q < ctx.slots.length (); q++)
+		{
+		  bool part = false;
+		  rtx_insn *pi;
+
+		  if (ctx.slots[q].node == (int) n
+		      || ctx.slots[q].date > E
+		      || ctx.slots[q].insn < 0
+		      || (unsigned) ctx.slots[q].insn >= ctx.seq.length ())
+		    continue;
+		  pi = ctx.seq[ctx.slots[q].insn];
+		  if (!NONDEBUG_INSN_P (pi)
+		      || !lvx_insn_defs_regno_p (pi, r, &part))
+		    continue;
+		  if (ctx.slots[q].date > bestd)
+		    bestd = ctx.slots[q].date, bestp = pi;
+		}
+	      if (bestp == NULL)
+		continue;
+	      /* The drain does not begin at the exit's own cycle: the taken
+		 branch costs its delivery first, and a residual measured from
+		 E would delay every drain by that much for nothing.  */
+	      wait = (bestd + lvx_arc_latency (bestp, c, REG_DEP_TRUE)
+		      - E - LMS_TAKEN_BRANCH_CYCLES);
+	      if (wait <= 0)
+		continue;
+	      {
+		unsigned k;
+
+		for (k = 0; k < regs.length (); k++)
+		  if (regs[k] == (int) r)
+		    break;
+		if (k < regs.length ())
+		  waits[k] = MAX (waits[k], wait);
+		else
+		  regs.safe_push ((int) r), waits.safe_push (wait);
+	      }
+	      nval++;
+	      sumw += wait;
+	      if (wait > maxw)
+		maxw = wait;
+	    }
+	}
+      /* One carrier for this drain, at its head, before anything the walk
+	 emits into it.  */
+      if (lms_drain_dangles && !regs.is_empty () && ctx.blocks[n] != NULL)
+	{
+	  rtvec v = rtvec_alloc (regs.length ());
+	  rtx_insn *at = BB_HEAD (ctx.blocks[n]);
+
+	  for (unsigned k = 0; k < regs.length (); k++)
+	    {
+	      machine_mode m = reg_raw_mode[regs[k]];
+	      rtx r = gen_rtx_REG (m, regs[k]);
+
+	      /* A PASS-THROUGH DEFINITION, NOT A CLOBBER.  The register must
+		 stay LIVE across the carrier: a clobber says the incoming
+		 value is destroyed, so liveness ends here and the producer
+		 back in the kernel can look dead to anything that runs
+		 between this and the scheduler.  Reading it and defining it
+		 keeps the value alive and still gives every later reader the
+		 true dependence the residual is priced on.  */
+	      RTVEC_ELT (v, k)
+		= gen_rtx_SET (r,
+			       gen_rtx_UNSPEC_VOLATILE (m,
+							gen_rtvec (2, r,
+								   GEN_INT (waits[k])),
+							UNSPECV_DANGLE));
+	    }
+	  while (at != BB_END (ctx.blocks[n]) && !INSN_P (NEXT_INSN (at)))
+	    at = NEXT_INSN (at);
+	  emit_insn_after_noloc (gen_rtx_PARALLEL (VOIDmode, v), at,
+				 ctx.blocks[n]);
+	}
+    }
+  if (ndrain)
+    lms_dump (";; lvx cms: fn=%s loop %d DRAINWAIT drains=%d waiting=%d"
+	      " maxwait=%d sumwait=%d\n", current_function_name (),
+	      loop->num, ndrain, nval, maxw, sumw);
+}
+
 static bool
 lms_emit_pipeline_walk (lms_emit_ctx &ctx)
 {
@@ -4727,6 +4882,7 @@ lms_emit_pipeline (const struct lms_site *site,
     return false;
   if (!lms_emit_pipeline_refusals (c))
     return false;
+  lms_drain_wait_report (c, c.site->loop);
   if (!lms_emit_pipeline_walk (c))
     return false;
   if (!lms_emit_pipeline_liveout (c))

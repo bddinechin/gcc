@@ -432,6 +432,10 @@ Target Alias(mlms-own-bundles) Undocumented
 mcms-hwkern
 Target Alias(mlms-hwkern) Undocumented
 
+mlms-drain-dangles
+Target Var(lms_drain_dangles) Init(0) Optimization
+Tell SCHED2 what a drain is still waiting for.  The pipeliner leaves the prologue, the leftover copy and every drain to SCHED2, which schedules each as a fresh region and assumes every live-in is ready on entry -- and a drain's live-ins are exactly the values the iterations in flight have not delivered, so a consumer placed in its first cycle waits out the producer's remaining latency.  One insn at the drain's head names the registers still owed and what each is owed; the dependence hook prices the dependences leaving it and the reorg deletes it the moment scheduling is over.  The machine interlocks, so this is stalls and not correctness: measured over three sources, 62 of 135 pipelined loops have a drain whose first cycle could wait ten cycles or more.  OFF BY DEFAULT AND NOT YET SOUND: with it on, validation's indexiv and the gate's consttrip give wrong answers at -O3 on both cores, and the assembly shows a dismissible load hoisted out of its block into an earlier one when the carrier is present.  The carrier CLOBBERS the registers it names, which ends the incoming value's live range as far as dependence analysis is concerned, and that is the thread to pull before this is turned on.
+
 mlms-engine=
 Target RejectNegative Joined UInteger Var(lms_which_engine) Init(0) Optimization
 -mlms-engine=N	Which modulo scheduler decides the dates: 0 convergent modulo scheduling with its Squeaky Wheel search (the default), 1 swing modulo scheduling, 2 RCMS, the time-indexed integer program solved by an external solver.  Everything else is the same -- the same dependence graph, the same bounds, the same resource model, the same acceptance test and the same code generation -- so that two arms differ in the scheduler and in nothing else.

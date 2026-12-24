@@ -255,6 +255,13 @@
 
         UNSPEC_COMPND ;; todo: get rid of this unspec
         UNSPECV_NOP
+
+        ;; The latency a drain inherits from the iterations still in flight,
+        ;; carried to SCHED2 by one insn at the drain's head and deleted the
+        ;; moment scheduling is over.  It emits nothing and reserves nothing;
+        ;; its whole purpose is to be a producer the drain's readers can
+        ;; depend on, so the dependence hook can price that dependence.
+        UNSPECV_DANGLE
    ]
 )
 

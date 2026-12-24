@@ -59,6 +59,14 @@ struct lms_prefix
    no cycle for a prefix to be shared within.  */
 #define LMS_NO_DATE INT_MIN
 
+/* WHAT A TAKEN BRANCH COSTS BEFORE ITS TARGET ISSUES.  A drain does not begin
+   at the cycle of the exit that enters it; the branch has to be delivered
+   first, which the ISA puts at two cycles (`minTaken').  Used only to shorten
+   the residual latency a drain inherits, so an error here costs a little
+   over- or under-delay in the drain's first cycle and never correctness --
+   the machine interlocks.  */
+#define LMS_TAKEN_BRANCH_CYCLES 2
+
 struct lvx_sched_resources
 {
   const char *message;
@@ -439,6 +447,7 @@ lms_seed_dates (short *cycle, int max_uid);
    bundle merges that bundle into the one before it.  */
 extern void
 lms_remark_bundles (void);
+
 extern void
 lms_bundles_free (void);
 

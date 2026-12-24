@@ -287,6 +287,37 @@
        (match_test "lvx_store_multiple_operation_p (op)")))
 
 ;; Return 1 if OP is a load multiple operation, known to be a PARALLEL.
+(define_predicate "lvx_dangle_operation"
+  (match_code "parallel")
+{
+  /* The first element is the marker, the rest are the registers still owed.  */
+  int i;
+
+  if (XVECLEN (op, 0) < 1)
+    return false;
+  /* Every element is `r = unspec_volatile [r, residual]': a pass-through
+     definition, so the register stays live across the carrier, and the
+     residual travels in the insn rather than in a table beside it.  */
+  for (i = 0; i < XVECLEN (op, 0); i++)
+    {
+      rtx e = XVECEXP (op, 0, i), src;
+
+      if (GET_CODE (e) != SET || !REG_P (SET_DEST (e))
+	  || REGNO (SET_DEST (e)) >= FIRST_PSEUDO_REGISTER)
+	return false;
+      src = SET_SRC (e);
+      if (GET_CODE (src) != UNSPEC_VOLATILE
+	  || XINT (src, 1) != UNSPECV_DANGLE
+	  || XVECLEN (src, 0) != 2
+	  || !REG_P (XVECEXP (src, 0, 0))
+	  || REGNO (XVECEXP (src, 0, 0)) != REGNO (SET_DEST (e))
+	  || !CONST_INT_P (XVECEXP (src, 0, 1))
+	  || INTVAL (XVECEXP (src, 0, 1)) <= 0)
+	return false;
+    }
+  return true;
+})
+
 (define_predicate "load_multiple_operation"
   (and (match_code "parallel")
        (match_test "lvx_load_multiple_operation_p (op)")))
