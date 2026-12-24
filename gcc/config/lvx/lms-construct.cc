@@ -2354,12 +2354,35 @@ lms_emit_pipeline_pre (lms_emit_ctx &ctx)
    its bundles; the prologue, the leftover copy (the plan's kernel node
    under hwkern, run once) and every drain are left untagged for SCHED2,
    as the exit-free copy is.  Asked after the demotions, since hwkern's
-   final value is what says whether the plan's kernel node loops.  */
+   final value is what says whether the plan's kernel node loops.
+
+   NOT A CHOICE, AND THE OTHER WAY ROUND DOES NOT WORK TODAY.  Owning the
+   acyclic blocks as well -- which the plan could do, its dates being one
+   schedule over the whole construction -- SPLITS PARALLEL GROUPS: the
+   drains insert reconciliation copies among the replayed slots, an
+   untagged insn starts its own bundle, and a group straddling one is
+   broken apart, so a write and a read of the same group land in different
+   bundles and the reader takes the new value.  Eight such splits in the
+   gate's `pipe.c' alone; the group assertion catches them and nine of the
+   thirteen gate programs stop there.  Two things would have to be built
+   before that arm is usable: the inserted copies must carry groups of
+   their own placed between, and sched2's finer resource model -- it alone
+   models the GUARD/MASK prefixes and the slot they share -- must be
+   matched here.
+
+   The cost of leaving them to SCHED2 is that it schedules each as a fresh
+   region, assuming every live-in is ready on entry, which a drain's are
+   not: a drain replays the iterations in flight, so its live-ins are
+   exactly the values a long-latency producer has not delivered yet.  LVX
+   interlocks, so that is stalls and not wrong code.  The technique for
+   fixing it without taking ownership is meld scheduling (Abraham, Kathail
+   and Deitrich, IJPP 1998, 3.10 for the interlocked variant): propagate
+   the latency constraints of a scheduled region to the boundaries of the
+   regions that follow it.  */
 static bool
 lms_emit_owned_p (const lms_emit_ctx &ctx, int n)
 {
-  return (!lms_sched2_acyclic
-	  || (ctx.nodes[n].kind == LMS_NODE_KERNEL && !ctx.hwkern));
+  return ctx.nodes[n].kind == LMS_NODE_KERNEL && !ctx.hwkern;
 }
 
 static bool

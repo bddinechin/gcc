@@ -299,10 +299,6 @@ mlms-assert-groups
 Target Var(lms_assert_groups) Init(1) Optimization
 ICE when bundling splits a parallel instruction group across a write: one slot writes a register a slot earlier in program order reads, and a bundle boundary lands between them, so the reader sees the new value where one bundle would have given it the old one.  On by default: the invariant holds by construction, the pipeliner placing its own bundles, and no split is found on the five benchmark suites, the gate and the validation suite.  -mno-lms-assert-groups turns the ICE into a report in the RTL dump.
 
-mlms-sched2-acyclic
-Target Var(lms_sched2_acyclic) Init(1) Optimization
-Leave the pipeline's acyclic blocks -- the prologue, the leftover copy and every drain -- to sched2, and let the pipeliner own only a kernel that loops in software.  Those blocks are straight-line code no modulo schedule has to survive; sched2's resource model is the finer one (it models the GUARD/MASKS/MASKM prefixes and the slot they share), and it absorbs the software counted-exit instances the schedule never costed -- the K - 1 decrement-and-branch pairs of the leftover copy and the prologue's -- as ordinary instructions, where the pipeliner could only place them into bundles with room or add one.  Implemented by not tagging those nodes' instances with a group, since lms_own_blocks derives BB_DISABLE_SCHEDULE from the tags; the exit-free copy the hardware loop runs is not tagged either.  Register renaming is a different matter: the inner-loop renamer is designed for code that does not go through the pipeliner and is kept out of every pipelined block, the exit-free copy included, by a mark of its own (lms_mark_pipelined), because renaming the acyclic blocks gives wrong answers.  -mno-lms-sched2-acyclic restores ownership of every emitted block, for bisection.
-
 mlms-own-bundles
 Target Var(lms_own_bundles) Init(1) Optimization
 Let the pipeliner own the bundles of the kernel blocks it emits that loop in software -- a counted kernel, the K = 1 kernel whose doloop_end is relinked, and the exit-free copy a hardware loop runs: mark them BB_DISABLE_SCHEDULE so sched2 leaves them alone and put TImode on each parallel group's first insn, which is how the list scheduler marks its own bundles and what final reads.  A modulo-schedule cycle is then a bundle, which is what makes the group invariant hold by construction rather than be asserted.  The prologue, the leftover copy and every drain are not owned: they go to sched2 (see -mlms-sched2-acyclic), and register renaming is kept out of every pipelined block by a mark of its own, not by this one.  Owning a bundle is sound only if every scheduled cycle fits one: lvx_sched_dfa_new_cycle lets ops under an identical GUARD/MASKS/MASKM prefix share one BCU slot, and lms_resources_add_prefix applies the same rule.  Without this the pipelined kernels are rescheduled by sched2 and renamed by lvx_regrename_inner_loops, which breaks the assignment the modulo schedule computed, same-cycle WAR pairs included.
@@ -429,9 +425,6 @@ Target Alias(mlms-partial-arcs) Undocumented
 
 mcms-assert-groups
 Target Alias(mlms-assert-groups) Undocumented
-
-mcms-sched2-acyclic
-Target Alias(mlms-sched2-acyclic) Undocumented
 
 mcms-own-bundles
 Target Alias(mlms-own-bundles) Undocumented
