@@ -75,10 +75,28 @@ static const struct default_options lvx_option_optimization_table[] =
     {OPT_LEVELS_2_PLUS_SPEED_ONLY, OPT_fvect_cost_model_, NULL,
      VECT_COST_MODEL_CHEAP},
 
-    {OPT_LEVELS_3_PLUS, OPT_funroll_loops, NULL, 1},
+    /* NOT -funroll-loops.  LMS's own UNFOLD does this job and does it
+       better for a pipelined loop: it duplicates the body BEFORE modulo
+       scheduling and renames as it goes, where the RTL unroller duplicates
+       after register allocation has already assigned the body and so
+       reuses the same registers in every copy.  Those reused registers
+       become anti-dependences, and anti-dependences that renaming cannot
+       be proven to remove are kept in the dependence graph, where they
+       close circuits and raise RecMII.
 
-    /* LATE MODULO SCHEDULING AT -O3, beside -funroll-loops and for the same
-       reason: it is a space-for-speed transformation.  A pipelined loop costs
+       Measured on TSVC's s254 -- `a[i] = (b[i] + b[i-1]) * .5', a loop with
+       no recurrence at all -- unrolling four times took the partial
+       register overlaps from 3 to 15, the kept anti-dependences from 17 to
+       136, and RecMII from 23 to 52, putting the interval ABOVE the body's
+       own makespan of 29 so that pipelining it cost 47% against not
+       pipelining it.  The unfold reaches the same duplication without any
+       of that, which is the motivation it was written for.
+
+       -funroll-loops remains available explicitly; it is only no longer
+       implied by -O3.  */
+
+    /* LATE MODULO SCHEDULING AT -O3, for the reason -funroll-loops used to
+       sit here: it is a space-for-speed transformation.  A pipelined loop costs
        a prologue of NSTAGES - 1 stages, a kernel unrolled KUNROLL times, and
        one epilogue per exit, so it is exactly what -O2 is meant not to spend
        -- and exactly what -O3 is.  GCC's own -fmodulo-sched is in no -O level
