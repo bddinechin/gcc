@@ -93,6 +93,10 @@ Target Var(lvx_regrename_inner_loops_p) Init(1) Optimization
 Rename registers through inner superblock loops before EBB scheduling, so successive definitions use different registers.
 
 
+mlms-carve
+Target Var(lms_carve) Init(0) Optimization
+Carve extended live ranges by union-find over the (reference, register) incidence, deriving each range's span after the walk instead of maintaining a base and offsets during it.  A reference spanning several registers forces their classes to be one class, which is what makes an assembled tuple renamable without re-rooting.  See docs/lms-liverange-carving.md.
+
 mlms-probe
 Target Var(lms_probe) Init(0) Optimization
 Dump the software pipeliner's probe report for each inner loop it considers.

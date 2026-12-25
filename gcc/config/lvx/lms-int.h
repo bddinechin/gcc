@@ -646,6 +646,17 @@ struct lms_effect
      span and constrains neither its dates nor its expansion.  It stays an
      effect so that the operand still has its one range.  */
   bool relaxed;
+  /* THIS reference's own base register, kept ABSOLUTE.  Under the carving
+     algorithm a range's span is DERIVED after the walk, so an effect cannot
+     store only an offset into a base that does not exist yet -- and once the
+     absolute number is here, merging two classes is a concatenation of effect
+     vectors with no offset arithmetic at all.  OFFSET above is computed from
+     it and stays what every consumer reads.
+
+     LAST IN THE STRUCT ON PURPOSE: the build initialises an effect
+     positionally, so a field inserted in the middle silently shifts every
+     later one.  */
+  unsigned regno;
 };
 
 /* THE OVERLAP INDUCTIVE RELAXATION MAY ASSUME, the `o' of PaCT 1997 section

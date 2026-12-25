@@ -1590,6 +1590,199 @@ lms_effect_insn_cmp (const void *pa, const void *pb)
   return 0;
 }
 
+/* ------------------------------------------------------------------ *
+   CARVING EXTENDED LIVE RANGES.  docs/lms-liverange-carving.md states the
+   algorithm and the reasoning; this is its implementation.
+
+   The incremental scan below keeps, per hard register, the range open on it,
+   and stores on each range a BASE with every reference's offset measured from
+   it.  A reference wider than the range found under its base then has no home,
+   because widening mid-walk moves every offset already recorded.  Carving
+   removes the obstacle rather than repairing it: an effect keeps its own
+   ABSOLUTE register, the span is the union of the references' spans, and the
+   offsets are computed once at the end.  Nothing is ever revised, so merging
+   two classes is a concatenation of effect vectors and no arithmetic at all.
+
+   THE ONE RULE is that a reference spanning several registers forces their
+   current classes to be ONE class, because one reference cannot be rewritten
+   two ways.  Everything the scan needs re-rooting, a clash guard and a widen
+   hold for follows from that rule plus deriving the span.  */
+
+/* DO TWO SPANS OVERLAP IN A WAY THAT IS A DEFECT?
+
+   Intersecting is not the question.  Three relations are sound and one is not:
+
+     DISJOINT   nothing to decide.
+     EQUAL      two generations of one value, which share their storage
+		legitimately and are separated in TIME, not in registers.
+     NESTED     a sub-span carved out of a wider value -- the quad [8,12) and
+		the pair [10,12) killed inside it.  Sound in all four
+		renamed/held combinations, because carving unions a class with
+		any later reference that spans both: a reference able to see
+		the two as one value puts them in one class, so a nesting that
+		survives to here is one no reference spans.
+     STRADDLING  neither contains the other.  The defect: renamed apart, one
+		moves to a fresh aligned tuple and the other elsewhere, and
+		they stop naming the same storage while a reference still
+		treats them as one.
+
+   The scan cannot produce NESTED -- it attaches a contained reference to the
+   enclosing range instead of carving -- so admitting it is inert there and is
+   what lets carving split at all.  And STRADDLING cannot arise on LVX, sub-
+   tuples being aligned, which is why it is counted rather than assumed.  */
+
+static inline bool
+lms_span_straddle_p (unsigned alo, unsigned ahi, unsigned blo, unsigned bhi)
+{
+  if (ahi <= blo || bhi <= alo)
+    return false;				/* disjoint */
+  if (alo >= blo && ahi <= bhi)
+    return false;				/* a inside b, or equal */
+  if (blo >= alo && bhi <= ahi)
+    return false;				/* b inside a */
+  return true;
+}
+
+static int
+lms_carve_fresh (auto_vec<lms_lrange_part *> &lr, unsigned r, int nr)
+{
+  lms_lrange_part *n = new lms_lrange_part ();
+
+  n->regno = r;
+  n->nregs = nr;
+  n->use_first = false;
+  n->exit_live = false;
+  n->renamed = false;
+  n->noname = false;
+  n->noname_why = LVX_NONAME_NONE;
+  n->p2unroll = 1;
+  n->ec = false;
+  n->capped = false;
+  n->self = n->parent = (int) lr.length ();
+  n->first_date = n->last_date = 0;
+  lr.safe_push (n);
+  return (int) lr.length () - 1;
+}
+
+/* Merge class B into class A and return the survivor, which is the LOWER
+   index -- so a class's index stays its position in program order, which is
+   what lms_lrange_union documents three consumers as relying on.  The effects
+   move verbatim: they carry absolute registers, so there is nothing to
+   shift.  */
+
+static int
+lms_carve_merge (auto_vec<lms_lrange_part *> &lr, int *gen, int a, int b)
+{
+  unsigned lo, hi;
+
+  if (a == b || a < 0 || b < 0)
+    return a < 0 ? b : a;
+  if (b < a)
+    std::swap (a, b);
+  for (unsigned q = 0; q < lr[b]->effects.length (); q++)
+    lr[a]->effects.safe_push (lr[b]->effects[q]);
+  lr[b]->effects.truncate (0);
+  lr[a]->exit_live |= lr[b]->exit_live;
+  lr[a]->use_first |= lr[b]->use_first;
+  if (lr[b]->noname)
+    lms_set_noname (lr[a], (enum lms_noname_cause) lr[b]->noname_why);
+  lo = MIN (lr[a]->regno, lr[b]->regno);
+  hi = MAX (lr[a]->regno + (unsigned) MAX (lr[a]->nregs, 1),
+	    lr[b]->regno + (unsigned) MAX (lr[b]->nregs, 1));
+  lr[a]->regno = lo;
+  lr[a]->nregs = (int) (hi - lo);
+  for (int x = 0; x < FIRST_PSEUDO_REGISTER; x++)
+    if (gen[x] == b)
+      gen[x] = a;
+  return a;
+}
+
+/* CARVE lines 6-11 for one reference over [R, R + NR).  CUT ends the previous
+   generation of every register in the span, which is what a KILLING definition
+   does and what a partial or predicated one must not: the bytes a partial write
+   leaves alone still belong to the value that was there, so its class
+   continues.  Returns the class the reference belongs to.  */
+
+static int
+lms_carve_attach (auto_vec<lms_lrange_part *> &lr, int *gen, unsigned r,
+		      int nr, bool cut)
+{
+  unsigned lim = MIN (r + (unsigned) nr, (unsigned) FIRST_PSEUDO_REGISTER);
+  int c = -1;
+  unsigned x;
+
+  if (cut)
+    for (x = r; x < lim; x++)
+      gen[x] = lms_carve_fresh (lr, x, 1);
+  for (x = r; x < lim; x++)
+    {
+      if (gen[x] < 0)
+	gen[x] = lms_carve_fresh (lr, x, 1);
+      c = (c < 0) ? gen[x] : lms_carve_merge (lr, gen, c, gen[x]);
+    }
+  if (c >= 0)
+    {
+      unsigned lo = MIN (lr[c]->regno, r);
+      unsigned hi = MAX (lr[c]->regno + (unsigned) MAX (lr[c]->nregs, 1), lim);
+
+      lr[c]->regno = lo;
+      lr[c]->nregs = (int) (hi - lo);
+      for (x = r; x < lim; x++)
+	gen[x] = c;
+    }
+  return c;
+}
+
+/* IS THIS DEFINITION THE SAME OPERAND AS A USE ALREADY ENTERED?  DF reports a
+   read-modify-write operand twice, as a use and as a definition at one
+   location.  It is ONE reference: source and destination are the same register
+   by construction, so a cut here would put the two halves of one operand in two
+   classes and give them two names.  Marks the use's effect as the definition
+   and says so.  */
+
+static bool
+lms_carve_rmw (auto_vec<lms_lrange_part *> &lr, int c, unsigned insn,
+		   int slot)
+{
+  if (c < 0 || slot < 0)
+    return false;
+  for (unsigned q = 0; q < lr[c]->effects.length (); q++)
+    if (lr[c]->effects[q].insn == insn && lr[c]->effects[q].slot == slot)
+      {
+	lr[c]->effects[q].is_def = true;
+	return true;
+      }
+  return false;
+}
+
+/* CARVE lines 14-17: derive each class's span from its references and turn
+   their absolute registers into offsets.  Body order is restored because
+   `effects[0]' is read as the definition that heads the range.  */
+
+static void
+lms_carve_finish (auto_vec<lms_lrange_part *> &lr)
+{
+  for (unsigned k = 0; k < lr.length (); k++)
+    {
+      unsigned lo = ~0u, hi = 0;
+
+      if (lr[k]->effects.is_empty ())
+	continue;
+      for (unsigned q = 0; q < lr[k]->effects.length (); q++)
+	{
+	  const lms_effect &e = lr[k]->effects[q];
+
+	  lo = MIN (lo, e.regno);
+	  hi = MAX (hi, e.regno + (unsigned) MAX (e.nregs, 1));
+	}
+      lr[k]->regno = lo;
+      lr[k]->nregs = (int) (hi - lo);
+      for (unsigned q = 0; q < lr[k]->effects.length (); q++)
+	lr[k]->effects[q].offset = (int) (lr[k]->effects[q].regno - lo);
+      lr[k]->effects.qsort (lms_effect_insn_cmp);
+    }
+}
+
 /* RE-ROOTING: AN EXTENDED LIVE RANGE IS A TREE, NOT A LIST.
 
    A wide value assembled from narrower pieces -- a V2DF pair whose halves
@@ -1963,6 +2156,17 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	     equal, or one inside the other.  A reference that instead CONTAINS the
 	     open range is counted and the live range held, since widening a range
 	     mid-walk would move every offset already recorded against it.  */
+	  e.regno = r;
+	  if (lms_carve)
+	    {
+	      /* CARVE: open where needed, union over the span, attach.  A use
+		 never cuts -- it reads what the previous generation holds.  */
+	      int c = lms_carve_attach (lr, open, r, nr, false);
+
+	      if (c >= 0)
+		lr[c]->effects.safe_push (e);
+	      continue;
+	    }
 	  if (open[r] >= 0)
 	    {
 	      unsigned blo = lr[open[r]]->regno;
@@ -2099,6 +2303,34 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
 	      if (!TEST_HARD_REG_BIT (xlive, r) || !bitmap_bit_p (touched, r))
 		continue;
+	      if (lms_carve)
+		{
+		  /* One register, which the class it lands in may be wider
+		     than: under carving a narrower reference inside a tuple is
+		     an ordinary contained effect with an offset, so the width
+		     need not be borrowed from the range the way the scan does
+		     it.  */
+		  int c = lms_carve_attach (lr, open, r, 1, false);
+
+		  if (c < 0)
+		    continue;
+		  if (lms_carve_rmw (lr, c, i, LMS_SLOT_INDIRECT))
+		    {
+		      lr[c]->exit_live = true;
+		      continue;
+		    }
+		  e2.insn = i;
+		  e2.slot = LMS_SLOT_INDIRECT;
+		  e2.regno = r;
+		  e2.nregs = 1;
+		  e2.is_def = false;
+		  e2.delayed = false;
+		  e2.relaxed = false;
+		  e2.offset = 0;
+		  lr[c]->effects.safe_push (e2);
+		  lr[c]->exit_live = true;
+		  continue;
+		}
 	      if (open[r] < 0)
 		{
 		  lms_lrange_part *n = new lms_lrange_part ();
@@ -2261,6 +2493,26 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	     and the order between an earlier reader and the partial
 	     definition is an ordinary anti-dependence the schedule already
 	     carries.  */
+	  e.regno = r;
+	  if (lms_carve)
+	    {
+	      /* CARVE: a KILLING definition cuts the generation of every
+		 register it writes; a partial or predicated one does not,
+		 because the bytes it leaves alone still belong to the value
+		 that is there.  A read-modify-write operand is one reference
+		 and must not cut at all.  */
+	      int c;
+
+	      if (lms_carve_rmw (lr, open[r], i, e.slot))
+		continue;
+	      c = lms_carve_attach (lr, open, r, nr, !nofull);
+	      if (c < 0)
+		continue;
+	      lr[c]->effects.safe_push (e);
+	      if (nofull)
+		lms_set_noname (lr[c], LVX_NONAME_PARTIAL);
+	      continue;
+	    }
 	  if (open[r] >= 0 && e.slot >= 0)
 	    {
 	      unsigned blo = lr[open[r]]->regno;
@@ -2351,7 +2603,17 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
       int first = -1, last = -1;
 
       for (unsigned k = 0; k < lr.length (); k++)
-	if ((int) lr[k]->regno == r && !lr[k]->effects.is_empty ())
+	/* WHICH CLASSES BELONG TO R.  The scan keys a range by its base, so a
+	   tuple is found only at its first register; carving derives the span
+	   from the references, so the test is CONTAINMENT -- the quad
+	   assembled at [34,36) must be found for r35 as well, or the wrap of a
+	   value read through its upper half goes unnormalised.  */
+	if ((lms_carve
+	     ? ((unsigned) r >= lr[k]->regno
+		&& (unsigned) r < lr[k]->regno + (unsigned) MAX (lr[k]->nregs,
+								 1))
+	     : (int) lr[k]->regno == r)
+	    && !lr[k]->effects.is_empty ())
 	  {
 	    if (first < 0)
 	      first = (int) k;
@@ -2388,6 +2650,15 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 			    (enum lms_noname_cause) lr[first]->noname_why);
       lr[first]->effects.truncate (0);
     }
+
+  /* CARVE LINES 14-17, placed HERE and not at the end of the function: the
+     walk leaves each effect's absolute register and no offset, and everything
+     from the tie unification onwards -- the rebase check, the span loop that
+     counts units and holds, every consumer outside this file -- reads
+     `offset'.  The cyclic normalisation moves effects between classes, which
+     is why this follows it rather than preceding it.  */
+  if (lms_carve)
+    lms_carve_finish (lr);
 
   /* THE TIE UNIFICATION.
 
@@ -2645,7 +2916,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  ahi = alo + MAX (lr[a]->nregs, 1);
 	  blo = lr[b]->regno;
 	  bhi = blo + MAX (lr[b]->nregs, 1);
-	  if (alo < bhi && blo < ahi && !(alo == blo && ahi == bhi))
+	  if (lms_span_straddle_p (alo, ahi, blo, bhi))
 	    {
 	      /* AN INVARIANT RANGE IS NOT A SUB-REGISTER VIEW.  The reason above --
 		 "renamed independently the pair moves to a fresh aligned pair while
@@ -2690,8 +2961,14 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      because it is immediate and sound, which is this file's own stated
      fallback for the general shape; unioning them into one range of the
      reference's span is the better answer.  */
-  for (unsigned k = 0; k < lr.length (); k++)
+  for (unsigned k = 0; !lms_carve && k < lr.length (); k++)
     {
+      /* SKIPPED ENTIRELY UNDER CARVING, because its premise cannot arise
+	 there: CARVE's one rule unions the classes of every register a
+	 reference spans, so no effect is ever wider than the class holding it
+	 and no word of a reference is accounted nowhere.  This guard is the
+	 scan's compensation for keying a reference on its base register
+	 alone.  */
       if (lr[k]->effects.is_empty ())
 	continue;
       for (unsigned e = 0; e < lr[k]->effects.length (); e++)
@@ -3352,8 +3629,27 @@ lms_lrange_overlaps (const auto_vec<lms_lrange_part *> &lr)
 	  ahi = alo + MAX (lr[a]->nregs, 1);
 	  blo = lr[b]->regno;
 	  bhi = blo + MAX (lr[b]->nregs, 1);
-	  if (alo < bhi && blo < ahi && !(alo == blo && ahi == bhi))
-	    bad++;		/* a PARTIAL overlap: the defect */
+	  if (lms_span_straddle_p (alo, ahi, blo, bhi))
+	    {
+	      bad++;		/* a STRADDLE: the defect */
+	      /* NAMING THE PAIR, because the count alone does not say where to
+		 look.  Every residual `lranges BAD' is one of these, and the
+		 construct-stage refusal `a dropped anti-dependence is not
+		 separated' is downstream of it, so this is the first line to
+		 read when a loop declines late.  */
+	      if (dump_file && lms_probe)
+		fprintf (dump_file, ";; lvx cms:   XOVERLAP lr%u r%u+%d"
+			 " (head=%s noname=%s) vs lr%u r%u+%d"
+			 " (head=%s noname=%s)\n",
+			 a, alo, (int) (ahi - alo),
+			 lr[a]->effects[0].is_def ? "def" : "use",
+			 lms_noname_cause_name[lr[a]->noname_why < 4
+						   ? lr[a]->noname_why : 0],
+			 b, blo, (int) (bhi - blo),
+			 lr[b]->effects[0].is_def ? "def" : "use",
+			 lms_noname_cause_name[lr[b]->noname_why < 4
+						   ? lr[b]->noname_why : 0]);
+	    }
 	}
     }
   return bad;
