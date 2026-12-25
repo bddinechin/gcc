@@ -1784,6 +1784,426 @@ lms_carve_rmw (auto_vec<lms_lrange_part *> &lr, int c, unsigned insn,
   return false;
 }
 
+/* ------------------------------------------------------------------ *
+   CARVE OVER TWO REPLICAS, WITH KILLING DEFINITIONS AS THE ONLY ROOTS.
+
+   The single-replica form of this file needed a cyclic normalisation to
+   handle a register read before it is written -- a read of the previous
+   iteration's value -- and that normalisation is where the algorithm kept
+   going wrong: it folds "the earliest use-headed class of register R into the
+   latest def-headed one", which is a statement about ONE class per register
+   and stops being well defined as soon as carving produces several.
+
+   SCANNING TWO REPLICAS OF THE BODY REMOVES THE PASS RATHER THAN FIXING IT.
+   A use in the second replica that precedes its definition there finds its
+   reaching definition in the first, so the wrap is an ordinary reaching-
+   definition question and `delayed' is a POSITION -- the reference was
+   collected in replica two -- rather than a flag some later pass applies.
+
+   TWO REPLICAS ARE EXACTLY ENOUGH, and that is a property of registers and not
+   a budget.  A register dependence carries omega 0 or 1 and nothing else: a
+   read sees either a definition earlier in this copy or the last one in the
+   previous copy.  (Only the MEMORY arcs take a larger omega, from the
+   dependence distance.)  So no third replica can collect anything.
+
+   THE SECOND REPLICA OPENS NO ROOTS.  The twin of a replica-one root would
+   collect a translate of what that root already collects, so it is discarded
+   -- implemented by not creating it, and by stopping collection of a register
+   at its re-definition so the forward references are not gathered twice.
+
+   TWO SCANS, AND WHAT EACH IS FOR:
+
+     scan 1  grows a tree from every KILLING definition.  A use whose every
+	     register is reached by a root joins it; a reference that spans
+	     several roots MERGES them, because a reference able to see them
+	     as one value is what makes them one value -- that is the
+	     assembled tuple, a pair written as two halves and read as a pair.
+	     Everything else -- a use no root reaches, a partial or predicated
+	     definition, a tied one -- is SKIPPED, not held: it is simply not
+	     yet known whether it belongs to a tree.
+
+     scan 2  takes the skipped references.  One whose span lies inside a tree
+	     assembled by scan 1 joins that tree and holds it; one that lies
+	     inside none gets a range of its own, held.  A loop-invariant
+	     register -- read in the body, never written -- is the second case
+	     and lands there structurally rather than by a guard.
+
+   WHY RENAMABILITY STOPS BEING A PREDICATE.  A tree exists because a killing
+   definition rooted it, so `effects[0]' IS that definition by construction and
+   the span is wholly produced each iteration by construction.  The
+   single-replica form built a class for every reference and then tested
+   whether it happened to satisfy those properties, which is the same answer
+   arrived at from the wrong side -- and getting that test wrong is silent
+   three different ways.  */
+
+struct lms_carve_ref
+{
+  unsigned insn;
+  int slot;
+  unsigned regno;		/* absolute base of THIS reference */
+  int nregs;
+  bool is_def;
+  bool kill;			/* a definition that writes every byte */
+  bool relaxed;
+  bool indirect;		/* a branch's read of its exit edge */
+  bool prop_delayed;		/* a propagated operand reading the previous
+				   instance, from lms_prop_lookup */
+  int cls;			/* the class it joined, or -1 */
+};
+
+/* Enumerate every reference of SEQ in body order, uses before definitions
+   within an instruction and a branch's indirect reads between them, exactly as
+   the scan does -- one effect per OPERAND and not per register word.  */
+
+static void
+lms_carve_collect (const auto_vec<rtx_insn *> &seq,
+		       const auto_vec<HARD_REG_SET> *pre_xlive,
+		       const auto_vec<lms_prop> *prop, bitmap touched,
+		       auto_vec<lms_carve_ref> &refs)
+{
+  for (unsigned i = 0; i < seq.length (); i++)
+    {
+      df_ref ref;
+      auto_vec<int> seenuse, seendef;
+
+      FOR_EACH_INSN_USE (ref, seq[i])
+	{
+	  rtx *uloc = DF_REF_LOC (ref);
+	  rtx ureg = (uloc && *uloc && REG_P (*uloc)) ? *uloc
+						     : DF_REF_REG (ref);
+	  int nr = ureg && REG_P (ureg) ? REG_NREGS (ureg) : 1;
+	  unsigned r = (ureg && REG_P (ureg)) ? REGNO (ureg)
+					      : DF_REF_REGNO (ref);
+	  lms_carve_ref cr;
+
+	  if (r >= FIRST_PSEUDO_REGISTER)
+	    continue;
+	  cr.insn = i;
+	  cr.slot = lms_reg_index (PATTERN (seq[i]), DF_REF_LOC (ref));
+	  cr.nregs = nr;
+	  cr.is_def = false;
+	  cr.kill = false;
+	  cr.indirect = false;
+	  cr.prop_delayed = false;
+	  cr.cls = -1;
+	  cr.relaxed = (lms_relax_lookup (seq[i], cr.slot) != NULL);
+	  {
+	    const lms_prop *pe = lms_prop_lookup (prop, i, cr.slot);
+
+	    if (pe)
+	      r = pe->regno, cr.prop_delayed = pe->delayed;
+	  }
+	  cr.regno = r;
+	  if (cr.slot >= 0)
+	    {
+	      if (seenuse.contains (cr.slot))
+		continue;
+	      seenuse.safe_push (cr.slot);
+	    }
+	  refs.safe_push (cr);
+	}
+
+      if (JUMP_P (seq[i]) && BLOCK_FOR_INSN (seq[i]) != NULL)
+	{
+	  basic_block jbb = BLOCK_FOR_INSN (seq[i]);
+	  HARD_REG_SET xlive;
+	  edge e;
+	  edge_iterator ei;
+
+	  if (pre_xlive && i < pre_xlive->length ())
+	    xlive = (*pre_xlive)[i];
+	  else
+	    {
+	      CLEAR_HARD_REG_SET (xlive);
+	      FOR_EACH_EDGE (e, ei, jbb->succs)
+		{
+		  bitmap lin;
+		  bool inbody = false;
+
+		  for (unsigned z = 0; z < seq.length (); z++)
+		    if (BLOCK_FOR_INSN (seq[z]) == e->dest)
+		      {
+			inbody = true;
+			break;
+		      }
+		  if (inbody || (lin = df_get_live_in (e->dest)) == NULL)
+		    continue;
+		  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+		    if (bitmap_bit_p (lin, r))
+		      SET_HARD_REG_BIT (xlive, r);
+		}
+	    }
+	  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+	    {
+	      lms_carve_ref cr;
+
+	      if (!TEST_HARD_REG_BIT (xlive, r) || !bitmap_bit_p (touched, r))
+		continue;
+	      cr.insn = i;
+	      cr.slot = LMS_SLOT_INDIRECT;
+	      cr.regno = (unsigned) r;
+	      cr.nregs = 1;
+	      cr.is_def = false;
+	      cr.kill = false;
+	      cr.relaxed = false;
+	      cr.indirect = true;
+	      cr.prop_delayed = false;
+	      cr.cls = -1;
+	      refs.safe_push (cr);
+	    }
+	}
+
+      FOR_EACH_INSN_DEF (ref, seq[i])
+	{
+	  rtx *dloc = DF_REF_LOC (ref);
+	  rtx reg = (dloc && *dloc && REG_P (*dloc)) ? *dloc
+						    : DF_REF_REG (ref);
+	  int nr = reg && REG_P (reg) ? REG_NREGS (reg) : 1;
+	  unsigned r = (reg && REG_P (reg)) ? REGNO (reg)
+					    : DF_REF_REGNO (ref);
+	  lms_carve_ref cr;
+
+	  if (r >= FIRST_PSEUDO_REGISTER)
+	    continue;
+	  cr.insn = i;
+	  cr.slot = lms_reg_index (PATTERN (seq[i]), DF_REF_LOC (ref));
+	  cr.regno = r;
+	  cr.nregs = nr;
+	  cr.is_def = true;
+	  cr.relaxed = false;
+	  cr.indirect = false;
+	  cr.prop_delayed = false;
+	  cr.cls = -1;
+	  /* A KILLING definition writes every byte, unconditionally, and is
+	     not read by the instruction that writes it.  The three exclusions
+	     are the three hazards: a partial write leaves bytes belonging to
+	     instance I - P2UNROLL, a predicated one leaves the whole value
+	     there, and a tied one needs source and destination in the same
+	     register, which expansion is exactly what refuses.  */
+	  cr.kill = ((DF_REF_FLAGS (ref) & DF_REF_PARTIAL) == 0
+		     && GET_CODE (PATTERN (seq[i])) != COND_EXEC
+		     && !lvx_insn_has_tied_operand_p (seq[i]));
+	  if (cr.slot >= 0)
+	    {
+	      if (seendef.contains (cr.slot))
+		continue;
+	      seendef.safe_push (cr.slot);
+	    }
+	  refs.safe_push (cr);
+	}
+    }
+}
+
+/* Push one reference onto class C as an effect.  */
+
+static void
+lms_carve_push (auto_vec<lms_lrange_part *> &lr, int c,
+		    const lms_carve_ref &cr, bool delayed)
+{
+  lms_effect e;
+
+  e.insn = cr.insn;
+  e.slot = cr.slot;
+  e.nregs = cr.nregs;
+  e.is_def = cr.is_def;
+  e.delayed = delayed || cr.prop_delayed;
+  e.offset = 0;				/* derived by lms_carve_finish */
+  e.relaxed = cr.relaxed;
+  e.regno = cr.regno;
+  /* ONE INDIRECT READ PER CLASS, not one per register: every register of a
+     tuple resolves to the same class, and the per-register enumeration above
+     would otherwise push the same effect once per word.  */
+  if (cr.slot == LMS_SLOT_INDIRECT)
+    for (unsigned q = 0; q < lr[c]->effects.length (); q++)
+      if (lr[c]->effects[q].insn == cr.insn
+	  && lr[c]->effects[q].slot == LMS_SLOT_INDIRECT)
+	return;
+  lr[c]->effects.safe_push (e);
+  if (cr.indirect)
+    lr[c]->exit_live = true;
+  if (e.delayed)
+    lr[c]->use_first = true;
+}
+
+/* Every register of [R, R+NR) reached by a root, and the roots merged into
+   one?  Returns the class, or -1 when some register is unreached.  */
+
+static int
+lms_carve_reach (auto_vec<lms_lrange_part *> &lr, int *root, unsigned r,
+		     int nr, int *nmerge)
+{
+  unsigned lim = MIN (r + (unsigned) nr, (unsigned) FIRST_PSEUDO_REGISTER);
+  int c = -1;
+  unsigned x;
+
+  for (x = r; x < lim; x++)
+    if (root[x] < 0)
+      return -1;
+  for (x = r; x < lim; x++)
+    {
+      if (c < 0)
+	c = root[x];
+      else if (root[x] != c)
+	{
+	  c = lms_carve_merge (lr, root, c, root[x]);
+	  if (nmerge)
+	    (*nmerge)++;
+	}
+    }
+  if (c >= 0)
+    {
+      unsigned lo = MIN (lr[c]->regno, r);
+      unsigned hi = MAX (lr[c]->regno + (unsigned) MAX (lr[c]->nregs, 1), lim);
+
+      lr[c]->regno = lo;
+      lr[c]->nregs = (int) (hi - lo);
+      for (x = r; x < lim; x++)
+	root[x] = c;
+    }
+  return c;
+}
+
+/* The two-replica, two-scan carving.  */
+
+static void
+lms_carve_build (const auto_vec<rtx_insn *> &seq,
+		     auto_vec<lms_lrange_part *> &lr,
+		     const auto_vec<HARD_REG_SET> *pre_xlive,
+		     const auto_vec<lms_prop> *prop, bitmap touched,
+		     int *nroot_out, int *ndefer_out, int *nmerge_out,
+		     int *nwrap_out)
+{
+  auto_vec<lms_carve_ref> refs;
+  int root[FIRST_PSEUDO_REGISTER];
+  bool stopped[FIRST_PSEUDO_REGISTER];
+  int nroot = 0, ndefer = 0, nmerge = 0, nwrap = 0;
+  unsigned k;
+
+  lms_carve_collect (seq, pre_xlive, prop, touched, refs);
+  for (int x = 0; x < FIRST_PSEUDO_REGISTER; x++)
+    root[x] = -1, stopped[x] = false;
+
+  /* SCAN 1, REPLICA ONE: grow a tree from every killing definition.  */
+  for (k = 0; k < refs.length (); k++)
+    {
+      lms_carve_ref &cr = refs[k];
+
+      if (cr.is_def && cr.kill)
+	{
+	  unsigned lim = MIN (cr.regno + (unsigned) cr.nregs,
+			      (unsigned) FIRST_PSEUDO_REGISTER);
+	  int c = lms_carve_fresh (lr, cr.regno, cr.nregs);
+
+	  for (unsigned x = cr.regno; x < lim; x++)
+	    root[x] = c;
+	  lms_carve_push (lr, c, cr, false);
+	  cr.cls = c;
+	  nroot++;
+	}
+      else if (!cr.is_def)
+	{
+	  int c = lms_carve_reach (lr, root, cr.regno, cr.nregs, &nmerge);
+
+	  if (c < 0)
+	    continue;			/* no root reaches it: scan 2 */
+	  lms_carve_push (lr, c, cr, false);
+	  cr.cls = c;
+	}
+      /* A partial, predicated or tied definition is skipped here.  */
+    }
+
+  /* REPLICA TWO: collect only the WRAP.  No roots are opened -- the twin of a
+     replica-one root collects a translate of what that root already has -- and
+     a register's collection stops at its re-definition so the references after
+     it are not gathered a second time.  */
+  for (k = 0; k < refs.length (); k++)
+    {
+      const lms_carve_ref &cr = refs[k];
+      unsigned lim = MIN (cr.regno + (unsigned) cr.nregs,
+			  (unsigned) FIRST_PSEUDO_REGISTER);
+
+      if (cr.is_def)
+	{
+	  for (unsigned x = cr.regno; x < lim; x++)
+	    stopped[x] = true;
+	  continue;
+	}
+      {
+	bool halted = false;
+	int c;
+
+	for (unsigned x = cr.regno; x < lim; x++)
+	  if (stopped[x])
+	    halted = true;
+	if (halted || cr.cls >= 0)
+	  continue;			/* already collected, or past its def */
+	c = lms_carve_reach (lr, root, cr.regno, cr.nregs, &nmerge);
+	if (c < 0)
+	  continue;
+	lms_carve_push (lr, c, cr, true);
+	refs[k].cls = c;
+	nwrap++;
+      }
+    }
+
+  /* SCAN 2: the references no tree collected.  One whose span lies inside a
+     tree joins it and holds it; one that lies inside none gets a range of its
+     own, also held.  */
+  for (k = 0; k < refs.length (); k++)
+    {
+      lms_carve_ref &cr = refs[k];
+      unsigned chi = cr.regno + (unsigned) MAX (cr.nregs, 1);
+      int best = -1;
+
+      if (cr.cls >= 0)
+	continue;
+      ndefer++;
+      /* THE CONTAINING TREE, and the simplest rule is the one that measures
+	 best.  Three were tried on tsvc.c: this one (the last tree whose span
+	 contains the reference) builds 108 pipelines; restricting it to the
+	 tree whose ROOT reaches the reference's position builds 80; giving a
+	 deferred USE its own range -- on the argument that no killing
+	 definition reaches it, so its value comes from outside the loop --
+	 builds 77.  Both refinements create about four hundred extra classes
+	 on this file, and the class count is what the register pressure and
+	 therefore the decline count follow.
+
+	 So the rule stays crude deliberately, and §8 of
+	 docs/lms-liverange-carving.md carries it as the open question rather
+	 than this comment pretending it is settled.  */
+      for (unsigned j = 0; j < lr.length (); j++)
+	{
+	  unsigned jlo, jhi;
+
+	  if (lr[j]->effects.is_empty ())
+	    continue;
+	  jlo = lr[j]->regno;
+	  jhi = jlo + (unsigned) MAX (lr[j]->nregs, 1);
+	  if (cr.regno >= jlo && chi <= jhi)
+	    best = (int) j;
+	}
+      if (best < 0)
+	best = lms_carve_fresh (lr, cr.regno, cr.nregs);
+      lms_carve_push (lr, best, cr, false);
+      cr.cls = best;
+      lms_set_noname (lr[best],
+			  cr.is_def ? LVX_NONAME_PARTIAL : LVX_NONAME_REBASE);
+    }
+
+  if (dump_file && lms_probe)
+    lms_dump (";; lvx cms:   CARVE roots=%d defer=%d merge=%d wrap=%d"
+		  " refs=%u classes=%u\n", nroot, ndefer, nmerge, nwrap,
+		  refs.length (), lr.length ());
+  if (nroot_out)
+    *nroot_out = nroot;
+  if (ndefer_out)
+    *ndefer_out = ndefer;
+  if (nmerge_out)
+    *nmerge_out = nmerge;
+  if (nwrap_out)
+    *nwrap_out = nwrap;
+}
+
 /* CARVE lines 14-17: derive each class's span from its references and turn
    their absolute registers into offsets.  Body order is restored because
    `effects[0]' is read as the definition that heads the range.  */
@@ -2105,7 +2525,10 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  bitmap_set_bit (touched, DF_REF_REGNO (ref));
     }
 
-  for (unsigned i = 0; i < seq.length (); i++)
+  if (lms_carve)
+    lms_carve_build (seq, lr, pre_xlive, prop, touched, &nreroot_local,
+			 &nungrown_local, &nclash_local, &nxlive_local);
+  for (unsigned i = 0; !lms_carve && i < seq.length (); i++)
     {
       df_ref ref;
       /* A TUPLE REFERENCE IS ONE OPERAND, and DF reports it once PER HARD
@@ -2627,7 +3050,11 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      OPEN[r] is never cleared, so once any definition of R is seen no later
      use can open a range, and the latest range is use-headed only when R has
      no definition at all -- the case FIRST == LAST already excludes.  */
-  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+  /* SKIPPED UNDER CARVING.  Scanning two replicas makes the wrap an ordinary
+     reaching definition, so there is nothing left to normalise -- and this
+     pass is the one that does not survive several classes per register, which
+     is why removing it rather than generalising it is the point.  */
+  for (int r = 0; !lms_carve && r < FIRST_PSEUDO_REGISTER; r++)
     {
       int first = -1, last = -1;
 
