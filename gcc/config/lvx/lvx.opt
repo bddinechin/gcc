@@ -95,6 +95,10 @@ Rename registers through inner superblock loops before EBB scheduling, so succes
 
 mlms-carve
 Target Var(lms_carve) Init(0) Optimization
+
+mlms-carve-tiedcopy
+Target Var(lms_carve_tiedcopy) Init(0) Optimization
+Let a definition with a TIED input root a renamable extended live range, on the model of a copy inserted in front of it: the copy is then the root, which is a full unconditional write, and the tied operand is an interior read-modify-write.  The copies are counted, not emitted -- removing them is a coalescing problem, trivial where the tied operand feeds itself.  Requires -mlms-carve.
 Carve extended live ranges by union-find over the (reference, register) incidence, deriving each range's span after the walk instead of maintaining a base and offsets during it.  A reference spanning several registers forces their classes to be one class, which is what makes an assembled tuple renamable without re-rooting.  See docs/lms-liverange-carving.md.
 
 mlms-probe

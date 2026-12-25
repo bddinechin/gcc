@@ -1687,6 +1687,7 @@ lms_carve_fresh (auto_vec<lms_lrange_part *> &lr, unsigned r, int nr)
   n->p2unroll = 1;
   n->ec = false;
   n->capped = false;
+  n->tiedroot = false;
   n->self = n->parent = (int) lr.length ();
   n->first_date = n->last_date = 0;
   lr.safe_push (n);
@@ -1836,6 +1837,51 @@ lms_carve_rmw (auto_vec<lms_lrange_part *> &lr, int c, unsigned insn,
    arrived at from the wrong side -- and getting that test wrong is silent
    three different ways.  */
 
+/* THE INPUT A DEFINITION IS TIED TO, or -1.
+
+   Per OPERAND and not per instruction, which is the distinction that matters
+   here: lvx_insn_has_tied_operand_p answers "does this insn carry any tie",
+   and using it to disqualify a destination disqualifies every destination on
+   an instruction that happens to tie something else.
+
+   Same care as the tie unification below -- the non-aborting constrain, and
+   the alternative's range tested before which_op_alt asserts it.  */
+
+static int
+lms_def_tied_source (rtx_insn *insn)
+{
+  rtx set = single_set (insn);
+  const operand_alternative *op_alt;
+  int nop, d = -1, m;
+  rtx u;
+
+  if (!set || !REG_P (SET_DEST (set))
+      || REGNO (SET_DEST (set)) >= FIRST_PSEUDO_REGISTER)
+    return -1;
+  if (!INSN_P (insn) || INSN_CODE (insn) < 0)
+    return -1;
+  extract_insn (insn);
+  if (!constrain_operands (1, get_enabled_alternatives (insn)))
+    return -1;
+  preprocess_constraints (insn);
+  if (!IN_RANGE (which_alternative, 0, recog_data.n_alternatives - 1))
+    return -1;
+  nop = recog_data.n_operands;
+  op_alt = which_op_alt ();
+  for (int o = 0; o < nop; o++)
+    if (recog_data.operand[o] == SET_DEST (set))
+      {
+	d = o;
+	break;
+      }
+  if (d < 0 || (m = op_alt[d].matched) < 0 || m >= nop)
+    return -1;
+  u = recog_data.operand[m];
+  if (!u || !REG_P (u) || REGNO (u) >= FIRST_PSEUDO_REGISTER)
+    return -1;
+  return (int) REGNO (u);
+}
+
 struct lms_carve_ref
 {
   unsigned insn;
@@ -1848,6 +1894,14 @@ struct lms_carve_ref
   bool indirect;		/* a branch's read of its exit edge */
   bool prop_delayed;		/* a propagated operand reading the previous
 				   instance, from lms_prop_lookup */
+  bool vcopy;			/* rooted on the model of a copy inserted in
+				   front of it, because its input is tied */
+  bool vcopy_self;		/* and the tied input is this same register --
+				   an accumulator, where removing the copy is
+				   the easy coalescing case */
+  bool vcopy_unaligned;		/* a tied definition the copy could NOT root,
+				   because its span is not an expressible
+				   tuple */
   int cls;			/* the class it joined, or -1 */
 };
 
@@ -1885,6 +1939,7 @@ lms_carve_collect (const auto_vec<rtx_insn *> &seq,
 	  cr.kill = false;
 	  cr.indirect = false;
 	  cr.prop_delayed = false;
+	  cr.vcopy = cr.vcopy_self = cr.vcopy_unaligned = false;
 	  cr.cls = -1;
 	  cr.relaxed = (lms_relax_lookup (seq[i], cr.slot) != NULL);
 	  {
@@ -1948,6 +2003,7 @@ lms_carve_collect (const auto_vec<rtx_insn *> &seq,
 	      cr.relaxed = false;
 	      cr.indirect = true;
 	      cr.prop_delayed = false;
+	      cr.vcopy = cr.vcopy_self = cr.vcopy_unaligned = false;
 	      cr.cls = -1;
 	      refs.safe_push (cr);
 	    }
@@ -1980,9 +2036,50 @@ lms_carve_collect (const auto_vec<rtx_insn *> &seq,
 	     instance I - P2UNROLL, a predicated one leaves the whole value
 	     there, and a tied one needs source and destination in the same
 	     register, which expansion is exactly what refuses.  */
-	  cr.kill = ((DF_REF_FLAGS (ref) & DF_REF_PARTIAL) == 0
-		     && GET_CODE (PATTERN (seq[i])) != COND_EXEC
-		     && !lvx_insn_has_tied_operand_p (seq[i]));
+	  cr.vcopy = cr.vcopy_self = cr.vcopy_unaligned = false;
+	  {
+	    bool whole = ((DF_REF_FLAGS (ref) & DF_REF_PARTIAL) == 0
+			  && GET_CODE (PATTERN (seq[i])) != COND_EXEC);
+	    int tsrc = whole ? lms_def_tied_source (seq[i]) : -1;
+
+	    /* A TIED DEFINITION CAN STILL ROOT A RENAMABLE RANGE, on the model
+	       of a COPY inserted in front of it.  The copy is then the root --
+	       a full unconditional write of the whole span -- and the tied
+	       operand is an interior read-modify-write, so expansion's
+	       precondition holds.  Removing the copies again is a coalescing
+	       problem, and the easy case is marked: where the tied input is
+	       this same register the instruction is an accumulator and the
+	       copy runs between two names of ONE live range.
+
+	       Counted, not emitted.  */
+	    bool copyable = false;
+
+	    /* THE COPY MUST DEFINE THE WHOLE TUPLE, and that is the condition
+	       the whole construction rests on: the copy is the ROOT, so if it
+	       wrote only part of [R, R + NR) the root would not be a killing
+	       definition of its own span and the bytes it left alone would
+	       belong to instance I - P2UNROLL -- the partial-write hazard
+	       again, arrived at silently through a transformation meant to
+	       remove a hold.
+
+	       So NR comes from the destination REG as written, whose mode
+	       carries the real width, and the base must be ALIGNED for that
+	       width or the tuple copy is not expressible on this target at
+	       all: a pair at an odd register and a quad off a multiple of four
+	       have no register name.  Refusals are counted rather than
+	       silently falling back to a narrower copy.  */
+	    if (tsrc >= 0 && lms_carve_tiedcopy)
+	      copyable = (nr >= 1 && nr <= 4 && pow2p_hwi (nr)
+			  && (r % (unsigned) nr) == 0
+			  && r + (unsigned) nr <= FIRST_PSEUDO_REGISTER);
+	    cr.kill = whole && (tsrc < 0 || copyable);
+	    if (whole && tsrc >= 0)
+	      {
+		cr.vcopy = copyable;
+		cr.vcopy_self = copyable && ((unsigned) tsrc == r);
+		cr.vcopy_unaligned = (lms_carve_tiedcopy && !copyable);
+	      }
+	  }
 	  if (cr.slot >= 0)
 	    {
 	      if (seendef.contains (cr.slot))
@@ -2077,6 +2174,7 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
   int root[FIRST_PSEUDO_REGISTER];
   bool stopped[FIRST_PSEUDO_REGISTER];
   int nroot = 0, ndefer = 0, nmerge = 0, nwrap = 0;
+  int nvcopy = 0, nvcopy_self = 0, nvcopy_bad = 0;
   unsigned k;
 
   lms_carve_collect (seq, pre_xlive, prop, touched, refs);
@@ -2099,6 +2197,11 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
 	  lms_carve_push (lr, c, cr, false);
 	  cr.cls = c;
 	  nroot++;
+	  if (cr.vcopy)
+	    {
+	      nvcopy++, nvcopy_self += cr.vcopy_self ? 1 : 0;
+	      lr[c]->tiedroot = true;
+	    }
 	}
       else if (!cr.is_def)
 	{
@@ -2158,6 +2261,8 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
       if (cr.cls >= 0)
 	continue;
       ndefer++;
+      if (cr.vcopy_unaligned)
+	nvcopy_bad++;
       /* THE CONTAINING TREE, and the simplest rule is the one that measures
 	 best.  Three were tried on tsvc.c: this one (the last tree whose span
 	 contains the reference) builds 108 pipelines; restricting it to the
@@ -2192,8 +2297,9 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
 
   if (dump_file && lms_probe)
     lms_dump (";; lvx cms:   CARVE roots=%d defer=%d merge=%d wrap=%d"
-		  " refs=%u classes=%u\n", nroot, ndefer, nmerge, nwrap,
-		  refs.length (), lr.length ());
+		  " vcopy=%d vcopyself=%d vcopybad=%d refs=%u classes=%u\n",
+		  nroot, ndefer, nmerge, nwrap, nvcopy, nvcopy_self,
+		  nvcopy_bad, refs.length (), lr.length ());
   if (nroot_out)
     *nroot_out = nroot;
   if (ndefer_out)
@@ -2664,6 +2770,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	      n->p2unroll = 1;
 	      n->ec = false;
 	      n->capped = false;
+	      n->tiedroot = false;
 	      n->self = n->parent = (int) lr.length ();
 	      n->first_date = n->last_date = 0;
 	      open[r] = (int) lr.length ();
@@ -2795,6 +2902,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		  n->p2unroll = 1;
 		  n->ec = false;
 		  n->capped = false;
+		  n->tiedroot = false;
 		  n->self = n->parent = (int) lr.length ();
 		  n->first_date = n->last_date = 0;
 		  open[r] = (int) lr.length ();
@@ -3008,6 +3116,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  n->p2unroll = 1;
 	  n->ec = false;
 	  n->capped = false;
+	  n->tiedroot = false;
 	  n->self = n->parent = (int) lr.length ();
 	  n->first_date = n->last_date = 0;
 	  n->effects.safe_push (e);
@@ -4008,6 +4117,13 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 
       if (!lr[root]->renamed)
 	need = 1;
+      /* A TIED ROOT STAYS AT DEGREE 1 UNTIL THE COPIES ARE REAL -- the same
+	 cap as the colouring's, applied here too because BOTH sites assign
+	 P2UNROLL and capping one while the other restores the degree leaves
+	 `capped' set against a degree greater than one, which is worse than
+	 either answer.  */
+      if (lr[root]->tiedroot || lr[k]->tiedroot)
+	need = 1, p2 = 1;
       while (p2 < need && p2 < LMS_MAX_KUNROLL)
 	p2 <<= 1;
       lr[k]->p2unroll = MAX (p2, 1);
@@ -4033,10 +4149,11 @@ lms_dump_lranges (const auto_vec<rtx_insn *> &seq,
       if (g->effects.is_empty ())
 	continue;
       lms_dump (";; lvx cms:   %s lr%u r%u+%d root=%d p2=%d uf=%d"
-		    " ren=%d xl=%d [%d,%d] regs=", tag, k, g->regno,
+		    " ren=%d xl=%d tr=%d [%d,%d] regs=", tag, k, g->regno,
 		    g->nregs, lms_lrange_root (lr, (int) k), g->p2unroll,
 		    g->use_first ? 1 : 0, g->renamed ? 1 : 0,
-		    g->exit_live ? 1 : 0, g->first_date, g->last_date);
+		    g->exit_live ? 1 : 0, g->tiedroot ? 1 : 0,
+		    g->first_date, g->last_date);
       for (int j = 0; j < g->p2unroll && j < LMS_MAX_KUNROLL; j++)
 	lms_dump ("%sr%d", j ? "," : "", g->reg[j]);
       lms_dump (" eff=");
@@ -5979,6 +6096,27 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	     to make quietly: the range would silently wrap onto a name it
 	     does not own, as a degree that does not divide KUNROLL would.  */
 	  wide++;
+	  g->p2unroll = 1;
+	  g->capped = true;
+	  continue;
+	}
+      if (g->tiedroot && p2 > 1)
+	{
+	  /* A TIED ROOT IS RENAMABLE ONLY BECAUSE A COPY IS MODELLED IN FRONT
+	     OF IT, AND NOTHING EMITS THAT COPY YET.  At degree 1 the single
+	     name is both the tie's source and its destination and the copy is
+	     free -- which is the coalesced form, reached by construction
+	     rather than by a coalescing pass.  Above degree 1 instance I
+	     would read name[I-1] and write name[I], the tie would be violated,
+	     and `recog' would reject the instruction or, worse, the
+	     substitution would make it read the wrong instance.
+
+	     So the degree is capped here until the copies are real.  On
+	     tsvc.c this is 26 of the 96 renamed tied roots -- 12 wanting
+	     degree 2, nine 4 and five 8 -- against 70 that want 1 and cost
+	     nothing.  Lifting the cap is exactly the coalescing problem: the
+	     copy is name[I] = name[I-1] WITHIN one live range, because every
+	     tied root measured on this corpus is self-feeding.  */
 	  g->p2unroll = 1;
 	  g->capped = true;
 	  continue;

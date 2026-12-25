@@ -755,6 +755,12 @@ struct lms_lrange_part
      narrow form of the blanket claim: see lms_prec and
      docs/lms-exchange-problem.md.  */
   bool oriented_claim;
+  /* ROOTED ON A VIRTUAL TIED COPY (-mlms-carve-tiedcopy).  The range is
+     renamable only because a copy is modelled in front of its heading
+     definition; nothing emits that copy yet, so this says which ranges would
+     need one -- and, read beside P2UNROLL, how many would need one at all: at
+     degree 1 the single name satisfies the tie and the copy is free.  */
+  bool tiedroot;
   bool capped;			/* p2unroll was forced to 1 by LMS_MAX_KUNROLL,
 			   not derived from LIFE. */
   /* WHY `noname' was set, because the bit alone is not actionable: three
