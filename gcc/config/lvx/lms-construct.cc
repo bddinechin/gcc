@@ -2122,35 +2122,7 @@ lms_emit_pipeline_pre (lms_emit_ctx &ctx)
      by construction in the leftover copy.  At KUNROLL = 1 the structure is
      the same with T = M - 1 trips and a leftover of one window.  */
   uguard = (lms_unfold_did && lms_unfold_rem != 0);
-  /* A DYNAMIC SURPLUS CANNOT BE LEFT TO THE EXIT-FREE COPY.
-
-     The argument above -- that no non-speculatable instance of the exiting
-     iteration falls inside the hardware loop, so the kernel it runs needs no
-     guard -- is about the iteration whose LOOPBACK exits, and the slab of
-     that one is in the leftover copy by construction.  The round-up's surplus
-     is a different iteration: it is the one the loop must not execute at all,
-     and which one that is is decided by LIMIT at run time, not by the
-     counter.  With a run-time trip count (LMS_UNFOLD_REM == 2) its
-     instances can therefore fall inside the T trips the hardware loop runs,
-     where there is no guard to suppress them, and the loop writes one
-     element past the end at every trip count the factor does not divide.
-
-     Measured: `A[i] = B[i] + 1' unfolded at u = 2 under -mlms-unfold-force
-     wrote A[n] for every ODD n -- and the same compilation with -fno-hwloop,
-     where there is no exit-free copy and every instance is in a guarded one,
-     was correct at every n.  That is what says the exit-free copy is the
-     whole of it.
-
-     A constant count is unaffected: its surplus is known, so the instances
-     are dropped outright rather than predicated (`the static form'), and
-     LMS_UNFOLD_REM is 1 or 0.  So the demotion is to the counted kernel for
-     the dynamic case only, which is slower and right.  */
-  if (doloop && lms_hwkern && lms_unfold_did && lms_unfold_rem == 2)
-    lms_dump (";; lvx cms:   hwkern declined: the unfold's surplus is"
-		  " dynamic, and the exit-free copy carries no guard\n");
-  hwkern = (doloop && (site->kunroll > 1 || uguard) && lms_hwkern
-	    && !(lms_unfold_did && lms_unfold_rem == 2)
-	    && (!data_exit || lms_hwkern_dataexit));
+  hwkern = (doloop && (site->kunroll > 1 || uguard) && lms_hwkern && (!data_exit || lms_hwkern_dataexit));
   if (doloop && (site->kunroll > 1 || uguard) && lms_hwkern && data_exit
       && !lms_hwkern_dataexit)
     lms_dump (";; lvx cms:   hwkern declined: a data-dependent exit"
