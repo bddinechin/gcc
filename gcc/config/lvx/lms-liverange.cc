@@ -4117,13 +4117,6 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 
       if (!lr[root]->renamed)
 	need = 1;
-      /* A TIED ROOT STAYS AT DEGREE 1 UNTIL THE COPIES ARE REAL -- the same
-	 cap as the colouring's, applied here too because BOTH sites assign
-	 P2UNROLL and capping one while the other restores the degree leaves
-	 `capped' set against a degree greater than one, which is worse than
-	 either answer.  */
-      if (lr[root]->tiedroot || lr[k]->tiedroot)
-	need = 1, p2 = 1;
       while (p2 < need && p2 < LMS_MAX_KUNROLL)
 	p2 <<= 1;
       lr[k]->p2unroll = MAX (p2, 1);
@@ -6100,27 +6093,7 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	  g->capped = true;
 	  continue;
 	}
-      if (g->tiedroot && p2 > 1)
-	{
-	  /* A TIED ROOT IS RENAMABLE ONLY BECAUSE A COPY IS MODELLED IN FRONT
-	     OF IT, AND NOTHING EMITS THAT COPY YET.  At degree 1 the single
-	     name is both the tie's source and its destination and the copy is
-	     free -- which is the coalesced form, reached by construction
-	     rather than by a coalescing pass.  Above degree 1 instance I
-	     would read name[I-1] and write name[I], the tie would be violated,
-	     and `recog' would reject the instruction or, worse, the
-	     substitution would make it read the wrong instance.
 
-	     So the degree is capped here until the copies are real.  On
-	     tsvc.c this is 26 of the 96 renamed tied roots -- 12 wanting
-	     degree 2, nine 4 and five 8 -- against 70 that want 1 and cost
-	     nothing.  Lifting the cap is exactly the coalescing problem: the
-	     copy is name[I] = name[I-1] WITHIN one live range, because every
-	     tied root measured on this corpus is self-feeding.  */
-	  g->p2unroll = 1;
-	  g->capped = true;
-	  continue;
-	}
       g->p2unroll = MAX (p2, 1);
       for (int j = 0; j < p2; j++)
 	{
