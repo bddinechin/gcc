@@ -123,6 +123,7 @@ static struct lvx_ifcvt
    machine description and indexed by the "issue" attribute.  */
 #include "config/lvx/lvx-issue-table.inc"
 #include "config/lvx/lms.h"
+#include "config/lvx/lvx-meld.h"
 
 /* Anything that reads memory into a register.  Was a range test over the type
    enum; "type" is semantic now, so ask directly.  */
@@ -12916,116 +12917,27 @@ lvx_check_doloop_discoverable (void)
 }
 
 /* Implements TARGET_MACHINE_DEPENDENT_REORG.  */
-/* THE LATENCY A DRAIN INHERITS, TOLD TO SCHED2.
-
-   The pipeliner leaves the prologue, the leftover copy and every drain to
-   SCHED2, which schedules each as a fresh region and assumes every live-in is
-   ready on entry.  A drain's live-ins are exactly what the iterations in
-   flight have not delivered: the exit is taken at the plan's date, a producer
-   issued earlier is ready at its own date plus its latency, and a consumer
-   placed in the drain's first cycle waits the difference.  LVX interlocks, so
-   that is stalls rather than wrong code, and the remedy is Abraham, Kathail
-   and Deitrich's meld scheduling (IJPP 1998): propagate a scheduled region's
-   latency constraints to the boundaries of the regions that follow it.
-
-   The constraint is carried by ONE insn at the drain's head, `lvx_dangle': a
-   PARALLEL of UNSPECV_DANGLE elements, one per register still owed, each a
-   pass-through definition of its register carrying its OWN residual --
-   `(set (reg r) (unspec_volatile [(reg r) (const_int w)] UNSPECV_DANGLE))'.
-   One insn rather than one per register, so the graph gains a single node and
-   SCHED2 issues it once at cycle zero; self-describing, so the hook below
-   reads each residual off the insn and nothing has to be remembered between
-   the pipeliner and the scheduler.
-
-   NOT a PARALLEL of CLOBBERs, which this said until 2026-12-25 and which was
-   the first implementation.  Two things were wrong with it.  A clobber ENDS
-   the incoming value's live range, so the producer back in the kernel could
-   look dead to anything running between emission and scheduling -- that was
-   the miscompile.  And a bare PARALLEL that computes nothing does not survive
-   scheduling at all, which is why the pattern has to be a recognised one with
-   an UNSPEC_VOLATILE saying what it is.  The side table the old form needed
-   is gone with it.
-
-   Inserted by the pipeliner and deleted immediately after scheduling: nothing
-   downstream should ever see one.  */
-
-/* Is INSN one of those carriers?  The marker is its first element: a bare
-   PARALLEL of CLOBBERs would not survive scheduling, which drops an insn
-   that computes nothing, so the pattern is a recognised one (`lvx_dangle')
-   whose UNSPECV_DANGLE says what it is.  It emits nothing and is of length
-   zero, so even a carrier that escaped the deletion below would cost no
-   code -- but nothing downstream should see one.  */
-
-static bool
-lvx_dangle_carrier_p (rtx_insn *insn)
-{
-  rtx pat;
-
-  if (!NONDEBUG_INSN_P (insn))
-    return false;
-  pat = PATTERN (insn);
-  return (GET_CODE (pat) == PARALLEL
-	  && XVECLEN (pat, 0) > 0
-	  && GET_CODE (XVECEXP (pat, 0, 0)) == SET
-	  && GET_CODE (SET_SRC (XVECEXP (pat, 0, 0))) == UNSPEC_VOLATILE
-	  && XINT (SET_SRC (XVECEXP (pat, 0, 0)), 1) == UNSPECV_DANGLE);
-}
-
-/* THE DEPENDENCES, PRICED ONCE PER BLOCK rather than per query.  Called with
-   the block's graph built and before priorities are set (sched-ebb.cc), which
-   is where a cost written onto a dependence stands for the whole scheduling
-   of that block: dep_cost_1 caches it and returns early.  The alternative,
-   TARGET_SCHED_ADJUST_COST, is asked for every dependence in the function and
-   would have to recover the register by intersecting the carrier's clobbers
-   with the consumer's reads on that path.  */
+/* MELD SCHEDULING IS lvx-meld.cc's; these are the two places the target has
+   to hand it to GCC.  The hook below is TARGET_SCHED_DEPENDENCIES_EVALUATION_HOOK
+   and the anchors are dropped in the machine reorg once scheduling is over.
+   What an anchor is, and why it is shaped the way it is, is in lvx-meld.h --
+   stated once, because the two halves of this mechanism previously sat here
+   and in lms-construct.cc with a copy of the design note each, and both copies
+   were left describing a form that had been abandoned.  */
 
 static void
 lvx_dependencies_evaluation_hook (rtx_insn *head, rtx_insn *tail)
 {
-  rtx_insn *insn;
-
-  for (insn = head; insn != NEXT_INSN (tail); insn = NEXT_INSN (insn))
-    {
-      sd_iterator_def sd_it;
-      rtx pat;
-      dep_t dep;
-
-      if (!lvx_dangle_carrier_p (insn))
-	continue;
-      pat = PATTERN (insn);
-      FOR_EACH_DEP (insn, SD_LIST_FORW, sd_it, dep)
-	{
-	  rtx_insn *con = DEP_CON (dep);
-	  int cost = 0;
-	  df_ref use;
-
-	  /* EVERY dependence leaving the carrier is priced, not only a
-	     reader's: an UNSPEC_VOLATILE is kept in order against every
-	     hard-register effect, so the whole drain depends on it and a
-	     dependence left at its default would delay an insn that is owed
-	     nothing.  That default is the carrier's own latency, which is why
-	     the pattern must not be an ordinary type: `all' reserves a bundle
-	     and pushes every real insn out by a cycle.  */
-	  if (!NONDEBUG_INSN_P (con))
-	    continue;
-	  FOR_EACH_INSN_USE (use, con)
-	    for (int i = 0; i < XVECLEN (pat, 0); i++)
-	      {
-		rtx e = XVECEXP (pat, 0, i);
-		int w = INTVAL (XVECEXP (SET_SRC (e), 0, 1));
-
-		if (DF_REF_REGNO (use) == REGNO (SET_DEST (e)) && w > cost)
-		  cost = w;
-	      }
-	  DEP_COST (dep) = cost;
-	}
-    }
+  lvx_meld_price_dependences (head, tail);
 }
 
 static void
 lvx_machine_dependent_reorg (void)
 {
   compute_bb_for_insn ();
+
+  /* Nothing is owed yet in this function.  */
+  lvx_meld_reset ();
 
   /* Superblock formation for inner loops.  Speed only: it trades layout and
      a forwarder block or two for scheduling freedom, which is not what -Os
@@ -13114,6 +13026,14 @@ lvx_machine_dependent_reorg (void)
 	 the pipeliner alone; the mapping's share is small.  */
       timevar_push (TV_SMS);
       lms_pipeline_loops ();
+      /* THE MELD ANCHORS GO IN NOW, AND NOT EARLIER.  The pipeliner recorded
+	 what each drain is still owed; the anchors that say so are
+	 pass-through definitions of the registers they name, so one sitting
+	 in a block while the pipeliner is still emitting is read as a
+	 definition by its own reconciliation and makes it rebuild values that
+	 were already there.  Materialised here, every producer has finished
+	 and nothing but the scheduler sees them.  See lvx-meld.h.  */
+      lvx_meld_materialise ();
       timevar_pop (TV_SMS);
 
       /* NO SECOND reorg_loops.  The pipeliner relinks the inherited LOOPDO
@@ -13158,56 +13078,10 @@ lvx_machine_dependent_reorg (void)
 
   if (optimize && flag_schedule_insns_after_reload)
     {
-      auto_vec<rtx_insn *> carriers;
-      rtx_insn *insn;
-
       timevar_push (TV_SCHED2);
       schedule_ebbs ();
       timevar_pop (TV_SCHED2);
-      for (insn = get_insns (); insn; insn = NEXT_INSN (insn))
-	if (lvx_dangle_carrier_p (insn))
-	  carriers.safe_push (insn);
-      {
-	int gone = 0;
-
-	for (unsigned i = 0; i < carriers.length (); i++)
-	  if (carriers[i]->deleted ())
-	    {
-	      gone++;
-	      if (dump_file && lms_probe && gone == 1)
-		fprintf (dump_file, ";; lvx cms: DANGLE carrier %d gone,"
-			 " bb=%d code=%d\n", INSN_UID (carriers[i]),
-			 BLOCK_FOR_INSN (carriers[i])
-			 ? BLOCK_FOR_INSN (carriers[i])->index : -1,
-			 INSN_CODE (carriers[i]));
-	    }
-	  else
-	    {
-	      /* THE MARK MUST NOT GO WITH IT.  SCHED2 puts TImode on the
-		 first insn of each cycle, and an UNSPEC_VOLATILE is kept
-		 ahead of every hard-register effect, so the carrier is the
-		 insn holding the drain's opening bundle boundary.  Deleting
-		 it would merge that bundle into what precedes it -- a
-		 boundary lost with the insn that carried it, the same shape
-		 as the pipeliner's own lost marks -- so it is handed on
-		 first.  */
-	      if (GET_MODE (carriers[i]) == TImode)
-		{
-		  rtx_insn *nx = NEXT_INSN (carriers[i]);
-
-		  while (nx != NULL && !NONDEBUG_INSN_P (nx) && !JUMP_P (nx)
-			 && !CALL_P (nx))
-		    nx = NEXT_INSN (nx);
-		  if (nx != NULL && BLOCK_FOR_INSN (nx) != NULL)
-		    PUT_MODE (nx, TImode);
-		}
-	      delete_insn (carriers[i]);
-	    }
-	if (gone && dump_file && lms_probe)
-	  fprintf (dump_file, ";; lvx cms: DANGLE %d of %u carrier(s) were"
-		   " removed by the scheduler\n", gone, carriers.length ());
-      }
-
+      lvx_meld_drop_carriers ();
     }
   else if (owned)
     {

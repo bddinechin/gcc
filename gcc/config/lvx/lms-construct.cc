@@ -93,6 +93,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "targhooks.h"
 #include "config/lvx/lvx-issue-table.inc"
 #include "config/lvx/lms.h"
+#include "config/lvx/lvx-meld.h"
 #include "config/lvx/lms-int.h"
 
 /* The pipelined loop an emitting walk belongs to, for the dataflow check
@@ -3321,51 +3322,35 @@ lms_unfold_guard_precheck (const auto_vec<rtx_insn *> &seq,
   return nbad == 0;
 }
 
-/* THE WAIT A DRAIN INHERITS, COUNTED RATHER THAN GUESSED.
+/* THE WAIT A DRAIN INHERITS, COUNTED RATHER THAN GUESSED, AND HANDED TO THE
+   MELD MODULE.
 
    A drain is left to SCHED2 (lms_emit_owned_p), which schedules it as a fresh
    region and assumes every live-in is ready on entry.  A drain's live-ins are
    exactly the values the iterations in flight have not delivered: the exit is
    taken at the plan's date E, a producer issued at date d is ready at d + its
    latency, and a consumer SCHED2 puts in the drain's first cycle waits
-   d + latency - E for it.  That difference is the exposure, and it is an
-   UPPER bound on the stall, reached when the consumer is placed first.
+   d + latency - E - the taken branch's own delivery - the anchor's own cycle.
+   That difference is the exposure, and it is an UPPER bound on the stall,
+   reached when the consumer is placed first.
 
-   Reported per loop so the question `is meld scheduling worth building here'
+   THAT IS ALL THIS FUNCTION KNOWS.  How the residual is carried to SCHED2 --
+   the anchor insn, why it is a pass-through definition and not a clobber, why
+   it occupies a whole bundle, when it is emitted and when it is deleted -- is
+   lvx-meld.cc's, and is documented once, in lvx-meld.h.  This half computes
+   the number and hands it over; the pipeliner is one producer of meld
+   constraints and the mechanism is not its.
+
+   The split is not tidiness.  The two halves used to sit in this file and in
+   lvx.cc, ten thousand lines apart, each carrying its own copy of the design
+   note -- and when the clobber became a pass-through definition BOTH copies
+   were left describing the clobber, including the reasoning that had just
+   been shown to be the bug.  A fact kept in two places goes stale in at least
+   one.
+
+   Reported per loop so that `is meld scheduling worth building here'
    (Abraham, Kathail and Deitrich, IJPP 1998) has a number rather than an
    argument.  Probe only, and quadratic in the slots, which is why.  */
-
-/* THE LATENCY A DRAIN INHERITS, SAID IN THE INSN ITSELF.
-
-   A drain is left to SCHED2 (lms_emit_owned_p), which schedules it as a
-   fresh region and assumes every live-in is ready on entry.  A drain's
-   live-ins are what the iterations in flight have not delivered: the exit is
-   taken at the plan's date E, a producer issued at date d is ready at
-   d + its latency, and a consumer placed in the drain's first cycle waits
-   d + latency - E - the taken branch's own delivery.
-
-   One insn at the drain's head carries that: a PARALLEL of UNSPECV_DANGLE
-   elements, one per register still owed, each a PASS-THROUGH DEFINITION of
-   that register carrying its own residual -- `(set (reg r) (unspec_volatile
-   [(reg r) (const_int w)] UNSPECV_DANGLE))'.  Every element names both its
-   register and its number, so the insn is self-describing and nothing has to
-   remember anything between here and the scheduler.  It is emitted HERE,
-   where the dates are, rather than rebuilt in the reorg from a side table.
-
-   NOT a CLOBBER, which was the first form and was wrong: a clobber ends the
-   incoming value's live range, so the producer back in the kernel can look
-   dead to anything that runs between here and SCHED2.  Reading the register
-   and defining it keeps the value alive and still gives every later reader
-   the true dependence the residual is priced on.
-
-   Why an insn at all, and why that one: a bare PARALLEL of CLOBBERs computes
-   nothing and does not survive scheduling, while an UNSPEC_VOLATILE is both
-   recognised and kept in order against every hard-register effect, so SCHED2
-   issues it first and the residuals are measured from the drain's own cycle
-   zero.  `ghost' is latency zero and one TINY slot: a real type would reserve
-   a bundle and push every real insn out a cycle, and a real latency would
-   delay the whole drain instead of the readers.  lvx.cc prices the
-   dependences leaving it and deletes it the moment scheduling is over.  */
 
 static void
 lms_drain_wait_report (const lms_emit_ctx &ctx, class loop *loop)
@@ -3465,37 +3450,12 @@ lms_drain_wait_report (const lms_emit_ctx &ctx, class loop *loop)
 		maxw = wait;
 	    }
 	}
-      /* One carrier for this drain, at its head, before anything the walk
-	 emits into it.  */
-      if (lms_drain_dangles && !regs.is_empty () && ctx.blocks[n] != NULL)
-	{
-	  rtvec v = rtvec_alloc (regs.length ());
-	  rtx_insn *at = BB_HEAD (ctx.blocks[n]);
-
-	  for (unsigned k = 0; k < regs.length (); k++)
-	    {
-	      machine_mode m = reg_raw_mode[regs[k]];
-	      rtx r = gen_rtx_REG (m, regs[k]);
-
-	      /* A PASS-THROUGH DEFINITION, NOT A CLOBBER.  The register must
-		 stay LIVE across the carrier: a clobber says the incoming
-		 value is destroyed, so liveness ends here and the producer
-		 back in the kernel can look dead to anything that runs
-		 between this and the scheduler.  Reading it and defining it
-		 keeps the value alive and still gives every later reader the
-		 true dependence the residual is priced on.  */
-	      RTVEC_ELT (v, k)
-		= gen_rtx_SET (r,
-			       gen_rtx_UNSPEC_VOLATILE (m,
-							gen_rtvec (2, r,
-								   GEN_INT (waits[k])),
-							UNSPECV_DANGLE));
-	    }
-	  while (at != BB_END (ctx.blocks[n]) && !INSN_P (NEXT_INSN (at)))
-	    at = NEXT_INSN (at);
-	  emit_insn_after_noloc (gen_rtx_PARALLEL (VOIDmode, v), at,
-				 ctx.blocks[n]);
-	}
+      /* RECORDED, NOT EMITTED.  lvx-meld.cc owns the anchor and materialises
+	 every one of them after the whole pass is done -- the anchor being a
+	 pass-through definition of what it names, and this emitter reading
+	 definitions to decide what a drain still needs.  See lvx-meld.h.  */
+      if (lms_drain_dangles && !regs.is_empty ())
+	lvx_meld_record (ctx.blocks[n], regs, waits);
     }
   if (ndrain)
     lms_dump (";; lvx cms: fn=%s loop %d DRAINWAIT drains=%d waiting=%d"
@@ -4909,7 +4869,6 @@ lms_emit_pipeline (const struct lms_site *site,
     return false;
   if (!lms_emit_pipeline_refusals (c))
     return false;
-  lms_drain_wait_report (c, c.site->loop);
   if (!lms_emit_pipeline_walk (c))
     return false;
   if (!lms_emit_pipeline_liveout (c))
@@ -4918,6 +4877,22 @@ lms_emit_pipeline (const struct lms_site *site,
     return false;
   if (!lms_emit_pipeline_hwloop (c))
     return false;
+  /* LAST, AFTER EVERY STAGE THAT EMITS.  The anchor is a pass-through
+     DEFINITION of each register still owed -- which is what keeps the value
+     live across it, a CLOBBER having ended the live range and made the
+     kernel's producer look dead.  But a definition is exactly what the stages
+     that emit read to decide what a block still needs.  Run before them it
+     made a drain look as though its incoming induction variable were
+     redefined at the head and the reconciliation rebuilt it: `addd $r4 = $r4,
+     $r23' once per epilogue stage, a staircase of real instructions caused by
+     an insn whose whole purpose is to state a fact and compute nothing.
+     Moving it past the walk and the live-out copies removed 50 of the 56
+     instructions it was adding to TSVC_2; the last 6 were the entry stage,
+     reading it the same way.  It needs only the plan's dates, so it can run
+     once everything else has, and the insertion still puts it ahead of the
+     drain's first real insn.  Only lms_emit_pipeline_finish follows, which
+     reports and verifies rather than emitting.  */
+  lms_drain_wait_report (c, c.site->loop);
   return lms_emit_pipeline_finish (c);
 }
 

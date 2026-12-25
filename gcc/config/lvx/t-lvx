@@ -63,6 +63,18 @@ lms.o: $(srcdir)/config/lvx/lms.cc \
 	$(COMPILE) $<
 	$(POSTCOMPILE)
 
+# Meld scheduling: the latency a scheduling region inherits from the one
+# before it.  Not an LMS module -- the pipeliner is its first producer, not
+# its owner -- so it depends on lms.h only for the probe flag and the
+# anchor-cycle constant.
+lvx-meld.o: $(srcdir)/config/lvx/lvx-meld.cc \
+  $(srcdir)/config/lvx/lvx-meld.h $(srcdir)/config/lvx/lms.h \
+  $(CONFIG_H) $(SYSTEM_H) coretypes.h \
+  $(BACKEND_H) $(RTL_H) $(TREE_H) $(TARGET_H) $(DF_H) insn-attr.h \
+  $(RECOG_H)
+	$(COMPILE) $<
+	$(POSTCOMPILE)
+
 # The dependence graph, the bounds and the resource model.
 lms-graph.o: $(srcdir)/config/lvx/lms-graph.cc \
   $(srcdir)/config/lvx/lms.h $(srcdir)/config/lvx/lms-int.h \
