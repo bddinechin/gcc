@@ -1583,6 +1583,18 @@ lms_effect_insn_cmp (const void *pa, const void *pb)
   const lms_effect *a = (const lms_effect *) pa;
   const lms_effect *b = (const lms_effect *) pb;
 
+  /* A DELAYED REFERENCE IS NOT IN THIS INSTANCE'S ORDER, so it sorts LAST and
+     not by its instruction.  It reads instance I - 1, which is why the cyclic
+     normalisation APPENDS it rather than inserting it where the body has it;
+     body order would put it before the definition that heads the range, and
+     `effects[0].is_def' -- the test for "the body never writes this register"
+     -- would then be false for every loop-carried value.
+
+     That is not hypothetical: it is what sorting by instruction alone did to
+     s255's two carried scalars, holding both, keeping the WAR arcs renaming
+     would have removed and taking RecMII from 1 to 27.  */
+  if (a->delayed != b->delayed)
+    return a->delayed ? 1 : -1;
   if (a->insn != b->insn)
     return a->insn < b->insn ? -1 : 1;
   if (a->slot != b->slot)
@@ -1626,18 +1638,35 @@ lms_effect_insn_cmp (const void *pa, const void *pb)
 		they stop naming the same storage while a reference still
 		treats them as one.
 
-   The scan cannot produce NESTED -- it attaches a contained reference to the
-   enclosing range instead of carving -- so admitting it is inert there and is
-   what lets carving split at all.  And STRADDLING cannot arise on LVX, sub-
-   tuples being aligned, which is why it is counted rather than assumed.  */
+   NESTED IS SOUND ONLY UNDER CARVING, and the reason is the carving rule and
+   not a property of nesting.  What makes a surviving nesting safe is that any
+   reference able to see the two as ONE value has already put them in one
+   class -- which is CARVE's line 10, a reference unioning the classes of every
+   register it spans.  The scan does not do that: a reference wider than the
+   class found under its base is HELD or RE-ROOTED, never unioned, so under the
+   scan a nesting can survive WITH a reference spanning both, and renaming them
+   apart makes that reference read half of one value and half of another.
+
+   Measured, and the reason this says `only': admitting nesting under the scan
+   miscompiles validation's `mullane' on lvx-1 -- x86 789880 against lvx 600298
+   -- where a 128-bit pair is packed byte by byte.  It was committed as an
+   independent correction on lvx-2 evidence alone, which is what running one
+   core rather than both buys.
+
+   STRADDLING cannot arise on LVX at all, sub-tuples being aligned, which is why
+   it is counted rather than assumed.  */
 
 static inline bool
 lms_span_straddle_p (unsigned alo, unsigned ahi, unsigned blo, unsigned bhi)
 {
   if (ahi <= blo || bhi <= alo)
     return false;				/* disjoint */
+  if (alo == blo && ahi == bhi)
+    return false;				/* two generations of one value */
+  if (!lms_carve)
+    return true;	/* NESTING IS A DEFECT UNDER THE SCAN: see above */
   if (alo >= blo && ahi <= bhi)
-    return false;				/* a inside b, or equal */
+    return false;				/* a inside b */
   if (blo >= alo && bhi <= ahi)
     return false;				/* b inside a */
   return true;
