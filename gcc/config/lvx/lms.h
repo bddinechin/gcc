@@ -67,6 +67,17 @@ struct lms_prefix
    the machine interlocks.  */
 #define LMS_TAKEN_BRANCH_CYCLES 2
 
+/* THE MELD ANCHOR'S OWN CYCLE, which is one cycle of that same bubble.  The
+   anchor (lvx.md's `lvx_dangle') reserves a WHOLE bundle so that SCHED2 puts
+   no real instruction in the drain's first scheduled cycle -- and that costs
+   nothing, because the anchor is of length zero, so the bundle it occupies
+   emits no syllables and the cycle it stands for is one the taken branch had
+   already lost.  A TINY reservation instead would take one of the four
+   ALU-class slots of a bundle that IS emitted, which is a real loss and never
+   a gain.  Residuals are measured from the anchor's cycle, so this comes off
+   them too: see lms_drain_wait_report.  */
+#define LMS_MELD_ANCHOR_CYCLES 1
+
 struct lvx_sched_resources
 {
   const char *message;

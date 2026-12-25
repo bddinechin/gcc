@@ -3344,12 +3344,19 @@ lms_unfold_guard_precheck (const auto_vec<rtx_insn *> &seq,
    d + its latency, and a consumer placed in the drain's first cycle waits
    d + latency - E - the taken branch's own delivery.
 
-   One insn at the drain's head carries that, a PARALLEL whose first element
-   is an UNSPECV_DANGLE marker and whose rest are CLOBBERs of the registers
-   still owed -- the marker's operands being the residuals, one per clobber
-   and in the same order, so the insn is self-describing and nothing has to
+   One insn at the drain's head carries that: a PARALLEL of UNSPECV_DANGLE
+   elements, one per register still owed, each a PASS-THROUGH DEFINITION of
+   that register carrying its own residual -- `(set (reg r) (unspec_volatile
+   [(reg r) (const_int w)] UNSPECV_DANGLE))'.  Every element names both its
+   register and its number, so the insn is self-describing and nothing has to
    remember anything between here and the scheduler.  It is emitted HERE,
    where the dates are, rather than rebuilt in the reorg from a side table.
+
+   NOT a CLOBBER, which was the first form and was wrong: a clobber ends the
+   incoming value's live range, so the producer back in the kernel can look
+   dead to anything that runs between here and SCHED2.  Reading the register
+   and defining it keeps the value alive and still gives every later reader
+   the true dependence the residual is priced on.
 
    Why an insn at all, and why that one: a bare PARALLEL of CLOBBERs computes
    nothing and does not survive scheduling, while an UNSPEC_VOLATILE is both
@@ -3416,9 +3423,15 @@ lms_drain_wait_report (const lms_emit_ctx &ctx, class loop *loop)
 		continue;
 	      /* The drain does not begin at the exit's own cycle: the taken
 		 branch costs its delivery first, and a residual measured from
-		 E would delay every drain by that much for nothing.  */
+		 E would delay every drain by that much for nothing.  One
+		 further cycle of that bubble is the ANCHOR's own, it being a
+		 whole-bundle reservation that emits nothing (lvx.md's
+		 `lvx_dangle'), so the consumer it delays by W sits at the
+		 anchor's cycle plus W and the cycle the anchor occupied was
+		 never issuable.  Charging W without this would count that
+		 bubble cycle twice.  */
 	      wait = (bestd + lvx_arc_latency (bestp, c, REG_DEP_TRUE)
-		      - E - LMS_TAKEN_BRANCH_CYCLES);
+		      - E - LMS_TAKEN_BRANCH_CYCLES - LMS_MELD_ANCHOR_CYCLES);
 	      if (wait <= 0)
 		continue;
 	      {
@@ -3427,8 +3440,22 @@ lms_drain_wait_report (const lms_emit_ctx &ctx, class loop *loop)
 		for (k = 0; k < regs.length (); k++)
 		  if (regs[k] == (int) r)
 		    break;
+		/* THE SMALLEST REQUIREMENT OVER THE CONSUMERS, NOT THE
+		   LARGEST.  One element per register is all the carrier can
+		   say, and the hook charges every consumer of R whatever it
+		   says -- but consumers differ, one reading the operand later
+		   than another (the bypasses).  LVX INTERLOCKS, so the two
+		   errors are not symmetric: under-charging a consumer puts it
+		   where the hardware stalls it, which is exactly where it
+		   would have been with no mechanism at all, while
+		   over-charging delays an instruction that was READY and
+		   costs cycles nothing recovers.  So the carried residual is
+		   the minimum: every consumer is helped up to the point where
+		   helping one would hurt another.  Exactness would need the
+		   price computed per dependence in the hook, which would have
+		   to recover the producer this loop already has.  */
 		if (k < regs.length ())
-		  waits[k] = MAX (waits[k], wait);
+		  waits[k] = MIN (waits[k], wait);
 		else
 		  regs.safe_push ((int) r), waits.safe_push (wait);
 	      }

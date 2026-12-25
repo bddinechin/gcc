@@ -453,15 +453,33 @@
 ;;
 ;; `ghost' is latency ZERO, so the dependences it carries cost nothing until
 ;; the dependence hook prices the ones whose consumer reads a register still
-;; owed; a latency here would delay the whole drain instead.  One TINY slot
-;; and length zero: it emits nothing, and nothing downstream should see it.
+;; owed.  That is the safe direction for a latency to degrade in: a hook that
+;; does not run leaves NO constraint rather than a wrong one.  `all' would be
+;; latency 5 -- a worst case inherited from wfxl/wfxm, which the PL ring took
+;; with it -- and would push every instruction in the drain out five cycles on
+;; any path the hook misses.
+;;
+;; `issue all' is deliberate and is NOT a cost.  The anchor reserves a WHOLE
+;; bundle, so SCHED2 places no real instruction in the drain's first scheduled
+;; cycle -- and that cycle stands for one cycle of the pipeline bubble a taken
+;; branch costs, which was never issuable.  Being of length zero the anchor
+;; emits no syllables, so the bundle it holds does not appear in the
+;; instruction stream at all and the drain is no longer for it; the residuals
+;; are measured from the anchor's cycle and have that cycle taken off them
+;; (LMS_MELD_ANCHOR_CYCLES), so the bubble is not counted twice.  An anchor
+;; owed nothing after that subtraction is not emitted.
+;;
+;; `issue tiny' is what this said until 2026-12-25, and it was a real loss:
+;; TINY reserves lvx_tiny_r, the SAME unit as a plain `alu' instruction, so
+;; the anchor took one of the four ALU-class slots out of a bundle that IS
+;; emitted -- paid in every drain, in the cycle the drain is busiest.
 (define_insn "lvx_dangle"
   [(match_parallel 0 "lvx_dangle_operation"
      [(match_operand 1 "" "")])]
   ""
   ""
   [(set_attr "type" "ghost")
-   (set_attr "issue" "tiny")
+   (set_attr "issue" "all")
    (set_attr "length" "0")
    (set_attr "predicable" "no")]
 )

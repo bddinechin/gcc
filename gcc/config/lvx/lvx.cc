@@ -12928,16 +12928,26 @@ lvx_check_doloop_discoverable (void)
    and Deitrich's meld scheduling (IJPP 1998): propagate a scheduled region's
    latency constraints to the boundaries of the regions that follow it.
 
-   The constraint is carried by ONE insn at the drain's head whose pattern is
-   a PARALLEL of CLOBBERs, one per register still owed.  One insn rather than
-   one per register, so the graph gains a single node and SCHED2 issues it
-   once at cycle zero; a CLOBBER rather than a SET, because a read after a
-   clobber is built as a true dependence (sched-deps.cc) and a stray clobber
-   emits nothing where a stray move would emit an instruction.  The clobber
-   carries no number, so the residual per register comes from the side table
-   the pipeliner built, read by the dependence hook below, which writes the
-   cost onto each dependence leaving the carrier.  Inserted here and deleted
-   immediately after scheduling: nothing downstream should ever see it.  */
+   The constraint is carried by ONE insn at the drain's head, `lvx_dangle': a
+   PARALLEL of UNSPECV_DANGLE elements, one per register still owed, each a
+   pass-through definition of its register carrying its OWN residual --
+   `(set (reg r) (unspec_volatile [(reg r) (const_int w)] UNSPECV_DANGLE))'.
+   One insn rather than one per register, so the graph gains a single node and
+   SCHED2 issues it once at cycle zero; self-describing, so the hook below
+   reads each residual off the insn and nothing has to be remembered between
+   the pipeliner and the scheduler.
+
+   NOT a PARALLEL of CLOBBERs, which this said until 2026-12-25 and which was
+   the first implementation.  Two things were wrong with it.  A clobber ENDS
+   the incoming value's live range, so the producer back in the kernel could
+   look dead to anything running between emission and scheduling -- that was
+   the miscompile.  And a bare PARALLEL that computes nothing does not survive
+   scheduling at all, which is why the pattern has to be a recognised one with
+   an UNSPEC_VOLATILE saying what it is.  The side table the old form needed
+   is gone with it.
+
+   Inserted by the pipeliner and deleted immediately after scheduling: nothing
+   downstream should ever see one.  */
 
 /* Is INSN one of those carriers?  The marker is its first element: a bare
    PARALLEL of CLOBBERs would not survive scheduling, which drops an insn
