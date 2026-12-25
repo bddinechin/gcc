@@ -1851,6 +1851,18 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
 	  ugain = gain, uroll = u, best_mii = mii_u;
       }
 
+    /* -mlms-unfold-force NAMES THE FACTOR HERE TOO, and not only at the
+       ladder.  UROLL is the gain test's prediction, and the body build below
+       runs only for `uroll > 1' -- so forcing the ladder alone leaves the
+       body unbuilt, ufbwhy at `notrun', and the apply refusing with
+       ufactorwhy=body.  That is a profitability gate reached through a
+       different door, and an experiment forcing past the first has to pass
+       this one as well or it measures nothing.  UGAIN is deliberately left
+       alone: it is the measurement, and a forced run should still report
+       that the gain was zero.  */
+    if (lms_unfold_force && uroll == 1)
+      uroll = (int) lms_unfold_force;
+
     /* The accesses a unit stride would let the unrolled body widen, and what
        that takes off the LSU counter at the chosen factor.  Only meaningful
        when the LSU class binds, which is why it is reported with ULSU.  */
@@ -2300,7 +2312,19 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
 	 MII (u) = u MII (1) and so gain 0); R > K is kept beside it
 	 because the implication is worth stating where the gate is read
 	 rather than inferred from it.  */
-      bool climb = (ugain > 0 && r > k);
+      /* -mlms-unfold-force CLIMBS PAST THE PROFITABILITY GATE AND NOTHING
+	 ELSE.  The gain test is what makes a multi-exit loop unreachable
+	 here: the branch-ordering rule gives a body with J jumps a circuit of
+	 J arcs at theta 1 closing with omega 1, so RecMII >= J, and a
+	 recurrence-bound loop has MII (u) = u * MII (1) and gain 0.  Measured
+	 on 470 loops, 27 of 27 with a data exit were recurrence-bound and not
+	 one could climb.  So the combination `unfolded body with an early
+	 exit' cannot arise by default, and an experiment that wants to
+	 exercise it has to say so.  Every correctness gate below is left
+	 standing -- the surplus guard, the safelen window, the body build and
+	 the plan -- because forcing past one of those would not test the
+	 combination, it would only miscompile.  */
+      bool climb = (lms_unfold_force ? true : (ugain > 0 && r > k));
       /* THE BEST RUNG THE TRIP COUNT ADMITS.  A rung needs the surplus
 	 guard unless a constant trip is a multiple of it, and the guard can
 	 be refused outright (a value live at the exit, an instruction with
@@ -2372,7 +2396,12 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
 	  if ((double) ii / u < best)
 	    best = (double) ii / u, uladu = u, uladii = ii;
 	  if ((uguardok || (uconstl && utripn > 0 && utripn % u == 0))
-	      && (double) ii / u < abest)
+	      && ((double) ii / u < abest
+		  /* Forced: take the requested rung on the strength of its
+		     having scheduled at all.  Selecting on cost would leave
+		     u = 1 for exactly the loops this exists to reach, since
+		     ii (u) / u is ii (1) for a recurrence-bound one.  */
+		  || (lms_unfold_force && u == (int) lms_unfold_force)))
 	    abest = (double) ii / u, aladu = u, aladii = ii;
 	  /* AND THE NEXT RUNG IS GATED THE SAME WAY, for the same reason: that
 	     this rung's schedule sat above its own bound is a fact about the
