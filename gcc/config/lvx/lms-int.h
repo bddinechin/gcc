@@ -142,7 +142,7 @@ struct lms_loop_ctx
   auto_vec<int> height;
   int dropped_safelen = 0;
   bool losplit_applied = false;
-  int lrdropped[4] = { 0, 0, 0, 0 };
+  int lrdropped[6] = { 0, 0, 0, 0, 0, 0 };
   auto_vec<lms_prop> prop;
   int m;
   int r;
@@ -958,7 +958,7 @@ lms_build_graph (class loop *loop, basic_block *body,
 		     auto_vec<rtx_insn *> &seq,
 		     auto_vec<lms_arc> &arcs,
 		     auto_vec<int> &height,
-		     int *dropped_safelen, int *lrdrop_out /* [4] */ = NULL,
+		     int *dropped_safelen, int *lrdrop_out /* [6] */ = NULL,
 		    const auto_vec<lms_prop> *prop = NULL,
 		    const char **why = NULL);
 
@@ -1026,7 +1026,10 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		       auto_vec<lms_lrange_part *> &lr, int *ntie_out,
 		       int *nunit_out, int *nheld_out, int *nwiden_out = NULL,
 		       const auto_vec<HARD_REG_SET> *pre_xlive = NULL,
-		       const auto_vec<lms_prop> *prop = NULL);
+		       const auto_vec<lms_prop> *prop = NULL,
+		       int *nreroot_out = NULL, int *nstraddle_out = NULL,
+		       int *nungrown_out = NULL, int *nclash_out = NULL,
+		       int *nxlive_out = NULL, int *nunfit_out = NULL);
 
 void
 lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,

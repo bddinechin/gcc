@@ -245,7 +245,7 @@ lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
 	  auto_vec<rtx_insn *> seq2;
 	  auto_vec<lms_arc> arcs2;
 	  auto_vec<int> height2, crit2;
-	  int m2, r2, k2, ds2 = 0, lrd2[4] = { 0, 0, 0, 0 };
+	  int m2, r2, k2, ds2 = 0, lrd2[6] = { 0, 0, 0, 0, 0, 0 };
 	  const char *gwhy = "";
 	  const char *rwhy = NULL;
 
@@ -276,7 +276,7 @@ lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
 		crit.safe_push (crit2[a]);
 	      m = m2, r = r2, k = k2;
 	      dropped_safelen = ds2;
-	      for (int i = 0; i < 4; i++)
+	      for (int i = 0; i < 6; i++)
 		lrdropped[i] = lrd2[i];
 	    }
 	  else
@@ -2108,6 +2108,8 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
     int nrange = 0, lrorph = 0, lrdup = 0, lrnoloc = 0, lrhole = 0;
     int lrmaxp2 = 0, lruf = 0, lrxl = 0;
     int lrtie = 0, lrunit = 0, lrheld = 0, lrwiden = 0;
+    int lrreroot = 0, lrstraddle = 0, lrungrown = 0, lrclash = 0;
+    int lrxlive = 0, lrunfit = 0;
 
     int nwar = 0, nwaw = 0, nlo = 0, nlotight = 0;
     for (unsigned a = 0; a < arcs.length (); a++)
@@ -2134,7 +2136,8 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
     /* The same record for every set built here, or two of them would describe
        different programs.  */
     lms_build_lranges (seq, lr, &lrtie, &lrunit, &lrheld, &lrwiden,
-			   NULL, &prop);
+			   NULL, &prop, &lrreroot, &lrstraddle, &lrungrown,
+			   &lrclash, &lrxlive, &lrunfit);
     lms_set_lrange_dates (seq, lr, sigma, found, liveout);
     bool lrok = lms_verify_lranges (seq, lr, &nrange, &lrorph, &lrdup,
 					&lrnoloc, &lrhole);
@@ -2173,16 +2176,21 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
     lms_dump (";; lvx cms: fn=%s loop %d lranges %s n=%d orphan=%d"
 		  " dup=%d noloc=%d overlap=%d maxp2=%d usefirst=%d"
 		  " exitlive=%d tie=%d units=%d held=%d widen=%d"
+		  " reroot=%d straddle=%d ungrown=%d rrclash=%d"
+		  " rrxlive=%d rrunfit=%d"
 		  " nwar=%d nwaw=%d"
 		  " nlo=%d/%d"
-		  " adropped=%d akunres=%d akone=%d akkeep=%d narcs=%u"
+		  " adropped=%d akunres=%d akone=%d akpartial=%d akdelayed=%d akkeep=%d narcs=%u"
 		  " hole=%d\n",
 		  current_function_name (), loop->num,
 		  lrok && lrovl == 0 ? "ok" : "BAD",
 		  nrange, lrorph, lrdup, lrnoloc, lrovl, lrmaxp2, lruf, lrxl,
-		  lrtie, lrunit, lrheld, lrwiden, nwar, nwaw, nlotight, nlo,
+		  lrtie, lrunit, lrheld, lrwiden, lrreroot, lrstraddle,
+		  lrungrown, lrclash, lrxlive, lrunfit,
+		  nwar, nwaw, nlotight, nlo,
 		  lrdropped[0],
-		  lrdropped[1], lrdropped[2], lrdropped[3], arcs.length (),
+		  lrdropped[1], lrdropped[2], lrdropped[3], lrdropped[4],
+		  lrdropped[5], arcs.length (),
 		  lrhole);
     /* The copy-propagation candidates, each filter's rejections apart so the
        opportunity and the cost of every rule are both visible.  Reported here

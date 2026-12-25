@@ -2193,7 +2193,7 @@ lms_build_graph (class loop *loop, basic_block *body,
 		     auto_vec<rtx_insn *> &seq,
 		     auto_vec<lms_arc> &arcs,
 		     auto_vec<int> &height,
-		     int *dropped_safelen, int *lrdrop_out /* [4] */,
+		     int *dropped_safelen, int *lrdrop_out /* [6] */,
 		    const auto_vec<lms_prop> *prop,
 		    const char **why)
 {
@@ -2529,7 +2529,7 @@ lms_build_graph (class loop *loop, basic_block *body,
      Dates and the expansion degree are set later, by
      lms_set_lrange_dates, once SIGMA exists.  */
   auto_vec<lms_lrange_part *> lrange;
-  int ndrop = 0, awhy[3] = { 0, 0, 0 };
+  int ndrop = 0, awhy[5] = { 0, 0, 0, 0, 0 };
 
   lms_build_lranges (seq, lrange, NULL, NULL, NULL);
 
@@ -2607,7 +2607,7 @@ lms_build_graph (class loop *loop, basic_block *body,
 		lvx_insn_defs_regno_p (seq[p], regno, &wpartial);
 		if (wpartial)
 		  {
-		    awhy[2]++;
+		    awhy[2]++;	/* a PARTIAL killing write */
 		    lms_push_arc (arcs, q, (unsigned) p,
 				      lvx_arc_latency (seq[q], seq[p],
 						       REG_DEP_ANTI),
@@ -3277,7 +3277,7 @@ lms_build_graph (class loop *loop, basic_block *body,
      rather than two copies of a rule.  */
   if (lrdrop_out)
     lrdrop_out[0] = ndrop, lrdrop_out[1] = awhy[0], lrdrop_out[2] = awhy[1],
-    lrdrop_out[3] = awhy[2];
+    lrdrop_out[3] = awhy[2], lrdrop_out[4] = awhy[3], lrdrop_out[5] = awhy[4];
 
   return true;
 }

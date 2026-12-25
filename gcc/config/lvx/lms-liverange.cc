@@ -1573,6 +1573,213 @@ lms_set_noname (lms_lrange_part *p, enum lms_noname_cause why)
   p->noname = true;
 }
 
+/* Body order over a part's effects, for the merge a re-rooting performs.
+   Stable within one instruction on the slot, so a read-modify-write operand
+   keeps the position the build gave it.  */
+
+static int
+lms_effect_insn_cmp (const void *pa, const void *pb)
+{
+  const lms_effect *a = (const lms_effect *) pa;
+  const lms_effect *b = (const lms_effect *) pb;
+
+  if (a->insn != b->insn)
+    return a->insn < b->insn ? -1 : 1;
+  if (a->slot != b->slot)
+    return a->slot < b->slot ? -1 : 1;
+  return 0;
+}
+
+/* RE-ROOTING: AN EXTENDED LIVE RANGE IS A TREE, NOT A LIST.
+
+   A wide value assembled from narrower pieces -- a V2DF pair whose halves
+   are two separate DFmode definitions, a quad whose halves are two pair
+   writes -- reaches the walk as several def-headed ranges followed by one
+   reference that CONTAINS them all.  Keyed on its base register that
+   reference finds only the first piece, and the span it reads is wider than
+   the range it found.
+
+   Holding there is a representation limit and not a property of the code:
+   the tuple IS fully produced each iteration, just by several instructions
+   rather than one, so expansion's assumption holds.  What the list
+   representation cannot do is widen a range mid-walk, because every offset
+   already recorded against it is measured from a base that would move.
+
+   Reading the structure as a TREE removes exactly that obstacle.  A node's
+   register is its parent's base plus an offset, so changing the root changes
+   one field and the children follow; the offsets "moving" is bookkeeping and
+   not a semantic problem.  So the open range is re-rooted IN PLACE at the
+   reference's base and width, and every other piece the reference covers is
+   ABSORBED into it -- its effects re-expressed at their offset from the new
+   base, the piece itself emptied.  The result is one part, one base, one
+   P2UNROLL, every reference contained.
+
+   ABSORBED, NOT UNIONED, and the difference is the whole point.  A union
+   leaves the pieces as separate parts with separate bases, which is exactly
+   what LVX_NONAME_REBASE holds; absorption leaves one part whose effects all
+   measure from one base, which is what the substitution can rewrite.
+
+   WHAT IT STILL REFUSES, each counted so the residue is visible:
+
+     - a register in the span that NO range has open.  The reference then
+       reads bytes the body has not written this iteration, which is the
+       PARTIAL hazard exactly: under expansion those bytes hold instance
+       I - P2UNROLL's data.
+     - a piece that does not START at the register it is found under, which
+       is the one shape the alignment argument says cannot arise on LVX --
+       sub-tuples being aligned, two spans are disjoint, equal or nested, so
+       a piece straddling the reference's boundary would be a surprise worth
+       seeing rather than absorbing.
+     - a piece that is not def-headed, already held, use-headed, or already a
+       member of a union.  Absorbing a union member would orphan the rest of
+       its class; absorbing a use-headed piece would move the cyclic wrap.
+     - a piece, or the base, that is EXIT_LIVE.  The reconciliation copy is
+       placed after `effects[0].insn', which for a composite range is the
+       FIRST of several definitions -- the tuple is complete only after the
+       last.  Refusing is the narrow fix; placing the copy after the last
+       definition would lift it.
+
+   EFFECTS STAY IN BODY ORDER.  The build pushes them in order per part, and
+   `effects[0]' is read as the definition that heads the range -- by the
+   early-clobber decision above among others -- so the merged vector is
+   sorted by instruction afterwards.  The earliest effect is still a
+   definition, because every absorbed piece is def-headed.  */
+
+static bool
+lms_lrange_reroot (const auto_vec<lms_lrange_part *> &lr, int *open,
+		       unsigned r, int nr, int *nreroot, int *nstraddle,
+		       int *nungrown, int *nclash, int *nxlive, int *nunfit)
+{
+  int base = open[r];
+  auto_vec<int> mem;
+  unsigned w;
+
+  if (base < 0 || nr <= 1 || r + nr > FIRST_PSEUDO_REGISTER)
+    return false;
+  if (lr[base]->regno != r)
+    {
+      if (nstraddle)
+	(*nstraddle)++;
+      return false;
+    }
+
+  /* The pieces must TILE the reference's span: each found at its own base,
+     none crossing the end, none missing.  */
+  for (w = r; w < r + (unsigned) nr; )
+    {
+      int k = open[w];
+      int kn;
+
+      if (k < 0)
+	{
+	  if (nungrown)
+	    (*nungrown)++;
+	  return false;
+	}
+      kn = MAX (lr[k]->nregs, 1);
+      if (lr[k]->regno != w || w + (unsigned) kn > r + (unsigned) nr)
+	{
+	  if (nstraddle)
+	    (*nstraddle)++;
+	  return false;
+	}
+      if (lr[k]->exit_live)
+	{
+	  if (nxlive)
+	    (*nxlive)++;
+	  return false;
+	}
+      if (lr[k]->effects.is_empty () || !lr[k]->effects[0].is_def
+	  || lr[k]->noname || lr[k]->use_first
+	  || lms_lrange_root (lr, k) != k)
+	{
+	  if (nunfit)
+	    (*nunfit)++;
+	  if (dump_file && lms_probe)
+	    fprintf (dump_file, ";; lvx cms:   XRRUNFIT r%u+%d piece lr%d"
+		     " r%u+%d nodef=%d held=%d uf=%d union=%d\n", r, nr, k,
+		     lr[k]->regno, MAX (lr[k]->nregs, 1),
+		     (lr[k]->effects.is_empty ()
+		      || !lr[k]->effects[0].is_def) ? 1 : 0,
+		     lr[k]->noname ? 1 : 0, lr[k]->use_first ? 1 : 0,
+		     lms_lrange_root (lr, k) != k ? 1 : 0);
+	  return false;
+	}
+      mem.safe_push (k);
+      w += (unsigned) kn;
+    }
+  /* A root with children would be emptied under them.  */
+  for (unsigned q = 0; q < lr.length (); q++)
+    if ((int) q != lms_lrange_root (lr, (int) q))
+      for (unsigned m = 1; m < mem.length (); m++)
+	if (lms_lrange_root (lr, (int) q) == mem[m])
+	  {
+	    if (nunfit)
+	      (*nunfit)++;
+	    return false;
+	  }
+  if (mem.length () < 2 || mem[0] != base)
+    return false;
+
+  /* AN EARLIER GENERATION AT THE SAME REGISTERS IS WHAT STOPS THIS.  The
+     non-overlap invariant exempts ranges whose spans are EQUAL -- two
+     generations of one value within an iteration are the ordinary case and
+     share their storage legitimately.  Widening one of them breaks that
+     equality and turns the exemption into a partial overlap, which is the
+     defect the invariant exists to catch.
+
+     So a reference may only grow the range it found when nothing else still
+     living claims part of the new span.  On a doubly-composed value -- a quad
+     assembled from two pair writes, twice over, with only the second read as
+     a quad -- that is a refusal, and the first generation's two pairs are why.
+     Re-rooting those as well would need a reference that contains them, which
+     by construction there is not.  */
+  for (unsigned q = 0; q < lr.length (); q++)
+    {
+      unsigned qlo, qhi;
+      bool inmem = false;
+
+      if (lr[q]->effects.is_empty ())
+	continue;
+      for (unsigned m = 0; m < mem.length (); m++)
+	if ((int) q == mem[m])
+	  inmem = true;
+      if (inmem)
+	continue;
+      qlo = lr[q]->regno;
+      qhi = qlo + MAX (lr[q]->nregs, 1);
+      if (qlo < r + (unsigned) nr && r < qhi
+	  && !(qlo == r && qhi == r + (unsigned) nr))
+	{
+	  if (nclash)
+	    (*nclash)++;
+	  return false;
+	}
+    }
+
+  for (unsigned m = 1; m < mem.length (); m++)
+    {
+      int k = mem[m];
+      int off = (int) (lr[k]->regno - r);
+
+      for (unsigned q = 0; q < lr[k]->effects.length (); q++)
+	{
+	  lms_effect e = lr[k]->effects[q];
+
+	  e.offset += off;
+	  lr[base]->effects.safe_push (e);
+	}
+      lr[k]->effects.truncate (0);
+    }
+  lr[base]->nregs = nr;
+  for (w = r; w < r + (unsigned) nr; w++)
+    open[w] = base;
+  lr[base]->effects.qsort (lms_effect_insn_cmp);
+  if (nreroot)
+    (*nreroot)++;
+  return true;
+}
+
 static void
 lms_hold_range (const auto_vec<lms_lrange_part *> &lr, int root,
 		    int guard)
@@ -1640,13 +1847,17 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		       auto_vec<lms_lrange_part *> &lr, int *ntie_out,
 		       int *nunit_out, int *nheld_out, int *nwiden_out,
 		       const auto_vec<HARD_REG_SET> *pre_xlive,
-		       const auto_vec<lms_prop> *prop)
+		       const auto_vec<lms_prop> *prop, int *nreroot_out,
+		       int *nstraddle_out, int *nungrown_out, int *nclash_out,
+		       int *nxlive_out, int *nunfit_out)
 {
   int ntie = 0;
   /* References that CONTAIN an already-open range rather than sitting inside
      it -- the one sub-operand shape that is held instead of renamed.
      Counted so that "cannot arise on LVX" is a measurement.  */
   int nwiden_local = 0, *nwiden = &nwiden_local;
+  int nreroot_local = 0, nstraddle_local = 0, nungrown_local = 0;
+  int nclash_local = 0, nxlive_local = 0, nunfit_local = 0;
 
   /* The range currently open for each hard register, as an index into LR, or
      -1.  A use with no open range is a reference to the previous iteration's
@@ -1759,10 +1970,23 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
 	      if (r >= blo && r + nr <= bhi)
 		e.offset = (int) (r - blo);		/* contained */
+	      else if (lms_lrange_reroot (lr, open, r, nr, &nreroot_local,
+					      &nstraddle_local,
+					      &nungrown_local, &nclash_local,
+					      &nxlive_local, &nunfit_local))
+		e.offset = 0;		/* the range now spans the reference */
 	      else
 		{
 		  if (nwiden)
 		    (*nwiden)++;
+		  if (dump_file && lms_probe)
+		    fprintf (dump_file, ";; lvx cms:   XWIDEN body %u slot %d"
+			     " ref r%u+%d open lr%d r%u+%d head=%s\n", i,
+			     e.slot, r, nr, open[r], blo,
+			     MAX (lr[open[r]]->nregs, 1),
+			     lr[open[r]]->effects.is_empty () ? "none"
+			     : (lr[open[r]]->effects[0].is_def ? "def"
+								: "use"));
 		  lms_set_noname (lr[open[r]], LVX_NONAME_WIDEN);
 		  e.offset = 0;
 		}
@@ -2359,8 +2583,8 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
   /* MULTI-REGISTER OPERANDS: THE FALLBACK.
 
-     A reference to a register TUPLE covers [regno, regno + nregs) and DF
-     reports it as one reference at the first register.  Another instruction
+     A reference to a register TUPLE covers NREGS registers starting at
+     REGNO, and DF reports it as one reference at the first register.  Another instruction
      may reference part of that span on its own -- a widening multiply writes
      a pair and the shift after it reads only the high half -- and then one
      live range's span lies inside another's.  Renamed independently the pair
@@ -2485,8 +2709,8 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  rk = lms_lrange_root (lr, (int) k);
 	  /* A REFERENCE INSIDE ITS OWN RANGE'S SPAN REACHES NOTHING NEW.  This
 	     guard exists for a reference WIDER than the range it is attached to,
-	     whose other words nothing accounts.  One that lies within
-	     [regno, regno + nregs) of its own range overlaps another range only
+	     whose other words nothing accounts.  One that lies within its own
+	     range's span overlaps another range only
 	     where the two RANGES overlap, and the span loop above already judges
 	     that: an exact overlap is two values of one tuple and is fine, a
 	     partial one is held.  Holding it here as well would hold every 256-bit
@@ -2606,6 +2830,18 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
   if (nwiden_out)
     *nwiden_out = nwiden_local;
+  if (nreroot_out)
+    *nreroot_out = nreroot_local;
+  if (nstraddle_out)
+    *nstraddle_out = nstraddle_local;
+  if (nungrown_out)
+    *nungrown_out = nungrown_local;
+  if (nclash_out)
+    *nclash_out = nclash_local;
+  if (nxlive_out)
+    *nxlive_out = nxlive_local;
+  if (nunfit_out)
+    *nunfit_out = nunfit_local;
   if (ntie_out)
     *ntie_out = ntie;
   if (nunit_out || nheld_out)
@@ -3082,8 +3318,8 @@ lms_dump_lranges (const auto_vec<rtx_insn *> &seq,
 
 /* OVERLAPPING SPANS MUST BE ONE LIVE RANGE.
 
-   A reference to a register TUPLE covers [regno, regno + nregs), and DF
-   reports it as one reference at the first register.  Another instruction may
+   A reference to a register TUPLE covers NREGS registers starting at REGNO,
+   and DF reports it as one reference at the first register.  Another instruction may
    reference one of the other registers on its own -- a widening multiply
    writes a pair and the shift that follows reads only its high half -- and
    that opens a SECOND live range inside the first one's span.  Renamed
@@ -3419,7 +3655,11 @@ lms_lrange_keeps_regno_p (const auto_vec<lms_lrange_part *> &lr, int root)
 bool
 lms_antidep_real_p (const auto_vec<lms_lrange_part *> &lr,
 			lms_lrange_part *ga, lms_lrange_part *gb,
-			int *why /* [3]: unresolved, one live range, both keep */,
+			int *why /* [5]: unresolved, one live range, partial
+				    write, DELAYED disagreement, both keep --
+				    the last three were ONE counter until
+				    2026-12-25, which made "why was this arc
+				    kept" unanswerable from the dump */,
 			HOST_WIDE_INT omega, unsigned ia,
 			unsigned ib, bool src_is_def)
 {
@@ -3561,7 +3801,7 @@ lms_antidep_real_p (const auto_vec<lms_lrange_part *> &lr,
 	    }
 	  if (ha && hb && da != db)
 	    {
-	      why[2]++;
+	      why[3]++;		/* the DELAYED disagreement */
 	      return true;
 	    }
 	}
@@ -3607,7 +3847,7 @@ lms_antidep_real_p (const auto_vec<lms_lrange_part *> &lr,
   if (lr[rb]->renamed && !lr[rb]->effects.is_empty ()
       && lr[rb]->effects[0].is_def)
     return false;
-  why[2]++;
+  why[4]++;		/* both ranges keep their architected register */
   return true;
 }
 
