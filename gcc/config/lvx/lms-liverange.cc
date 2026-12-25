@@ -2634,6 +2634,54 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
    lms_unfold_guard_base reads and corrects: the copy may be scheduled
    several periods before the bump that defines its own base(k).  */
 
+/* PREC, the plan's own total order, named at last.
+
+   [Dupont de Dinechin 1995, Theorem 1] orders scheduled instances
+   lexicographically on (issuedate, iteration, body position):
+
+     i < j  iff  date_i < date_j
+             or (date_i = date_j and iter_i < iter_j)
+             or (date_i = date_j and iter_i = iter_j and ord_i < ord_j)
+
+   and lms_build_plan's walk `for d / for pass / for l / for i' IS this order
+   -- the one exception being the chosen loopback, which pass 1 defers to the
+   end of its date so that it terminates its block.
+
+   It was stated in six comments across three files and nowhere expressed, so
+   every consumer re-derived it.  This is the expression; a seventh consumer
+   (oriented sharing) is the reason it now exists rather than a seventh copy.
+
+   DATE IS NOT A PARAMETER: callers compare instances already known to share
+   a cycle, so only the tie-break is asked for.  ITER is recovered rather than
+   passed -- an instance of body index I at date D is iteration
+   (D - sigma[I]) / II, the schedule being modulo.  */
+
+static inline int
+lms_prec_iter (int date, unsigned insn, const auto_vec<int> &sigma, int ii)
+{
+  return ii > 0 ? (date - sigma[insn]) / ii : 0;
+}
+
+/* Does instance (DATE, INSN_A) precede (DATE, INSN_B) in PREC?  Both are at
+   DATE.  LOOPBACK, when not negative, is the body index pass 1 defers: it
+   follows everything else at its date whatever its iteration or position.  */
+
+static bool
+lms_prec_at_date (int date, unsigned insn_a, unsigned insn_b,
+		      const auto_vec<int> &sigma, int ii, int loopback)
+{
+  if ((int) insn_a == loopback)
+    return false;			/* deferred: never first */
+  if ((int) insn_b == loopback)
+    return true;
+  int la = lms_prec_iter (date, insn_a, sigma, ii);
+  int lb = lms_prec_iter (date, insn_b, sigma, ii);
+
+  if (la != lb)
+    return la < lb;
+  return insn_a < insn_b;
+}
+
 static int
 lms_effect_date (const auto_vec<lms_lrange_part *> &lr, unsigned q,
 		     unsigned e, const auto_vec<int> &sigma, int ii)
@@ -2838,6 +2886,9 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
   for (unsigned k = 0; k < lr.length (); k++)
     {
       lr[k]->jump_tail = false;
+      /* Unconditionally, because the loop that SETS it is gated on the
+	 option and the colouring reads it either way.  */
+      lr[k]->oriented_claim = false;
       if (lr[k]->effects.is_empty ())
 	continue;
       for (unsigned e = 0; e < lr[k]->effects.length (); e++)
@@ -2851,6 +2902,74 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	    lr[k]->jump_tail = true;
 	}
     }
+
+  /* ORIENTED SHARING: claim a definition cycle only where the ORDER needs it.
+
+     The exact interval lets a range ending at cycle t hand its register to a
+     range defined at t, which the bundle permits because it reads before it
+     writes.  The emission must then put that reader first -- and it can, so
+     long as the reader PRECEDES the writer in PREC, the plan's own walk
+     order, because PREC is the order the slots are already in.  Where the
+     reader comes LATER in PREC, the edge runs backwards; two such sharings in
+     one cycle are a circuit, and the loop is declined.
+
+     So the narrow repair is to claim the definition cycle of exactly those
+     ranges whose definition is read-over by a PREC-later reader, instead of
+     claiming every definition cycle as the blanket escalation does.  Per
+     RANGE and not per PAIR -- the claim is an interval extension, so it
+     separates this range from everything ending at t rather than from the one
+     partner -- which is coarser than the condition and still far narrower
+     than claiming all of them.
+
+     Costs nothing where no such pair exists, which is the common case:
+     measured over three suites only 264 cycles carry a circuit at all.  */
+  if (lms_oriented_sharing)
+    for (unsigned k = 0; k < lr.length (); k++)
+      {
+	lms_lrange_part *b = lr[k];
+	int t = b->first_date;
+	unsigned bdef = (unsigned) -1;
+
+	if (b->effects.is_empty () || ii <= 0)
+	  continue;
+	/* This range's own definition at T.  */
+	for (unsigned e = 0; e < b->effects.length () && bdef == (unsigned) -1; e++)
+	  if (!b->effects[e].relaxed && b->effects[e].is_def
+	      && b->effects[e].insn < sigma.length ()
+	      && lms_effect_date (lr, k, e, sigma, ii) == t)
+	    bdef = b->effects[e].insn;
+	if (bdef == (unsigned) -1)
+	  continue;
+	/* Any other range whose LAST READ is at T and is not PREC-earlier
+	   than that definition.  */
+	for (unsigned q = 0; q < lr.length () && !b->oriented_claim; q++)
+	  {
+	    if (q == k || lr[q]->effects.is_empty ()
+		|| lr[q]->last_date != t)
+	      continue;
+	    for (unsigned e = 0; e < lr[q]->effects.length (); e++)
+	      {
+		unsigned i = lr[q]->effects[e].insn;
+
+		if (i >= sigma.length () || lr[q]->effects[e].relaxed
+		    || lr[q]->effects[e].is_def)
+		  continue;
+		if (lms_effect_date (lr, q, e, sigma, ii) != t)
+		  continue;
+		/* LOOPBACK = -1: this function does not know which jump the
+		   plan defers, and does not need to.  A range whose last read
+		   is a jump's is already kept from handing its register on by
+		   JUMP_TAIL above, which is the same separation arrived at
+		   from the LAO rule; the deferral would only ever make this
+		   test stricter on a pair that one has already caught.  */
+		if (!lms_prec_at_date (t, i, bdef, sigma, ii, -1))
+		  { b->oriented_claim = true; break; }
+	      }
+	  }
+	if (b->oriented_claim && dump_file && lms_probe)
+	  lms_dump (";; lvx cms:   ORIENTED lr%u r%u def at %d claimed:"
+			" a reader there is PREC-later\n", k, b->regno, t);
+      }
 
   /* Each live range's unroll factor: the instances its life spans, rounded up to
      a power of two so the index is a mask.  A live range that is not renamed is
@@ -4655,8 +4774,13 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	   need.  What claims here is an early-clobber destination, whose
 	   write really does precede the reads, and the blanket attempts of
 	   the negotiation.  */
+	/* ORIENTED_CLAIM is the narrow claim: this range's definition cycle is
+	   claimed because a PREC-later reader shares it, where CLAIM_DEF_CYCLE
+	   claims every range's.  It is a disjunct and not a mode, so it
+	   composes with the escalation rather than replacing it.  */
 	ec = ((claim_def_cycle == 1
 	       || (claim_def_cycle == 2 && !tied_k))
+	      || g->oriented_claim
 	      || ecp_k) ? 1 : 0;
 	ec_tied_dbg = tied_k;
 	ec_ecp_dbg = ecp_k;

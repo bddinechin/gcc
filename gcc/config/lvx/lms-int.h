@@ -735,6 +735,15 @@ struct lms_lrange_part
      whatever is defined in that cycle.  Carried in the OCCUPANCY and not in
      the life, so it costs a register's reservation and never a name.  */
   bool jump_tail;
+  /* ORIENTED SHARING.  This range is DEFINED in a cycle where some other
+     range's last read is ordered AFTER this definition in the plan's own
+     total order PREC (date, iteration, body position).  Letting the two share
+     a register would orient a linearisation edge backwards, and two such
+     sharings at one cycle are a circuit -- the exchange the emission cannot
+     sequentialise.  Claiming the definition cycle for THIS range only is the
+     narrow form of the blanket claim: see lms_prec and
+     docs/lms-exchange-problem.md.  */
+  bool oriented_claim;
   bool capped;			/* p2unroll was forced to 1 by LMS_MAX_KUNROLL,
 			   not derived from LIFE. */
   /* WHY `noname' was set, because the bit alone is not actionable: three

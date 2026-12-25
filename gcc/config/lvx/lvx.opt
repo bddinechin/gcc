@@ -283,6 +283,10 @@ mlms-exit-live-span
 Target Var(lms_exit_live_span) Init(1) Optimization
 Extend a live-out live range's interval to the end of the schedule, so the drain's replayed work cannot overwrite the register its reconciliation copy reads.  On by default; -mno-lms-exit-live-span restores the interval that ends at the last in-loop use, for measuring what the extension costs.
 
+mlms-oriented-sharing
+Target Var(lms_oriented_sharing) Init(0) Optimization
+Claim the definition cycle of a live range only where the ORDER requires it: where some other range's last read in that cycle is later than the definition in the plan's own walk order (date, iteration, body position), so that letting the two share a register would orient a linearisation edge backwards.  Two such sharings in one cycle are the exchange the emission cannot sequentialise and the loop is declined for.  The narrow form of the blanket claim, which claims every definition cycle and cost 7% more emitted instructions as a default; this claims only the ranges that need it.  Off by default while it is measured; see docs/lms-exchange-problem.md.
+
 mlms-kernel-copy
 Target Var(lms_kernel_copy) Init(1) Optimization
 Move a loop-carried live-out value out of its architected register: the recurrence runs in a spare hard register initialised in the preheader, and each iteration the architected register is written by a duplicate of the defining instruction (same sources, ready in the same cycle) where that costs no more than a copy, by a copy otherwise.  The exit-to-definition control arc, which pins the recurrence to the exit branch, moves onto the copy, where the live-out split drops it.  Applied only where RecMII exceeds ResMII and such an arc is on the critical circuit, and rolled back unless the lower bound improves; costs one TINY slot per iteration and a spare register.  On by default; -mno-lms-kernel-copy keeps the recurrence in its register.
