@@ -3383,15 +3383,53 @@ lms_unfold_guard_precheck (const auto_vec<rtx_insn *> &seq,
 static void
 lms_drain_wait_report (const lms_emit_ctx &ctx, class loop *loop)
 {
-  int ndrain = 0, nval = 0, maxw = 0, sumw = 0;
+  int ndrain = 0, nval = 0, maxw = 0, sumw = 0, nleft = 0;
 
   for (unsigned n = 0; n < ctx.nnode; n++)
     {
       int E = ctx.nodes[n].exit_date;
       auto_vec<int> regs, waits;
 
-      if (ctx.nodes[n].kind != LMS_NODE_EPILOGUE)
+      /* THE DRAINS, AND THE LEFTOVER COPY.  Under a hardware loop the plan's
+	 KERNEL node is not a kernel: it is the leftover copy, run at most once
+	 after the exit-free copy, carrying the leftover iterations and the
+	 exits that end them (lms_emit_owned_p says the same thing from the
+	 ownership side).  It runs with iterations still in flight, exactly as
+	 a drain does, and it was the one post-kernel block getting no dangle
+	 -- which matters because a surplus peeled into it would then be
+	 scheduled by SCHED2 with no knowledge of the kernel's latencies.
+
+	 THE LEFTOVER IS NEVER SKIPPED, so a dangle recorded on it is always
+	 reached: R = M - T * K lies in [1, K] and is never zero, which is why
+	 that copy needs no guard.  What CAN vanish is the exit-free copy
+	 before it -- T = (M - 1) div K is zero when the loop is short, and the
+	 prologue then falls straight into the leftover.  For a run-time trip
+	 that is not a compile-time fact: the same code serves both, and a
+	 LOOPDO whose count is zero skips its body.
+
+	 WHICH WAY THAT CUTS, and here the MAX is the relevant discipline --
+	 the opposite of the per-consumer MIN below, for a different reason.
+	 With T > 0 the producer is the exit-free copy's LAST trip, immediately
+	 before the leftover, so the residual is LARGE; with T = 0 it is in the
+	 prologue, several stages back, so more time has elapsed and the
+	 residual is SMALLER.  T > 0 is therefore both the larger wait and the
+	 common case -- skipping the kernel needs a loop short enough that
+	 (M - 1) div K is zero -- so carrying the T = 0 value would under-charge
+	 every ordinary execution and stall it, which costs far more than
+	 over-charging the rare short loop.
+
+	 THE WALK BELOW ALREADY DOES THIS: it takes the LATEST producer of R
+	 outside the node, which under a hardware loop is the exit-free copy's,
+	 not the prologue's.  So the T > 0 answer is what is carried and the
+	 short-loop case is over-charged by construction.  The MIN further down
+	 is a different question -- the smallest requirement across the several
+	 CONSUMERS of one register, where over-charging one to help another is
+	 the loss being avoided.  */
+      if (ctx.nodes[n].kind != LMS_NODE_EPILOGUE
+	  && !(ctx.nodes[n].kind == LMS_NODE_KERNEL && ctx.hwkern))
 	continue;
+      if (ctx.nodes[n].kind == LMS_NODE_KERNEL)
+	nleft++;
       ndrain++;
       for (unsigned z = 0; z < ctx.slots.length (); z++)
 	{
@@ -3486,9 +3524,9 @@ lms_drain_wait_report (const lms_emit_ctx &ctx, class loop *loop)
 	lvx_meld_record (ctx.blocks[n], regs, waits);
     }
   if (ndrain)
-    lms_dump (";; lvx cms: fn=%s loop %d DRAINWAIT drains=%d waiting=%d"
-	      " maxwait=%d sumwait=%d\n", current_function_name (),
-	      loop->num, ndrain, nval, maxw, sumw);
+    lms_dump (";; lvx cms: fn=%s loop %d DRAINWAIT drains=%d leftover=%d"
+	      " waiting=%d maxwait=%d sumwait=%d\n", current_function_name (),
+	      loop->num, ndrain, nleft, nval, maxw, sumw);
 }
 
 static bool
