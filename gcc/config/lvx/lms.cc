@@ -2982,6 +2982,32 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		  iwhy = hol ? "a tie joins two live ranges of one register"
 			       " around a third"
 			     : "an operand belongs to no live range";
+		else if (!cgocc)
+		  /* THE COMPILER'S OWN VERIFICATION SAID NO.  lms_verify_rename
+		     rebuilds the occupancy from the schedule and the assigned
+		     stacks and asks whether any register is held by two values
+		     at once, or left unassigned; its verdict was computed,
+		     dumped as `classocc BAD', stored in site.classocc_ok --
+		     and read by nothing, so the loop was pipelined anyway.
+
+		     TSVC's s122 is what that costs: 11 of 24 anodes
+		     unassigned, `rename BAD unassigned=41', a pipeline
+		     emitted, and the wrong checksum at plain -O3.  The defect
+		     was invisible while -O3 implied -funroll-loops, which
+		     changes the loop enough to hide it.
+
+		     CONSERVATIVE, AND KNOWN TO BE.  The verification covers
+		     the ACCEPTANCE colouring, while emission uses the codegen
+		     one, so a BAD verdict does not prove the emitted code is
+		     wrong -- on tsvc.c four loops with unassigned anodes emit
+		     correct answers.  Refusing them costs pipelines.  That is
+		     the right side to err on: a verification this compiler
+		     performs and then ignores is not a verification, and
+		     emitting against it is indefensible whichever colouring it
+		     describes.  Narrowing it to the codegen colouring is the
+		     follow-up, and it needs the codegen side verified at all,
+		     which today it is not.  */
+		  iwhy = "the renaming verification failed";
 		else if (!cok)
 		  iwhy = "the live ranges do not colour";
 		else if (!lok)
