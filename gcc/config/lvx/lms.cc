@@ -625,7 +625,35 @@ lms_pipeline_loop_ladder (lms_loop_ctx &ctx)
      borrowing must not be allowed one later, or the spurious loans this
      two-pass structure exists to remove would come back at the second
      colouring instead of the first.  */
-  lms_borrow_allowed = found_borrowing;
+  /* ALWAYS ALLOWED, which is a POLICY CHOICE and not a measured improvement.
+
+     The rule this replaces was `lms_borrow_allowed = found_borrowing': the
+     loan withheld from the codegen colouring unless the ladder's accepted
+     schedule had needed it, so that a schedule colouring without a loan could
+     not acquire a spurious one at the second colouring.  That reasoning is
+     sound, and the measurement below shows it was doing its job.
+
+     MEASURED ON tsvc.c AT -O3, the two policies against each other:
+
+       loops taking a loan      4  ->  11
+       registers lent          24  ->  37
+       pipelines built        111  -> 111
+       cumulative II         3760  -> 3760
+       loops with a lower II         0
+
+     Seven more loops take a loan, thirteen more registers are saved in a
+     preheader and restored after the exits, and NOTHING improves -- no
+     pipeline gained and no interval lowered.  On this corpus the withheld
+     loans were exactly the spurious ones the old rule existed to withhold.
+
+     KEPT ANYWAY, deliberately.  TSVC is not a register-pressure benchmark and
+     does not present the case the loan exists for, an interval one register
+     short; and withholding the loan leaves the codegen colouring weaker than
+     the one that accepted the schedule, which is a disagreement worth removing
+     on its own terms.  But the figures above are the state of the evidence: a
+     corpus that does exercise pressure should be measured before this is
+     called a win.  */
+  lms_borrow_allowed = true;
   eng->finish (est);
 
   /* No counter is blamed for the displacement across the search: that
@@ -2301,6 +2329,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
   auto &rnok = ctx.rnok;
   auto &liveout = ctx.liveout;
   auto &cgocc = ctx.cgocc;
+  auto &cgunass = ctx.cgunass;
   auto &adok = ctx.adok;
   auto &xlcap = ctx.xlcap;
   auto &dem = ctx.dem;
@@ -2982,7 +3011,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		  iwhy = hol ? "a tie joins two live ranges of one register"
 			       " around a third"
 			     : "an operand belongs to no live range";
-		else if (!cgocc)
+		else if (cgunass > 0)
 		  /* THE COMPILER'S OWN VERIFICATION SAID NO.  lms_verify_rename
 		     rebuilds the occupancy from the schedule and the assigned
 		     stacks and asks whether any register is held by two values
@@ -2996,17 +3025,36 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		     was invisible while -O3 implied -funroll-loops, which
 		     changes the loop enough to hide it.
 
-		     CONSERVATIVE, AND KNOWN TO BE.  The verification covers
-		     the ACCEPTANCE colouring, while emission uses the codegen
-		     one, so a BAD verdict does not prove the emitted code is
-		     wrong -- on tsvc.c four loops with unassigned anodes emit
-		     correct answers.  Refusing them costs pipelines.  That is
-		     the right side to err on: a verification this compiler
-		     performs and then ignores is not a verification, and
-		     emitting against it is indefensible whichever colouring it
-		     describes.  Narrowing it to the codegen colouring is the
-		     follow-up, and it needs the codegen side verified at all,
-		     which today it is not.  */
+		     ON `unass' ALONE, NOT ON THE WHOLE VERDICT.  cgocc folds
+		     conflicts together with unassigned names, and CONFLICTS
+		     ARE ALREADY CHECKED on the colouring emission actually
+		     uses: lms_verify_lr_antidep rebuilds the same occupancy
+		     over cglr and gates through `aok'.  Refusing on the whole
+		     verdict therefore re-refuses what the real model has
+		     already cleared: the two colourings are of DIFFERENT
+		     live-range sets -- the census one over values, the codegen
+		     one over cglr with the copy propagation and exit-liveness
+		     the census set lacks -- so a conflict in the census
+		     colouring says nothing about the emitted code.  Gating on
+		     the whole verdict cost 34 pipelines on tsvc.c to fix one
+		     bug; gating on `unass' costs 4.
+
+		     (NOT borrowing: an earlier revision of this comment blamed
+		     the census colouring for being unable to borrow.  It can --
+		     lms_borrow_livethrough resolves to lms_pipeline at -O3 and
+		     ten loops on tsvc.c take loans.  The difference is the
+		     live-range set, not the register pool.)
+
+		     CONSERVATIVE STILL, AND KNOWN TO BE.  s122's breakdown is
+		     `conf=0 ... unass=41', which is the field that singles it
+		     out; four other loops carry unassigned names and emit
+		     correct answers, so this refuses them too.  Containment
+		     while the real defect is found -- and the defect is NOT
+		     here: every renamed CODEGEN range on s122's loop satisfies
+		     the capacity invariant, every degree divides kunroll,
+		     every name is assigned and the occupancy verifies.  The
+		     wrong code is elsewhere and this gate does not touch its
+		     cause.  */
 		  iwhy = "the renaming verification failed";
 		else if (!cok)
 		  iwhy = "the live ranges do not colour";
