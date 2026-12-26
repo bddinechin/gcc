@@ -10657,6 +10657,31 @@ lvx_option_override (void)
   if (lms_borrow_livethrough < 0)
     lms_borrow_livethrough = lms_pipeline ? 1 : 0;
 
+  /* -MLMS-UNFOLD IS THE ONE SWITCH, and it exists because the transformation
+     needed THREE.  The apply reads `ufactor', which only the ladder sets; the
+     ladder's own gate reads `ufbwhy', which only the body build sets; and both
+     of those are documented "measurement only, emits nothing" while being
+     prerequisites for the only path that emits.  Measured over 103 corpus
+     files: -mlms-unfold-emit alone fires in 0, with the ladder 0, with the
+     build 0, with all three 3 -- so every partial spelling looks exactly like
+     a pass that does not work.
+
+     THE THREE ARE FORCED, NOT MERELY DEFAULTED, and an explicit negation does
+     NOT win: `-mlms-unfold -mno-lms-unfold-ladder' still unfolds, because a
+     plain Init(0) boolean cannot distinguish "not given" from "given as 0"
+     and this would need the tri-state spelling -mlms-borrow-livethrough uses.
+     That is deliberate for now -- the three are bisection aids to be used
+     INSTEAD of this switch, not alongside it -- and the only exception is
+     -mlms-unfold-build=, whose value is honoured when given because it
+     selects how far the build goes rather than whether it runs.  */
+  if (lms_unfold)
+    {
+      lms_unfold_emit = 1;
+      lms_unfold_ladder = 1;
+      if (lms_unfold_build == 0)
+	lms_unfold_build = 3;
+    }
+
   int i;
   cl_deferred_option *opt;
   vec < cl_deferred_option > *v =
