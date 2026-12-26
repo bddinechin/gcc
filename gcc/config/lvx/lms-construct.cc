@@ -3491,22 +3491,35 @@ lms_drain_wait_report (const lms_emit_ctx &ctx, class loop *loop)
 		for (k = 0; k < regs.length (); k++)
 		  if (regs[k] == (int) r)
 		    break;
-		/* THE SMALLEST REQUIREMENT OVER THE CONSUMERS, NOT THE
-		   LARGEST.  One element per register is all the carrier can
-		   say, and the hook charges every consumer of R whatever it
-		   says -- but consumers differ, one reading the operand later
-		   than another (the bypasses).  LVX INTERLOCKS, so the two
-		   errors are not symmetric: under-charging a consumer puts it
-		   where the hardware stalls it, which is exactly where it
-		   would have been with no mechanism at all, while
-		   over-charging delays an instruction that was READY and
-		   costs cycles nothing recovers.  So the carried residual is
-		   the minimum: every consumer is helped up to the point where
-		   helping one would hurt another.  Exactness would need the
-		   price computed per dependence in the hook, which would have
-		   to recover the producer this loop already has.  */
+		/* THE LARGEST REQUIREMENT OVER THE CONSUMERS.  One element per
+		   register is all the carrier can say, and the hook charges
+		   every consumer of R whatever it says -- but consumers
+		   differ, one reading the operand later than another (the
+		   bypasses).
+
+		   THIS WAS THE MINIMUM UNTIL 2026-12-26, on the argument that
+		   LVX interlocks and the two errors are not symmetric:
+		   under-charging puts a consumer where the hardware would have
+		   stalled it anyway, while over-charging delays an instruction
+		   that was READY.  Both halves of that are true and the
+		   conclusion does not follow, because it makes the mechanism
+		   help only the consumer that needed it least.  The residual
+		   exists to keep a consumer OUT of a stall; carrying the
+		   minimum protects the earliest reader -- which was closest to
+		   ready -- and leaves every later one to stall exactly as it
+		   would with no anchor at all.  The consumer the dangle was
+		   built for is the one it then fails.
+
+		   So the carried residual is the maximum: no consumer of R
+		   stalls, at the price of delaying the readers that could have
+		   issued sooner.  Exactness would need the price computed per
+		   dependence in the hook, which would have to recover the
+		   producer this loop already has -- and is what makes this a
+		   choice between two approximations rather than a correctness
+		   question, since a dangle is a pass-through definition and
+		   carries no value.  */
 		if (k < regs.length ())
-		  waits[k] = MIN (waits[k], wait);
+		  waits[k] = MAX (waits[k], wait);
 		else
 		  regs.safe_push ((int) r), waits.safe_push (wait);
 	      }
