@@ -3851,11 +3851,47 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	  g->last_date = INT_MIN;
 	  continue;
 	}
-      /* The heading definition is the start of the span whatever the effect
-	 order says: a delayed read dated a period later must not become the
-	 first date, and the definition is effects[0].  */
+      /* THE SPAN STARTS AT THE EARLIEST WRITE, NOT AT THE HEADING ONE.
+
+	 The clamp this replaces read `g->first_date = sigma[g->effects[0].insn]'
+	 -- the heading definition's date -- to keep a delayed read dated a
+	 period later from becoming the first date.  That reason does not need
+	 it: lms_effect_date returns `d + (delayed ? ii : 0)' and, in the GUARD
+	 case, `d + m * ii' with m >= 1, so no effect is ever dated EARLIER than
+	 its own instruction and a MIN can never be pulled back by one.  What
+	 the clamp could do, and did, is push first_date FORWARD past one of the
+	 range's own definitions.
+
+	 EFFECTS ARE IN BODY ORDER (lms_effect_insn_cmp), and a range with two
+	 definitions -- the two halves of a register pair, written by two
+	 instructions -- may have them scheduled in the other order.  Then
+	 effects[0] is not the earliest write, and the interval the colouring
+	 reasons over excludes a cycle in which this range writes its register.
+	 Measured on TSVC s122's reverse-accumulating loop: lr11 holds the pair
+	 r46r47 with definitions at cycles 16 and 17, the interval came out
+	 [17,18], and the colouring -- seeing those registers free at 16 --
+	 handed them to two ranges read at 17, which the write at 16 destroyed.
+	 Every verification downstream agreed, because each is built on this
+	 same interval.  validation/tests/micro/pipeline-revacc.c is the
+	 execution test.
+
+	 So the MIN is taken over the DEFINITIONS, which is the property that
+	 matters: a register must be reserved from its first write.  Out-of-order
+	 non-delayed READS are still clamped away by starting from effects[0],
+	 since a read before the heading definition reads the previous instance
+	 and belongs to the delayed set, not to this span.  */
       if (g->effects[0].is_def && g->effects[0].insn < sigma.length ())
-	g->first_date = sigma[g->effects[0].insn];
+	{
+	  int d0 = sigma[g->effects[0].insn];
+
+	  for (unsigned e = 1; e < g->effects.length (); e++)
+	    if (g->effects[e].is_def
+		&& !g->effects[e].delayed
+		&& !g->effects[e].relaxed
+		&& g->effects[e].insn < sigma.length ())
+	      d0 = MIN (d0, sigma[g->effects[e].insn]);
+	  g->first_date = d0;
+	}
       /* EXIT_LIVE IS NOT SET HERE.
 
 	 A test of `bitmap_bit_p (liveout, g->regno) && g->renamed' asks about a
