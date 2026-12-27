@@ -682,7 +682,7 @@
             (match_operand:DI 1 "register_operand" "r")
             (match_operand 2 "" "")] UNSPEC_DINVALSW)
    (clobber (mem:BLK (scratch)))]
-  ""
+  "HAVE_LVX_CACHE_SETWAY"
   "dinvalsw%2 %0, %1"
   [(set_attr "type" "cache")
    (set_attr "issue" "lsu2_memw")]
@@ -693,7 +693,7 @@
             (match_operand:DI 1 "register_operand" "r")
             (match_operand 2 "" "")] UNSPEC_DPURGESW)
    (clobber (mem:BLK (scratch)))]
-  ""
+  "HAVE_LVX_CACHE_SETWAY"
   "dpurgesw%2 %0, %1"
   [(set_attr "type" "cache")
    (set_attr "issue" "lsu2_memw")]
@@ -704,7 +704,7 @@
             (match_operand:DI 1 "register_operand" "r")
             (match_operand 2 "" "")] UNSPEC_DFLUSHSW)
    (clobber (mem:BLK (scratch)))]
-  ""
+  "HAVE_LVX_CACHE_SETWAY"
   "dflushsw%2 %0, %1"
   [(set_attr "type" "cache")
    (set_attr "issue" "lsu2_memw")]

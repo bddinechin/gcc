@@ -569,9 +569,6 @@ LVX_BUILTIN_DIRECT   (dinvall, VOID_FTYPE_CVPTR,, true) // Memory
 LVX_BUILTIN_DIRECT   (dpurgel, VOID_FTYPE_CVPTR,, true) // Memory
 LVX_BUILTIN_DIRECT   (dflushl, VOID_FTYPE_CVPTR,, true) // Memory
 LVX_BUILTIN_DIRECT   (i1invals, VOID_FTYPE_CVPTR,, true) // Memory
-LVX_BUILTIN_DIRECT   (dinvalsw, VOID_FTYPE_UINT64_UINT64_CACHELEV,, true) // Memory
-LVX_BUILTIN_DIRECT   (dpurgesw, VOID_FTYPE_UINT64_UINT64_CACHELEV,, true) // Memory
-LVX_BUILTIN_DIRECT   (dflushsw, VOID_FTYPE_UINT64_UINT64_CACHELEV,, true) // Memory
 LVX_BUILTIN_INDIRECT (fence, VOID_FTYPE, ACCESSES, true) // Memory
 LVX_BUILTIN_INDIRECT (ready, BOOL_FTYPE,_, true) // Memory
 

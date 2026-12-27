@@ -44,6 +44,13 @@ enum lvx_arch_type
 
 #define HAVE_LVX_MULT_M2x2_SF_M2x2_SF_M2x2_SF (0) // fmm222w -- removed from the ISA
 
+/* dinvalsw, dpurgesw, dflushsw -- the SET/WAY cache operations, removed from
+   the ISA (lvx-mds 16956f1) together with LSU_FXSW, the Format that existed
+   solely for them.  The BY-LINE operations are untouched and still in the ISA:
+   dinvall, dpurgel, dflushl, d1inval, dtouchl and i1invals, which take a cache
+   address rather than a set and a way.  */
+#define HAVE_LVX_CACHE_SETWAY (0)
+
 #define HAVE_LVX_EXT_COPY_V1OI (1)
 #define HAVE_LVX_EXT_COPY_V2OI (0) // xcopyx -- removed from the ISA
 #define HAVE_LVX_EXT_COPY_V4OI (0) // xcopyv -- removed from the ISA
