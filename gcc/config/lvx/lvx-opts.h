@@ -46,9 +46,11 @@ enum lvx_arch_type
 
 /* dinvalsw, dpurgesw, dflushsw -- the SET/WAY cache operations, removed from
    the ISA (lvx-mds 16956f1) together with LSU_FXSW, the Format that existed
-   solely for them.  The BY-LINE operations are untouched and still in the ISA:
-   dinvall, dpurgel, dflushl, d1inval, dtouchl and i1invals, which take a cache
-   address rather than a set and a way.  */
+   solely for them.  What went is addressing by set and WAY INDEX, which is a
+   sharper line than "everything but by-line": dinvall, dpurgel, dflushl,
+   d1inval, dtouchl, i1inval and i1invals are all untouched, and i1invals still
+   acts on a whole SET -- named by an effective address rather than by an
+   index.  */
 #define HAVE_LVX_CACHE_SETWAY (0)
 
 #define HAVE_LVX_EXT_COPY_V1OI (1)
