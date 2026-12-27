@@ -9382,8 +9382,16 @@ lvx_sched_reorder2 (FILE *, int, rtx_insn **ready, int *nreadyp, int)
 #undef TARGET_SCHED_REORDER2
 #define TARGET_SCHED_REORDER2 lvx_sched_reorder2
 
-/* Implements TARGET_SCHED_DEPENDENCIES_EVALUATION_HOOK.
-   If SCHED_VERBOSE is high enough, dumps dependencies information.
+/* The DUMP half of TARGET_SCHED_DEPENDENCIES_EVALUATION_HOOK, called from
+   lvx_dependencies_evaluation_hook below -- which is the hook, and whose
+   other half prices the meld anchors' dependences.  Not bound on its own:
+   it was, by a second #define further down than the one that names the
+   pricing hook, and the last definition before TARGET_INITIALIZER is the
+   one that counts -- so from 2026-12-24 to 2026-12-27 the meld pricing
+   never ran, every dependence leaving an anchor kept the ghost's latency of
+   zero, and -mlms-drain-dangles measured cycle-identical to its absence on
+   all 302 rows of TSVC2.  If SCHED_VERBOSE is high enough, dumps
+   dependencies information.
 
    It does not pin a modulo-scheduled kernel in place with cost-0 ANTI
    dependences: LMS has no need of that -- its kernel schedule already
@@ -9403,11 +9411,6 @@ lvx_sched_dependencies_evaluation_hook (rtx_insn *head, rtx_insn *tail)
   for (; insn != next_tail; insn = next_nonnote_insn (insn))
     lvx_dependencies_fprint (sched_dump, insn);
 }
-
-#undef TARGET_SCHED_DEPENDENCIES_EVALUATION_HOOK
-#define TARGET_SCHED_DEPENDENCIES_EVALUATION_HOOK                              \
-  lvx_sched_dependencies_evaluation_hook
-
 
 /* If INSN carries a MASKS/MASKM lane-masking prefix -- a
    `(use (unspec [mask lanetodo] UNSPEC_MASKS|UNSPEC_MASKM))' inside its
@@ -12953,6 +12956,7 @@ lvx_check_doloop_discoverable (void)
 static void
 lvx_dependencies_evaluation_hook (rtx_insn *head, rtx_insn *tail)
 {
+  lvx_sched_dependencies_evaluation_hook (head, tail);
   lvx_meld_price_dependences (head, tail);
 }
 
