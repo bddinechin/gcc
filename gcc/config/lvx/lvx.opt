@@ -295,6 +295,10 @@ mlms-oriented-sharing
 Target Var(lms_oriented_sharing) Init(0) Optimization
 Claim the definition cycle of a live range only where the ORDER requires it: where some other range's last read in that cycle is later than the definition in the plan's own walk order (date, iteration, body position), so that letting the two share a register would orient a linearisation edge backwards.  Two such sharings in one cycle are the exchange the emission cannot sequentialise and the loop is declined for.  The narrow form of the blanket claim, which claims every definition cycle and cost 7% more emitted instructions as a default; this claims only the ranges that need it.  Off by default while it is measured; see docs/lms-exchange-problem.md.
 
+mlms-rename-gate
+Target Var(lms_rename_gate) Init(1) Optimization
+Refuse to pipeline a loop whose renaming verification left names unassigned (the dump's `classocc BAD ... unass=N').  On by default, and CONTAINMENT RATHER THAN A FIX: the verification is over the census live-range set, which emission does not use, so four of the five loops it refuses on tsvc.c emit correct code -- but one of them is s122, which returns a wrong checksum at plain -O3 with the gate off.  -mno-lms-rename-gate is how that wrong code is reproduced while the real cause is hunted; it is not a performance option.
+
 mlms-kernel-copy
 Target Var(lms_kernel_copy) Init(1) Optimization
 Move a loop-carried live-out value out of its architected register: the recurrence runs in a spare hard register initialised in the preheader, and each iteration the architected register is written by a duplicate of the defining instruction (same sources, ready in the same cycle) where that costs no more than a copy, by a copy otherwise.  The exit-to-definition control arc, which pins the recurrence to the exit branch, moves onto the copy, where the live-out split drops it.  Applied only where RecMII exceeds ResMII and such an arc is on the critical circuit, and rolled back unless the lower bound improves; costs one TINY slot per iteration and a spare register.  On by default; -mno-lms-kernel-copy keeps the recurrence in its register.

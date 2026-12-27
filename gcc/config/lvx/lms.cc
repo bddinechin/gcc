@@ -3011,7 +3011,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		  iwhy = hol ? "a tie joins two live ranges of one register"
 			       " around a third"
 			     : "an operand belongs to no live range";
-		else if (cgunass > 0)
+		else if (cgunass > 0 && lms_rename_gate)
 		  /* THE COMPILER'S OWN VERIFICATION SAID NO.  lms_verify_rename
 		     rebuilds the occupancy from the schedule and the assigned
 		     stacks and asks whether any register is held by two values
@@ -3054,7 +3054,11 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		     the capacity invariant, every degree divides kunroll,
 		     every name is assigned and the occupancy verifies.  The
 		     wrong code is elsewhere and this gate does not touch its
-		     cause.  */
+		     cause.
+
+		     UNDER A SWITCH, because a containment gate with no way off
+		     is a gate nobody can study: -mno-lms-rename-gate is how
+		     the wrong code is reproduced.  */
 		  iwhy = "the renaming verification failed";
 		else if (!cok)
 		  iwhy = "the live ranges do not colour";
