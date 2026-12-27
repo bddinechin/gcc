@@ -2329,7 +2329,6 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
   auto &rnok = ctx.rnok;
   auto &liveout = ctx.liveout;
   auto &cgocc = ctx.cgocc;
-  auto &cgunass = ctx.cgunass;
   auto &adok = ctx.adok;
   auto &xlcap = ctx.xlcap;
   auto &dem = ctx.dem;
@@ -3011,55 +3010,25 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		  iwhy = hol ? "a tie joins two live ranges of one register"
 			       " around a third"
 			     : "an operand belongs to no live range";
-		else if (cgunass > 0 && lms_rename_gate)
-		  /* THE COMPILER'S OWN VERIFICATION SAID NO.  lms_verify_rename
-		     rebuilds the occupancy from the schedule and the assigned
-		     stacks and asks whether any register is held by two values
-		     at once, or left unassigned; its verdict was computed,
-		     dumped as `classocc BAD', stored in site.classocc_ok --
-		     and read by nothing, so the loop was pipelined anyway.
+		/* THERE IS NO REFUSAL HERE ANY MORE, and the note is kept
+		   because the gate that stood here was wrong in an
+		   instructive way.  d4bbac221ab refused a loop whose renaming
+		   verification left names unassigned (`classocc BAD ...
+		   unass=N'), as containment for TSVC's s122; 73a8f6b3d57
+		   narrowed it to `unass' alone.  It was never pointing at the
+		   defect.  `unass' on that loop is the CENSUS colouring
+		   running out of registers -- it is handed avail=32 while the
+		   codegen colouring gets 41, ten of them lent by the borrow
+		   area, and lms_colour has no borrow retry -- which is why
+		   four of the five loops it refused on tsvc.c emitted correct
+		   code.  The real cause was the live-range span (see
+		   lms_set_lrange_dates), and with it fixed this gate cost 5
+		   pipelines on tsvc.c and bought nothing.
 
-		     TSVC's s122 is what that costs: 11 of 24 anodes
-		     unassigned, `rename BAD unassigned=41', a pipeline
-		     emitted, and the wrong checksum at plain -O3.  The defect
-		     was invisible while -O3 implied -funroll-loops, which
-		     changes the loop enough to hide it.
-
-		     ON `unass' ALONE, NOT ON THE WHOLE VERDICT.  cgocc folds
-		     conflicts together with unassigned names, and CONFLICTS
-		     ARE ALREADY CHECKED on the colouring emission actually
-		     uses: lms_verify_lr_antidep rebuilds the same occupancy
-		     over cglr and gates through `aok'.  Refusing on the whole
-		     verdict therefore re-refuses what the real model has
-		     already cleared: the two colourings are of DIFFERENT
-		     live-range sets -- the census one over values, the codegen
-		     one over cglr with the copy propagation and exit-liveness
-		     the census set lacks -- so a conflict in the census
-		     colouring says nothing about the emitted code.  Gating on
-		     the whole verdict cost 34 pipelines on tsvc.c to fix one
-		     bug; gating on `unass' costs 4.
-
-		     (NOT borrowing: an earlier revision of this comment blamed
-		     the census colouring for being unable to borrow.  It can --
-		     lms_borrow_livethrough resolves to lms_pipeline at -O3 and
-		     ten loops on tsvc.c take loans.  The difference is the
-		     live-range set, not the register pool.)
-
-		     CONSERVATIVE STILL, AND KNOWN TO BE.  s122's breakdown is
-		     `conf=0 ... unass=41', which is the field that singles it
-		     out; four other loops carry unassigned names and emit
-		     correct answers, so this refuses them too.  Containment
-		     while the real defect is found -- and the defect is NOT
-		     here: every renamed CODEGEN range on s122's loop satisfies
-		     the capacity invariant, every degree divides kunroll,
-		     every name is assigned and the occupancy verifies.  The
-		     wrong code is elsewhere and this gate does not touch its
-		     cause.
-
-		     UNDER A SWITCH, because a containment gate with no way off
-		     is a gate nobody can study: -mno-lms-rename-gate is how
-		     the wrong code is reproduced.  */
-		  iwhy = "the renaming verification failed";
+		   The verification itself STAYS: it still runs and still
+		   dumps, which is how the discrepancy between the two
+		   colourings is visible at all.  What went is reading its
+		   verdict as a refusal.  */
 		else if (!cok)
 		  iwhy = "the live ranges do not colour";
 		else if (!lok)
