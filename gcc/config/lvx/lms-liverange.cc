@@ -2566,6 +2566,19 @@ bool lms_wide_inside_on = true;
 
 int lms_wide_inside_releases;
 
+/* THE COMPOSITE IS A RELAXATION TOO, and it is the newest of them.  It looks
+   like a pure structural tidy -- the same references, partitioned better --
+   but the arc rules READ the partition: lms_antidep_real_p compares the two
+   references' live-range ROOTS, and the GRAPH asks it, so composing changes
+   which anti-dependences are dropped and therefore the schedule.  Measured on
+   tsvc.c: 100 more arcs dropped and the sum of RecMII down 38.  A loop that
+   fails while it is in effect is therefore analysed again without it, like
+   every other relaxation, or the composite could cost a pipeline it cannot
+   give back.  */
+bool lms_composite_on = true;
+
+int lms_composite_uses;
+
 bool lms_retry_wanted;
 
 /* AN INTERVAL NO EMITTABLE MODEL EXISTS AT, SEARCHED PAST.
@@ -2587,7 +2600,8 @@ bool
 lms_relaxed_p (void)
 {
   return ((lms_delayed_war_drop_on && lms_delayed_war_drops > 0)
-	  || (lms_wide_inside_on && lms_wide_inside_releases > 0));
+	  || (lms_wide_inside_on && lms_wide_inside_releases > 0)
+	  || (lms_composite_on && lms_composite_uses > 0));
 }
 
 /* THE COMPOSITE SPANS: a wide value assembled from narrower writes.
@@ -2682,7 +2696,7 @@ lms_find_composites (const auto_vec<rtx_insn *> &seq)
 
   lms_comp_at.truncate (0);
   lms_comp_found = lms_comp_abort = lms_comp_opened = 0;
-  if (!lms_composite)
+  if (!lms_composite || !lms_composite_on)
     return;
 
   /* The candidate spans, smallest first: a pair composes before the quad that
@@ -3359,6 +3373,11 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	    {
 	      e.offset = (int) (r - cbase);
 	      lms_comp_opened++;
+	      /* Per LOOP, for the retry: the per-walk counter above is reset
+		 by every analysis of the loop, and the question the
+		 relaxation asks is whether composing changed anything at
+		 all.  */
+	      lms_composite_uses++;
 	      if (dump_file && lms_probe)
 		lms_dump (";; lvx cms:   COMPOSITE body %u slot %d r%u+%d"
 			      " opens r%u+%d\n", i, e.slot, r, nr, cbase,

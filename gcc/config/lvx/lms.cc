@@ -4523,9 +4523,22 @@ lms_pipeline_loops (void)
 			cfeas ? "feasible" : cwhy);
 	  lms_delayed_war_drops = 0;
 	  lms_wide_inside_releases = 0;
+	  lms_composite_uses = 0;
 	  lms_retry_wanted = false;
 	  lms_pipeline_loop_floored (loop, body);
 	  /* Retry with the relaxations withdrawn, newest first.  */
+	  if (lms_retry_wanted && lms_composite_uses > 0)
+	    {
+	      lms_dump (";; lvx cms: fn=%s loop %d retry without the %d"
+			    " composite range(s)\n",
+			    current_function_name (), loop->num,
+			    lms_composite_uses);
+	      lms_composite_on = false;
+	      lms_delayed_war_drops = 0;
+	      lms_wide_inside_releases = 0;
+	      lms_retry_wanted = false;
+	      lms_pipeline_loop_floored (loop, body);
+	    }
 	  if (lms_retry_wanted && lms_wide_inside_releases > 0)
 	    {
 	      lms_dump (";; lvx cms: fn=%s loop %d retry holding the %d"
@@ -4533,6 +4546,7 @@ lms_pipeline_loops (void)
 			    current_function_name (), loop->num,
 			    lms_wide_inside_releases);
 	      lms_wide_inside_on = false;
+	      lms_composite_on = false;	/* a newer one stays withdrawn */
 	      lms_delayed_war_drops = 0;
 	      lms_retry_wanted = false;
 	      lms_pipeline_loop_floored (loop, body);
@@ -4545,10 +4559,12 @@ lms_pipeline_loops (void)
 			    lms_delayed_war_drops);
 	      lms_delayed_war_drop_on = false;
 	      lms_wide_inside_on = false;
+	      lms_composite_on = false;
 	      lms_pipeline_loop_floored (loop, body);
 	    }
 	  lms_delayed_war_drop_on = true;
 	  lms_wide_inside_on = true;
+	  lms_composite_on = true;
 	}
 
       free (body);
