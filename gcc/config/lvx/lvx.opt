@@ -93,6 +93,10 @@ Target Var(lvx_regrename_inner_loops_p) Init(1) Optimization
 Rename registers through inner superblock loops before EBB scheduling, so successive definitions use different registers.
 
 
+mlms-composite
+Target Var(lms_composite) Init(0) Optimization
+Where a set of whole-register writes exactly tiles an aligned tuple span that some reference names as a whole, open ONE live range of the full span at the first of them and let the rest attach as partial definitions at their offsets, instead of opening a range per write and re-rooting them when a containing reference arrives.  The composite is then a renaming unit by construction rather than by repair, which removes re-rooting's refusals and generalises to a quad assembled from pairs.  Adds no reference and moves none, so it cannot change any lifetime; a composite that will not colour is dissolved back to its parts.  See docs/lms-composite-virtual-definition.md.
+
 mlms-carve
 Target Var(lms_carve) Init(0) Optimization
 

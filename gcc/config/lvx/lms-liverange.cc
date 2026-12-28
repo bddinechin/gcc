@@ -2590,6 +2590,249 @@ lms_relaxed_p (void)
 	  || (lms_wide_inside_on && lms_wide_inside_releases > 0));
 }
 
+/* THE COMPOSITE SPANS: a wide value assembled from narrower writes.
+
+   Post-RA a 128-bit value need not be written by one instruction -- two
+   `copyd' can fill the halves of a pair, four can fill a quad -- and the walk
+   keys every reference on its BASE register, so each write opens a range of
+   its own and a later reference to the whole span finds only the first of
+   them.  Today that is repaired when the containing reference arrives
+   (lms_lrange_reroot): the open part is re-keyed at the wider span and its
+   siblings absorbed.  The repair refuses where it cannot re-key -- a piece
+   already in a union, an earlier generation still claiming part of the span
+   (`clash') -- and each refusal holds the range.
+
+   THE CONSTRUCTIVE FORM, which this is.  Recognise the tiling BEFORE the
+   walk, and let the first contributing write open ONE range of the whole
+   span; the rest then meet an open range that contains them and attach as
+   PARTIAL DEFINITIONS at their offsets, which is a path the walk already has
+   and which holds nothing.  The composite is a renaming unit by construction
+   rather than by repair.
+
+   WHAT IT DOES NOT DO.  It adds no reference and moves none, so it cannot
+   change any range's dates: FIRST_DATE is still the minimum over the actual
+   definitions and LAST_DATE the maximum over the actual references.  The
+   analysis is syntactic -- which writes cover which words, in program order --
+   so it reads neither the schedule nor the colouring, and it leaves the
+   dependence graph alone: the arcs a contributor keeps are the arcs it keeps
+   today.  A composite that then fails to colour is DISSOLVED back to its
+   parts, which is exactly the outcome a re-rooting refusal gives, so the
+   technique wins or ties and cannot regress.
+
+   THE FOUR CONDITIONS, from docs/lms-composite-virtual-definition.md section
+   2.2, over the window between the first contributor and the last:
+
+     1. COMPLETE TILING.  The contributors cover every word of the span, with
+	no overlap.  A word left unwritten is not a new composite value, it is
+	an old value partly overwritten -- and the write that leaves it is a
+	partial definition in the sense the walk already holds for.
+     2. NO INTERVENING READ of a word the group has not yet written.  Such a
+	read takes the PREVIOUS generation of that word, and the composite
+	would capture it into this one.
+     3. NO INTERVENING FOREIGN WRITE to a covered word, which would start a
+	different generation.
+     4. ALIGNED SPAN.  `base mod width == 0', which on LVX is architectural
+	and is what makes spans a laminar family.
+
+   WHICH SPANS ARE CANDIDATES.  Only a span some reference in the body names
+   as a whole.  A set of writes that merely happens to tile an aligned range
+   of registers is not a value: fusing them would cost an aligned tuple where
+   independent ranges could take independent registers, for nothing.  That is
+   a profitability rule and not a soundness one -- a composite with only
+   narrow references is perfectly well formed -- but it is the right default,
+   and the same signal re-rooting already uses.  */
+
+struct lms_composite_at
+{
+  unsigned insn;		/* body index of the FIRST contributing write */
+  int slot;			/* its operand slot */
+  unsigned base;		/* the span it heads */
+  int nregs;
+};
+
+/* Filled per walk by lms_find_composites, read by the definition path.  */
+static auto_vec<lms_composite_at> lms_comp_at;
+
+/* Composites recognised, groups abandoned for one of conditions 2-3, and
+   composites the walk actually opened (a recognised one whose first
+   contributor turns out to be an interior write of an already-open range is
+   left alone).  */
+static int lms_comp_found, lms_comp_abort, lms_comp_opened;
+
+/* The span of one reference, as the walk computes it: the REG as written,
+   not the df_ref, so that a tuple is one reference of N words rather than N.  */
+
+static void
+lms_ref_span (df_ref ref, unsigned *rlo, int *rn, int *slot, rtx_insn *insn)
+{
+  rtx *loc = DF_REF_LOC (ref);
+  rtx reg = (loc && *loc && REG_P (*loc)) ? *loc : DF_REF_REG (ref);
+
+  *rn = (reg && REG_P (reg)) ? REG_NREGS (reg) : 1;
+  *rlo = (reg && REG_P (reg)) ? REGNO (reg) : DF_REF_REGNO (ref);
+  if (slot)
+    *slot = lms_reg_index (PATTERN (insn), DF_REF_LOC (ref));
+}
+
+static void
+lms_find_composites (const auto_vec<rtx_insn *> &seq)
+{
+  auto_vec<unsigned> sbase;
+  auto_vec<int> sregs;
+
+  lms_comp_at.truncate (0);
+  lms_comp_found = lms_comp_abort = lms_comp_opened = 0;
+  if (!lms_composite)
+    return;
+
+  /* The candidate spans, smallest first: a pair composes before the quad that
+     contains it, which is the bottom-up order of the span tree and keeps the
+     composite the smallest one that explains the tiling.  */
+  for (int want = 2; want <= 4; want <<= 1)
+    for (unsigned i = 0; i < seq.length (); i++)
+      {
+	df_ref ref;
+
+	if (!NONDEBUG_INSN_P (seq[i]))
+	  continue;
+	FOR_EACH_INSN_DEF (ref, seq[i])
+	  {
+	    unsigned r; int nr;
+	    lms_ref_span (ref, &r, &nr, NULL, seq[i]);
+	    if (nr != want || r % (unsigned) nr != 0
+		|| r + nr > FIRST_PSEUDO_REGISTER)
+	      continue;
+	    {
+	      bool seen = false;
+	      for (unsigned q = 0; q < sbase.length (); q++)
+		if (sbase[q] == r && sregs[q] == nr)
+		  seen = true;
+	      if (!seen)
+		sbase.safe_push (r), sregs.safe_push (nr);
+	    }
+	  }
+	FOR_EACH_INSN_USE (ref, seq[i])
+	  {
+	    unsigned r; int nr;
+	    lms_ref_span (ref, &r, &nr, NULL, seq[i]);
+	    if (nr != want || r % (unsigned) nr != 0
+		|| r + nr > FIRST_PSEUDO_REGISTER)
+	      continue;
+	    {
+	      bool seen = false;
+	      for (unsigned q = 0; q < sbase.length (); q++)
+		if (sbase[q] == r && sregs[q] == nr)
+		  seen = true;
+	      if (!seen)
+		sbase.safe_push (r), sregs.safe_push (nr);
+	    }
+	  }
+      }
+
+  for (unsigned sx = 0; sx < sbase.length (); sx++)
+    {
+      unsigned b = sbase[sx];
+      int n = sregs[sx];
+      unsigned full = (1u << n) - 1;
+      unsigned written = 0;
+      auto_vec<lms_composite_at> group;
+
+      for (unsigned i = 0; i < seq.length (); i++)
+	{
+	  df_ref ref;
+	  bool reset = false;
+
+	  if (!NONDEBUG_INSN_P (seq[i]))
+	    continue;
+
+	  /* CONDITION 2, and the uses come first because an insn reads before
+	     it writes: a read of a word this group has not written yet is a
+	     read of the previous generation.  */
+	  if (!group.is_empty ())
+	    FOR_EACH_INSN_USE (ref, seq[i])
+	      {
+		unsigned ulo; int un;
+
+		lms_ref_span (ref, &ulo, &un, NULL, seq[i]);
+		if (ulo + un <= b || ulo >= b + (unsigned) n)
+		  continue;
+		for (unsigned w = MAX (ulo, b);
+		     w < MIN (ulo + (unsigned) un, b + (unsigned) n); w++)
+		  if (!(written & (1u << (w - b))))
+		    { reset = true; break; }
+		if (reset)
+		  break;
+	      }
+	  if (reset)
+	    {
+	      lms_comp_abort++;
+	      group.truncate (0), written = 0;
+	    }
+
+	  FOR_EACH_INSN_DEF (ref, seq[i])
+	    {
+	      unsigned dlo; int dn, slot;
+	      unsigned mask;
+
+	      lms_ref_span (ref, &dlo, &dn, &slot, seq[i]);
+	      if (dlo + dn <= b || dlo >= b + (unsigned) n)
+		continue;
+	      /* Not a contributor: the whole span at once, something wider or
+		 straddling, a write that does not fully define what it names
+		 (condition 1's other half), or an operand the walk cannot
+		 key.  Any of them ends the group -- condition 3.  */
+	      if (dlo < b || dlo + dn > b + (unsigned) n
+		  || (dlo == b && dn == n)
+		  || (DF_REF_FLAGS (ref) & DF_REF_PARTIAL) != 0
+		  || GET_CODE (PATTERN (seq[i])) == COND_EXEC
+		  || slot < 0)
+		{
+		  if (!group.is_empty ())
+		    lms_comp_abort++;
+		  group.truncate (0), written = 0;
+		  continue;
+		}
+	      mask = ((1u << dn) - 1) << (dlo - b);
+	      if (written & mask)	/* a word written twice: a new generation */
+		group.truncate (0), written = 0;
+	      {
+		lms_composite_at c = { i, slot, b, n };
+		group.safe_push (c);
+	      }
+	      written |= mask;
+	      if (written == full && group.length () > 1)
+		{
+		  /* Complete.  The FIRST contributor opens the span; the rest
+		     meet it open and attach at their offsets.  */
+		  lms_comp_at.safe_push (group[0]);
+		  lms_comp_found++;
+		  group.truncate (0), written = 0;
+		}
+	      else if (written == full)
+		group.truncate (0), written = 0;
+	    }
+	}
+    }
+
+}
+
+/* The composite SPAN that this definition heads, or false.  */
+
+static bool
+lms_composite_head (unsigned i, int slot, unsigned *base, int *nregs)
+{
+  if (!lms_composite || slot < 0)
+    return false;
+  for (unsigned z = 0; z < lms_comp_at.length (); z++)
+    if (lms_comp_at[z].insn == i && lms_comp_at[z].slot == slot)
+      {
+	*base = lms_comp_at[z].base;
+	*nregs = lms_comp_at[z].nregs;
+	return true;
+      }
+  return false;
+}
+
 void
 lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		       auto_vec<lms_lrange_part *> &lr, int *ntie_out,
@@ -2630,6 +2873,11 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	if (DF_REF_REGNO (ref) < FIRST_PSEUDO_REGISTER)
 	  bitmap_set_bit (touched, DF_REF_REGNO (ref));
     }
+
+  /* The composites, recognised before the walk so that the first contributing
+     write can open the whole span.  Syntactic, and read by the definition
+     path alone.  */
+  lms_find_composites (seq);
 
   if (lms_carve)
     lms_carve_build (seq, lr, pre_xlive, prop, touched, &nreroot_local,
@@ -3099,9 +3347,27 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		}
 	    }
 
+	  /* THE FIRST CONTRIBUTOR OF A COMPOSITE OPENS THE WHOLE SPAN, so the
+	     writes that complete it meet an open range that contains them and
+	     attach as partial definitions at their offsets, above.  The
+	     effect keeps its own width and takes its offset from the span's
+	     base, exactly as a sub-span write entered later does.  */
+	  unsigned cbase = r;
+	  int cregs = nr;
+
+	  if (lms_composite_head (i, e.slot, &cbase, &cregs))
+	    {
+	      e.offset = (int) (r - cbase);
+	      lms_comp_opened++;
+	      if (dump_file && lms_probe)
+		lms_dump (";; lvx cms:   COMPOSITE body %u slot %d r%u+%d"
+			      " opens r%u+%d\n", i, e.slot, r, nr, cbase,
+			      cregs);
+	    }
+
 	  lms_lrange_part *n = new lms_lrange_part ();
-	  n->regno = r;
-	  n->nregs = nr;
+	  n->regno = cbase;
+	  n->nregs = cregs;
 	  n->use_first = false;
 	  n->exit_live = false;
 	  n->renamed = false;
@@ -3133,11 +3399,15 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		  lms_lrange_union (lr, n, lr[open[r]]);
 		  break;
 		}
-	  open[r] = (int) lr.length () - 1;
-	  for (int w = 1; w < nr && r + w < FIRST_PSEUDO_REGISTER; w++)
-	    open[r + w] = open[r];
+	  for (int w = 0; w < cregs && cbase + w < FIRST_PSEUDO_REGISTER; w++)
+	    open[cbase + w] = (int) lr.length () - 1;
 	}
     }
+
+  if (lms_composite && dump_file && lms_probe
+      && (lms_comp_found || lms_comp_abort))
+    lms_dump (";; lvx cms:   COMPOSITE found=%d opened=%d abandoned=%d\n",
+		  lms_comp_found, lms_comp_opened, lms_comp_abort);
 
   /* THE CYCLIC NORMALISATION.  A register read before it is written in the
      body is reading the value the LAST definition of that register produced
