@@ -3201,6 +3201,29 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 			    " slots=%u\n", current_function_name (),
 			    loop->num, emitted ? "built" : iwhy, nemit,
 			    plslots.length ());
+	      /* A LOOP REFUSED HERE WHILE A RELAXATION WAS IN EFFECT IS ONE
+		 TO ANALYSE AGAIN WITHOUT IT.  The rule is that a relaxation
+		 can only help a loop, never cost it one, and the two sites
+		 that asked for a retry -- the ladder exhausting, and the
+		 safelen check -- do not cover the refusal chain, although
+		 every refusal in it is taken BEFORE the CFG is touched and
+		 is therefore as recoverable as those two.
+		 Measured: zlib's `build_tree' loop 2 lost its pipeline to
+		 `a dropped anti-dependence is not separated' under the
+		 composite relaxation, which is exactly a commitment made on
+		 one partition and checked against another, and exactly what
+		 withdrawing the relaxation repairs.
+
+		 SCOPED TO THE COMPOSITE, deliberately.  Asking
+		 `lms_relaxed_p' here instead reads better and is a different
+		 change: it gives the delayed-WAR drop and the wide-inside
+		 release a retry they have never had, which moves loops that
+		 have no composite in them at all -- measured, it moved the
+		 baseline of turbopfor's v8.c and fp.c, nine loops on v8.c
+		 alone.  That may well be an improvement and it is not this
+		 one; it needs its own measurement.  */
+	      if (!emitted && lms_composite_on && lms_composite_uses > 0)
+		lms_retry_wanted = true;
 	    }
 
 	}
