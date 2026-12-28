@@ -94,8 +94,8 @@ Rename registers through inner superblock loops before EBB scheduling, so succes
 
 
 mlms-composite
-Target Var(lms_composite) Init(0) Optimization
-Where a set of whole-register writes exactly tiles an aligned tuple span that some reference names as a whole, open ONE live range of the full span at the first of them and let the rest attach as partial definitions at their offsets, instead of opening a range per write and re-rooting them when a containing reference arrives.  The composite is then a renaming unit by construction rather than by repair, which removes re-rooting's refusals and generalises to a quad assembled from pairs.  Adds no reference and moves none, so it cannot change any lifetime; a composite that will not colour is dissolved back to its parts.  See docs/lms-composite-virtual-definition.md.
+Target Var(lms_composite) Init(1) Optimization
+Where a set of whole-register writes exactly tiles an aligned tuple span that some reference names as a whole, open ONE live range of the full span at the first of them and let the rest attach as partial definitions at their offsets, instead of opening a range per write and re-rooting them when a containing reference arrives.  The composite is then a renaming unit by construction rather than by repair, and it REPLACES re-rooting, which repaired the same shape when a containing reference arrived and refused where it could not re-key.  On by default since 2026-12-28: it is a relaxation, so a loop it costs is analysed again without it, and measured over five suites it moves four loops and every one for the better (turbopfor II 37->15, 42->18, 21->15).  See docs/lms-composite-virtual-definition.md.
 
 mlms-carve
 Target Var(lms_carve) Init(0) Optimization

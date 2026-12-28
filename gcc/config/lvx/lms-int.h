@@ -1048,9 +1048,8 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		       int *nunit_out, int *nheld_out, int *nwiden_out = NULL,
 		       const auto_vec<HARD_REG_SET> *pre_xlive = NULL,
 		       const auto_vec<lms_prop> *prop = NULL,
-		       int *nreroot_out = NULL, int *nstraddle_out = NULL,
-		       int *nungrown_out = NULL, int *nclash_out = NULL,
-		       int *nxlive_out = NULL, int *nunfit_out = NULL);
+		       int *ncarveroot_out = NULL, int *ncarvedefer_out = NULL,
+		       int *ncarvemerge_out = NULL, int *ncarvewrap_out = NULL);
 
 void
 lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,

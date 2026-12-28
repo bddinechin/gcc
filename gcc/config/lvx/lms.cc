@@ -2136,8 +2136,7 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
     int nrange = 0, lrorph = 0, lrdup = 0, lrnoloc = 0, lrhole = 0;
     int lrmaxp2 = 0, lruf = 0, lrxl = 0;
     int lrtie = 0, lrunit = 0, lrheld = 0, lrwiden = 0;
-    int lrreroot = 0, lrstraddle = 0, lrungrown = 0, lrclash = 0;
-    int lrxlive = 0, lrunfit = 0;
+    int lrcarveroot = 0, lrcarvedefer = 0, lrcarvemerge = 0, lrcarvewrap = 0;
 
     int nwar = 0, nwaw = 0, nlo = 0, nlotight = 0;
     for (unsigned a = 0; a < arcs.length (); a++)
@@ -2164,8 +2163,8 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
     /* The same record for every set built here, or two of them would describe
        different programs.  */
     lms_build_lranges (seq, lr, &lrtie, &lrunit, &lrheld, &lrwiden,
-			   NULL, &prop, &lrreroot, &lrstraddle, &lrungrown,
-			   &lrclash, &lrxlive, &lrunfit);
+			   NULL, &prop, &lrcarveroot, &lrcarvedefer,
+			   &lrcarvemerge, &lrcarvewrap);
     lms_set_lrange_dates (seq, lr, sigma, found, liveout);
     bool lrok = lms_verify_lranges (seq, lr, &nrange, &lrorph, &lrdup,
 					&lrnoloc, &lrhole);
@@ -2204,8 +2203,7 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
     lms_dump (";; lvx cms: fn=%s loop %d lranges %s n=%d orphan=%d"
 		  " dup=%d noloc=%d overlap=%d maxp2=%d usefirst=%d"
 		  " exitlive=%d tie=%d units=%d held=%d widen=%d"
-		  " reroot=%d straddle=%d ungrown=%d rrclash=%d"
-		  " rrxlive=%d rrunfit=%d"
+		  " carveroot=%d carvedefer=%d carvemerge=%d carvewrap=%d"
 		  " nwar=%d nwaw=%d"
 		  " nlo=%d/%d"
 		  " adropped=%d akunres=%d akone=%d akpartial=%d akdelayed=%d akkeep=%d narcs=%u"
@@ -2213,8 +2211,8 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
 		  current_function_name (), loop->num,
 		  lrok && lrovl == 0 ? "ok" : "BAD",
 		  nrange, lrorph, lrdup, lrnoloc, lrovl, lrmaxp2, lruf, lrxl,
-		  lrtie, lrunit, lrheld, lrwiden, lrreroot, lrstraddle,
-		  lrungrown, lrclash, lrxlive, lrunfit,
+		  lrtie, lrunit, lrheld, lrwiden, lrcarveroot, lrcarvedefer,
+		  lrcarvemerge, lrcarvewrap,
 		  nwar, nwaw, nlotight, nlo,
 		  lrdropped[0],
 		  lrdropped[1], lrdropped[2], lrdropped[3], lrdropped[4],
