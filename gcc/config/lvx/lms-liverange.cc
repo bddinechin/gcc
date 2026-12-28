@@ -1491,9 +1491,6 @@ lms_capture_exit_live (const auto_vec<rtx_insn *> &seq,
     }
 }
 
-static lms_lrange_part *
-lms_lrange_use_of (const auto_vec<lms_lrange_part *> &, unsigned, unsigned);
-
 /* A LOOP-INVARIANT RANGE: every reference is a read, so the body never writes
    it and its value comes from outside the loop.  */
 
@@ -2683,7 +2680,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		       int *ncarvedefer_out, int *ncarvemerge_out,
 		       int *ncarvewrap_out)
 {
-  int ntie = 0;
+  int ntie = 0, ntiebad = 0;
   /* References that CONTAIN an already-open range rather than sitting inside
      it -- the one sub-operand shape that is held instead of renamed.
      Counted so that "cannot arise on LVX" is a measurement.  */
@@ -3354,11 +3351,52 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
       {
 	rtx u = recog_data.operand[m];
 	lms_lrange_part *gd, *gu;
+	int dslot, uslot;
 
 	if (!u || !REG_P (u) || REGNO (u) >= FIRST_PSEUDO_REGISTER)
 	  continue;
-	gd = lms_lrange_def_of (lr, i, REGNO (SET_DEST (set)));
-	gu = lms_lrange_use_of (lr, i, REGNO (u));
+	/* BY SLOT, AND BY THE SAME SLOT THE SUBSTITUTION WILL USE.
+
+	   A register number is not a key -- one instruction can mention one
+	   regno for two values, and under carving a class spans a TUPLE, so a
+	   reference inside it has a different base from the class.  Resolving
+	   these two ends any way other than lms_rename_lr_insn_p resolves them
+	   lets the union be built between the wrong pair, or not at all, while
+	   the substitution then sees two ranges: the tie pass and the renaming
+	   must agree BY CONSTRUCTION, which means one lookup.
+
+	   The earlier pair of helpers did not agree.  lms_lrange_def_of tests
+	   span CONTAINMENT and lms_lrange_use_of tested the class's base for
+	   EQUALITY, which is the same test only while a live range is one
+	   register's parts -- true of the incremental scan, false of carving.
+	   tsvc.c's s251 reads its tied accumulator at r2 inside a class based
+	   at r0 spanning four registers, so the use lookup returned null, the
+	   union was never built, and this pass SKIPPED IN SILENCE.  The
+	   substitution then gave the destination r0 and the tied addend r38,
+	   and recog refused the loop -- reported as "a slot's insn refuses the
+	   rename substitution", which names the symptom and not the cause.
+
+	   recog_data.operand_loc[] holds the locations inside the pattern that
+	   lms_reg_index numbers, so the operand index and the slot are joined
+	   by pointer identity, exactly as lms_operand_tied_p joins them.  */
+	dslot = lms_reg_index (PATTERN (seq[i]), recog_data.operand_loc[d]);
+	uslot = lms_reg_index (PATTERN (seq[i]), recog_data.operand_loc[m]);
+	gd = lms_lrange_of (lr, i, dslot, NULL, NULL, NULL);
+	gu = lms_lrange_of (lr, i, uslot, NULL, NULL, NULL);
+	/* REPORTED, NOT SKIPPED.  An end that does not resolve means the tie
+	   cannot be honoured by construction, so the renaming is about to
+	   build an insn recog will reject and the loop will be lost under a
+	   reason that names the substitution rather than this pass.  The
+	   silence is what hid s251 for as long as it existed.  */
+	if (!gd || !gu)
+	  {
+	    if (dump_file && lms_probe)
+	      lms_dump (";; lvx cms:   TIEUNRESOLVED insn=%u dslot=%d"
+			    " uslot=%d d=%d m=%d gd=%d gu=%d\n",
+			    i, dslot, uslot, d, m, gd ? 1 : 0, gu ? 1 : 0);
+	    ntiebad++;
+	    continue;
+	  }
 	if (lms_lrange_union (lr, gd, gu))
 	  ntie++;
       }
@@ -3397,15 +3435,44 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
       if ((int) k == root)
 	continue;
       /* A UNION ACROSS DIFFERENT BASES IS NOT RENAMEABLE.
-	 Each member's effect offsets are relative to ITS OWN regno, so
-	 taking the widest span here would leave the narrower member's
-	 offsets measured from the wrong base and the substitution would
-	 write the wrong register.  Rebasing them is what the out-tree proper
-	 would do; until the case is shown to occur it is held, which is
-	 sound, and NWIDEN-style counting is what would show it.  */
-      if (lr[k]->regno != lr[root]->regno)
+	 Each member's effect offsets are relative to ITS OWN regno, so a
+	 single stack of names cannot serve both: the substitution would read
+	 one member's offsets against the other's base.  Held, which is
+	 sound.
+
+	 BUT THE ROOT'S SPAN IS STILL THE UNION'S SPAN, and taking the widest
+	 member's WIDTH against the ROOT'S OWN BASE is not it.  Joining a part
+	 at r2+2 to one at r0+4 under the r2 root gave r2+4 -- a span reaching
+	 r5, which is neither member's and overlaps whatever lives there.  On
+	 tsvc.c's s251 that is two other live ranges, reported as `lranges BAD
+	 ... overlap=2', and the loop is refused for a malformed partition
+	 rather than for anything about itself.  The span was right only while
+	 every union shared one base, which is the incremental scan's model
+	 again (§6 of docs/lms-liverange-carving.md) and not carving's.
+
+	 So the span is derived from both ends, and when that moves the root's
+	 base DOWN its own effects are re-expressed against the new base --
+	 the one place a stored offset has to be revised, and the reason it is
+	 safe here is that nothing has read an offset yet: this loop runs
+	 before the colouring and before every consumer outside this file.  */
+      if (lr[k]->regno != lr[root]->regno && !lms_rebase_names)
 	lms_set_noname (lr[k], LVX_NONAME_REBASE);
-      lr[root]->nregs = MAX (lr[root]->nregs, lr[k]->nregs);
+      {
+	unsigned lo = MIN (lr[root]->regno, lr[k]->regno);
+	unsigned hi = MAX (lr[root]->regno
+			   + (unsigned) MAX (lr[root]->nregs, 1),
+			   lr[k]->regno + (unsigned) MAX (lr[k]->nregs, 1));
+
+	if (lo != lr[root]->regno)
+	  {
+	    int d = (int) (lr[root]->regno - lo);
+
+	    for (unsigned e = 0; e < lr[root]->effects.length (); e++)
+	      lr[root]->effects[e].offset += d;
+	    lr[root]->regno = lo;
+	  }
+	lr[root]->nregs = (int) (hi - lo);
+      }
       lr[root]->use_first |= lr[k]->use_first;
     }
   for (unsigned k = 0; k < lr.length (); k++)
@@ -3750,6 +3817,8 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
     *ncarvemerge_out = ncarvemerge_local;
   if (ncarvewrap_out)
     *ncarvewrap_out = ncarvewrap_local;
+  if (ntiebad && dump_file && lms_probe)
+    lms_dump (";; lvx cms:   TIE unresolved=%d built=%d\n", ntiebad, ntie);
   if (ntie_out)
     *ntie_out = ntie;
   if (nunit_out || nheld_out)
@@ -6342,7 +6411,15 @@ lms_lrange_of (const auto_vec<lms_lrange_part *> &lr, unsigned insn,
 
 /* The same, by register and side, for the places that have an operand only as
    `the destination of this insn' -- the tie pass reading recog_data.  Keyed on
-   the heading definition, which is unique per range.  */
+   the heading definition, which is unique per range.
+
+   KEPT, where lms_lrange_use_of went with the tie pass that was its only
+   caller: lms-graph.cc's arc builder asks this twice, and there the question
+   really is "the range holding a definition of REGNO at this insn" -- it has
+   a register and a side and no operand position, because the arc joins two
+   references the walk found by register.  Containment is right for that: a
+   definition of r2 inside a class spanning r0+4 belongs to that class.  The
+   tie pass had an operand position all along and now keys on it.  */
 
 /* A RANGE COVERS A SPAN, AND THE ARCS ASK ABOUT ITS COMPONENTS.
 
@@ -6384,34 +6461,6 @@ lms_lrange_def_of (const auto_vec<lms_lrange_part *> &lr, unsigned insn,
 	  return lr[k];
     }
   return NULL;
-}
-
-/* And by register for a READ, where the caller knows the register but not the
-   operand: the range holding a non-definition effect on INSN.  Several reads
-   of one register in one insn are several operands and may be several
-   live ranges, so this answers only where there is exactly one; it returns null
-   rather than a guess otherwise.  */
-
-static lms_lrange_part *
-lms_lrange_use_of (const auto_vec<lms_lrange_part *> &lr, unsigned insn,
-		       unsigned regno)
-{
-  lms_lrange_part *found = NULL;
-
-  for (unsigned k = 0; k < lr.length (); k++)
-    {
-      if (lr[k]->regno != regno)
-	continue;
-      for (unsigned e = 0; e < lr[k]->effects.length (); e++)
-	if (lr[k]->effects[e].insn == insn && !lr[k]->effects[e].is_def)
-	  {
-	    if (found && found != lr[k])
-	      return NULL;
-	    found = lr[k];
-	    break;
-	  }
-    }
-  return found;
 }
 
 /* The register a range's copy for ITERATION lives in.  The one index
