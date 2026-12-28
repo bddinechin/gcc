@@ -1727,28 +1727,6 @@ lms_carve_merge (auto_vec<lms_lrange_part *> &lr, int *gen, int a, int b)
   return a;
 }
 
-/* IS THIS DEFINITION THE SAME OPERAND AS A USE ALREADY ENTERED?  DF reports a
-   read-modify-write operand twice, as a use and as a definition at one
-   location.  It is ONE reference: source and destination are the same register
-   by construction, so a cut here would put the two halves of one operand in two
-   classes and give them two names.  Marks the use's effect as the definition
-   and says so.  */
-
-static bool
-lms_carve_rmw (auto_vec<lms_lrange_part *> &lr, int c, unsigned insn,
-		   int slot)
-{
-  if (c < 0 || slot < 0)
-    return false;
-  for (unsigned q = 0; q < lr[c]->effects.length (); q++)
-    if (lr[c]->effects[q].insn == insn && lr[c]->effects[q].slot == slot)
-      {
-	lr[c]->effects[q].is_def = true;
-	return true;
-      }
-  return false;
-}
-
 /* ------------------------------------------------------------------ *
    CARVE OVER TWO REPLICAS, WITH KILLING DEFINITIONS AS THE ONLY ROOTS.
 
@@ -2071,14 +2049,44 @@ lms_carve_push (auto_vec<lms_lrange_part *> &lr, int c,
   e.offset = 0;				/* derived by lms_carve_finish */
   e.relaxed = cr.relaxed;
   e.regno = cr.regno;
-  /* ONE INDIRECT READ PER CLASS, not one per register: every register of a
-     tuple resolves to the same class, and the per-register enumeration above
-     would otherwise push the same effect once per word.  */
-  if (cr.slot == LMS_SLOT_INDIRECT)
-    for (unsigned q = 0; q < lr[c]->effects.length (); q++)
-      if (lr[c]->effects[q].insn == cr.insn
-	  && lr[c]->effects[q].slot == LMS_SLOT_INDIRECT)
+  /* ONE EFFECT PER OPERAND PER CLASS, and a DEFINITION wins.
+
+     For LMS_SLOT_INDIRECT this is one read per class rather than one per
+     register: every register of a tuple resolves to the same class, and the
+     per-register enumeration of a branch's exit-live set would otherwise push
+     the same effect once per word.
+
+     For a real operand slot it is the READ-MODIFY-WRITE rule.  DF reports
+     such an operand twice, as a use and as a definition at one location, and
+     it is ONE reference: source and destination are the same register by
+     construction.  Two effects would DATE IT TWICE -- the read at its read
+     cycle and the write at its write cycle -- and the range's interval would
+     then cover the latency between them although no value is live across it.
+
+     That is not cosmetic.  tsvc.c's s343 loop 3 reads and writes r5 at body
+     insn 2 and the operand reached scan 2 as two references, so the range
+     came out [31,48] where the scan has [33,48] -- a life of 17 at II=15.
+     One name for a life longer than the interval is a range colliding with
+     ITSELF at the next iteration's offset, which lms_verify_lr_antidep
+     reports as `conf=1 held=1 pair=7/7/r5@18' and the emission refuses with
+     "a dropped anti-dependence is not separated".  Same loop, same two
+     effects, under `main' loop 25.
+
+     The rule lives here rather than at the call sites because every path --
+     scan 1's three branches, replica two's wrap and scan 2's placement --
+     needs it, and scan 2 is the one that was missing it.  */
+  for (unsigned q = 0; q < lr[c]->effects.length (); q++)
+    if (lr[c]->effects[q].insn == cr.insn
+	&& lr[c]->effects[q].slot == cr.slot)
+      {
+	if (cr.is_def)
+	  lr[c]->effects[q].is_def = true;
+	if (cr.indirect)
+	  lr[c]->exit_live = true;
+	if (e.delayed)
+	  lr[c]->use_first = true;
 	return;
+      }
   lr[c]->effects.safe_push (e);
   if (cr.indirect)
     lr[c]->exit_live = true;
@@ -2213,13 +2221,10 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
 
 	  if (c < 0)
 	    continue;			/* no root reaches it: scan 2 */
-	  /* A READ-MODIFY-WRITE OPERAND IS ONE REFERENCE, which DF reports
-	     twice at one location.  Its use is already an effect of this very
-	     class -- the uses of an instruction are collected before its
-	     definitions -- so mark that effect a definition rather than
-	     pushing a second one for the same operand.  */
-	  if (!lms_carve_rmw (lr, c, cr.insn, cr.slot))
-	    lms_carve_push (lr, c, cr, false);
+	  /* A read-modify-write operand's use is already an effect of this
+	     very class -- the uses of an instruction are collected before its
+	     definitions -- and lms_carve_push folds the definition onto it.  */
+	  lms_carve_push (lr, c, cr, false);
 	  cr.cls = c;
 	  lms_set_noname (lr[c], LVX_NONAME_PARTIAL);
 	  npartial++;
@@ -6178,19 +6183,6 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	    lr[k]->reg[j] = rr + shift;
 	}
     }
-
-  *nn_out = nn;
-  *stuck_out = (int) stuck.length ();
-  *maxreg_out = maxreg;
-  *kun_out = kun;
-  *pin_out = pinned;
-  *pinfail_out = pinfail;
-  /* A NAME WITH NO COLOURED ANODE IS NOT A FALLBACK TO THE ORIGINAL REGISTER.
-     REG[] is seeded with the original regno so that a held live range reads
-     correctly, but for a RENAMED live range an unresolved name leaves two of its
-     names sharing one register -- no expansion where the span needs it -- and
-     the occupancy check then finds the live range conflicting with whatever else
-     holds that register.  Counted and refused rather than emitted.  */
 
   *nn_out = nn;
   *stuck_out = (int) stuck.length ();
