@@ -5820,7 +5820,7 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
   auto_vec<int> idx, def_, last_, deg, nregs_, ec_, vregno, vuf;
   auto_vec<int> av, an, ar, stuck;
   int nn = 0, ne = 0, msq = 0, spl = 0, per = 0, kun = 1, maxreg = -1;
-  int pinned = 0, pinfail = 0, wide = 0, unres = 0;
+  int pinned = 0, pinfail = 0, wide = 0, unres = 0, nshift = 0;
 
   for (unsigned k = 0; k < lr.length (); k++)
     {
@@ -6113,13 +6113,46 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	}
     }
 
-  /* THE LIVE RANGE'S STACK IS EVERY MEMBER'S STACK.  Copied rather than followed
-     through the parent at lookup time: the index arithmetic then reads one
-     range and one range only, which is what keeps lms_lrange_reg the
-     single place a register is decided.  */
+  /* THE LIVE RANGE'S STACK IS EVERY MEMBER'S STACK, SHIFTED TO THE MEMBER'S
+     OWN BASE.  Copied rather than followed through the parent at lookup time:
+     the index arithmetic then reads one range and one range only, which is
+     what keeps lms_lrange_reg the single place a register is decided.
+
+     THE SHIFT IS NOT OPTIONAL, because the two halves of the name formula are
+     measured from different places.  `lms_lrange_reg' returns the register
+     this PART's span starts at, and its caller adds the reference's offset
+     WITHIN THAT PART (`lms_lrange_of' computes it from the part's own base).
+     So a member whose span starts above the root's must hold the root's
+     register plus that difference, or a reference is placed at the root's
+     base and the part's offset -- two bases mixed, and the same architected
+     register renamed to two different ones depending on which part claims it.
+
+     It is zero for every union the incremental scan builds, which is why
+     copying verbatim was right for four weeks: the verifier's model is that
+     a live range is a contiguous sublist of ONE REGISTER's parts, so every
+     member shares the root's base.  CARVING BREAKS THAT.  tsvc.c's s222 loop
+     3 has a quad at r0 carved into four parts unioned under one root --
+     r0+4, r0+2, r2+2, r0+4 -- and the r2+2 member's definition of r2 came
+     out as r0 while the r0+4 member's reference to the same r2 came out as
+     r2.  recog rejected the result (`RENREFUSE recog ... pat=fmav2df4') and
+     the loop was refused with "a slot's insn refuses the rename
+     substitution"; had it matched, the loop would have been wrong.
+
+     A HELD RANGE NEEDS IT TOO, and gets it from the same arithmetic: for a
+     held root `reg[j]' is its own `regno', so the member resolves to
+     `root->regno + shift', which is exactly the member's own architected
+     register -- the identity the hold is supposed to mean.  Without the
+     shift a held member was renamed to the root's register, which is the
+     one thing a hold promises not to do.
+
+     An unresolved name (-1) stays unresolved, and a shift that leaves the
+     register file is not representable: it becomes unresolved too, so the
+     renaming refuses the loop instead of naming a register that does not
+     exist.  */
   for (unsigned k = 0; k < lr.length (); k++)
     {
       int root = lms_lrange_root (lr, (int) k);
+      int shift;
 
       if (root == (int) k)
 	continue;
@@ -6128,8 +6161,22 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
       lr[k]->capped = lr[root]->capped;
       lr[k]->use_first = lr[root]->use_first;
       lr[k]->renamed = lr[root]->renamed;
+      shift = (int) lr[k]->regno - (int) lr[root]->regno;
+      if (shift != 0)
+	nshift++;
       for (int j = 0; j < LMS_MAX_KUNROLL; j++)
-	lr[k]->reg[j] = lr[root]->reg[j];
+	{
+	  int rr = lr[root]->reg[j];
+
+	  if (rr < 0)
+	    lr[k]->reg[j] = rr;
+	  else if (rr + shift < 0
+		   || rr + shift + MAX (lr[k]->nregs, 1)
+		      > FIRST_PSEUDO_REGISTER)
+	    lr[k]->reg[j] = -1, unres++;
+	  else
+	    lr[k]->reg[j] = rr + shift;
+	}
     }
 
   *nn_out = nn;
@@ -6144,6 +6191,21 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
      names sharing one register -- no expansion where the span needs it -- and
      the occupancy check then finds the live range conflicting with whatever else
      holds that register.  Counted and refused rather than emitted.  */
+
+  *nn_out = nn;
+  *stuck_out = (int) stuck.length ();
+  *maxreg_out = maxreg;
+  *kun_out = kun;
+  *pin_out = pinned;
+  *pinfail_out = pinfail;
+  /* A NAME WITH NO COLOURED ANODE IS NOT A FALLBACK TO THE ORIGINAL REGISTER.
+     REG[] is seeded with the original regno so that a held live range reads
+     correctly, but for a RENAMED live range an unresolved name leaves two of its
+     names sharing one register -- no expansion where the span needs it -- and
+     the occupancy check then finds the live range conflicting with whatever else
+     holds that register.  Counted and refused rather than emitted.  */
+  if (nshift && dump_file && lms_probe)
+    lms_dump (";; lvx cms:   LRSHIFT members=%d\n", nshift);
   *wide_out = wide + unres;
   if (stuck_lr)
     {
