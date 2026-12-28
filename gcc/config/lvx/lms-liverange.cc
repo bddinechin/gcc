@@ -1727,42 +1727,6 @@ lms_carve_merge (auto_vec<lms_lrange_part *> &lr, int *gen, int a, int b)
   return a;
 }
 
-/* CARVE lines 6-11 for one reference over [R, R + NR).  CUT ends the previous
-   generation of every register in the span, which is what a KILLING definition
-   does and what a partial or predicated one must not: the bytes a partial write
-   leaves alone still belong to the value that was there, so its class
-   continues.  Returns the class the reference belongs to.  */
-
-static int
-lms_carve_attach (auto_vec<lms_lrange_part *> &lr, int *gen, unsigned r,
-		      int nr, bool cut)
-{
-  unsigned lim = MIN (r + (unsigned) nr, (unsigned) FIRST_PSEUDO_REGISTER);
-  int c = -1;
-  unsigned x;
-
-  if (cut)
-    for (x = r; x < lim; x++)
-      gen[x] = lms_carve_fresh (lr, x, 1);
-  for (x = r; x < lim; x++)
-    {
-      if (gen[x] < 0)
-	gen[x] = lms_carve_fresh (lr, x, 1);
-      c = (c < 0) ? gen[x] : lms_carve_merge (lr, gen, c, gen[x]);
-    }
-  if (c >= 0)
-    {
-      unsigned lo = MIN (lr[c]->regno, r);
-      unsigned hi = MAX (lr[c]->regno + (unsigned) MAX (lr[c]->nregs, 1), lim);
-
-      lr[c]->regno = lo;
-      lr[c]->nregs = (int) (hi - lo);
-      for (x = r; x < lim; x++)
-	gen[x] = c;
-    }
-  return c;
-}
-
 /* IS THIS DEFINITION THE SAME OPERAND AS A USE ALREADY ENTERED?  DF reports a
    read-modify-write operand twice, as a use and as a definition at one
    location.  It is ONE reference: source and destination are the same register
@@ -2249,7 +2213,13 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
 
 	  if (c < 0)
 	    continue;			/* no root reaches it: scan 2 */
-	  lms_carve_push (lr, c, cr, false);
+	  /* A READ-MODIFY-WRITE OPERAND IS ONE REFERENCE, which DF reports
+	     twice at one location.  Its use is already an effect of this very
+	     class -- the uses of an instruction are collected before its
+	     definitions -- so mark that effect a definition rather than
+	     pushing a second one for the same operand.  */
+	  if (!lms_carve_rmw (lr, c, cr.insn, cr.slot))
+	    lms_carve_push (lr, c, cr, false);
 	  cr.cls = c;
 	  lms_set_noname (lr[c], LVX_NONAME_PARTIAL);
 	  npartial++;
@@ -2835,16 +2805,6 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	     open range is counted and the live range held, since widening a range
 	     mid-walk would move every offset already recorded against it.  */
 	  e.regno = r;
-	  if (lms_carve)
-	    {
-	      /* CARVE: open where needed, union over the span, attach.  A use
-		 never cuts -- it reads what the previous generation holds.  */
-	      int c = lms_carve_attach (lr, open, r, nr, false);
-
-	      if (c >= 0)
-		lr[c]->effects.safe_push (e);
-	      continue;
-	    }
 	  if (open[r] >= 0)
 	    {
 	      unsigned blo = lr[open[r]]->regno;
@@ -2987,34 +2947,6 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
 	      if (!TEST_HARD_REG_BIT (xlive, r) || !bitmap_bit_p (touched, r))
 		continue;
-	      if (lms_carve)
-		{
-		  /* One register, which the class it lands in may be wider
-		     than: under carving a narrower reference inside a tuple is
-		     an ordinary contained effect with an offset, so the width
-		     need not be borrowed from the range the way the scan does
-		     it.  */
-		  int c = lms_carve_attach (lr, open, r, 1, false);
-
-		  if (c < 0)
-		    continue;
-		  if (lms_carve_rmw (lr, c, i, LMS_SLOT_INDIRECT))
-		    {
-		      lr[c]->exit_live = true;
-		      continue;
-		    }
-		  e2.insn = i;
-		  e2.slot = LMS_SLOT_INDIRECT;
-		  e2.regno = r;
-		  e2.nregs = 1;
-		  e2.is_def = false;
-		  e2.delayed = false;
-		  e2.relaxed = false;
-		  e2.offset = 0;
-		  lr[c]->effects.safe_push (e2);
-		  lr[c]->exit_live = true;
-		  continue;
-		}
 	      if (open[r] < 0)
 		{
 		  lms_lrange_part *n = new lms_lrange_part ();
@@ -3179,25 +3111,6 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	     definition is an ordinary anti-dependence the schedule already
 	     carries.  */
 	  e.regno = r;
-	  if (lms_carve)
-	    {
-	      /* CARVE: a KILLING definition cuts the generation of every
-		 register it writes; a partial or predicated one does not,
-		 because the bytes it leaves alone still belong to the value
-		 that is there.  A read-modify-write operand is one reference
-		 and must not cut at all.  */
-	      int c;
-
-	      if (lms_carve_rmw (lr, open[r], i, e.slot))
-		continue;
-	      c = lms_carve_attach (lr, open, r, nr, !nofull);
-	      if (c < 0)
-		continue;
-	      lr[c]->effects.safe_push (e);
-	      if (nofull)
-		lms_set_noname (lr[c], LVX_NONAME_PARTIAL);
-	      continue;
-	    }
 	  if (open[r] >= 0 && e.slot >= 0)
 	    {
 	      unsigned blo = lr[open[r]]->regno;
@@ -5865,99 +5778,6 @@ lms_kernel_copies_rollback (void)
    target accepts them, so there is nothing to prevent.  The predicate is
    kept as the correct STATEMENT of which groups cannot rotate, and as the
    gate for the constraint-group copy, not as a cap.  */
-
-/* TIED FOR CERTAIN, not tied for want of an answer.
-
-   lms_operand_tied_p answers TRUE on every path where it cannot decide --
-   no operand index, no location, the insn does not recognise, the constraints
-   do not hold, no alternative chosen, the operand not in the constrained list.
-   That is the right default for its other caller, which withholds a
-   conservative claim, since not knowing must not license the claim.
-
-   It is the WRONG default for a cap.  Capping a range denies it a second name
-   and the capacity invariant then refuses the loop, so "undecidable" would
-   cost a pipeline, and the conservative predicate fires on hundreds of ranges
-   for every loop `recog' actually declines.
-
-   So this variant answers FALSE when it cannot tell, and TRUE only where a
-   matching constraint was positively found on that operand.  A wrong FALSE
-   costs nothing: the substitution goes ahead and `recog' refuses it, which
-   is the behaviour this is trying to improve on rather than a regression
-   from it.  */
-
-static bool
-lms_operand_tied_certain_p (rtx_insn *insn, int useidx)
-{
-  const operand_alternative *alt;
-  rtx *loc;
-
-  if (useidx < 0)
-    return false;
-  loc = lms_reg_at (&PATTERN (insn), useidx);
-  if (loc == NULL)
-    return false;
-  if (recog_memoized (insn) < 0)
-    return false;
-  extract_insn (insn);
-  preprocess_constraints (insn);	/* which_op_alt needs it */
-  if (!constrain_operands (1, get_enabled_alternatives (insn)))
-    return false;
-  if (which_alternative < 0)
-    return false;
-  if (which_alternative >= recog_data.n_alternatives)
-    return false;
-  alt = which_op_alt ();
-  if (alt == NULL)
-    return false;
-  for (int i = 0; i < recog_data.n_operands; i++)
-    if (recog_data.operand_loc[i] == loc)
-      return alt[i].matches >= 0 || alt[i].matched >= 0;
-  return false;
-}
-
-static bool
-lms_lrange_tied_delayed_p (const auto_vec<rtx_insn *> &seq,
-			       const auto_vec<lms_lrange_part *> &lr,
-			       int root)
-{
-  for (unsigned k = 0; k < lr.length (); k++)
-    {
-      if (lr[k]->effects.is_empty ()
-	  || lms_lrange_root (lr, (int) k) != root)
-	continue;
-      for (unsigned e = 0; e < lr[k]->effects.length (); e++)
-	{
-	  unsigned i = lr[k]->effects[e].insn;
-
-	  if (lr[k]->effects[e].is_def
-	      || !lr[k]->effects[e].delayed
-	      || lr[k]->effects[e].slot < 0
-	      || i >= seq.length ())
-	    continue;
-	  if (!lms_operand_tied_certain_p (seq[i], lr[k]->effects[e].slot))
-	    continue;
-	  /* AND THE SAME RANGE MUST DEF THAT INSTRUCTION.
-	     The group's two members diverge only when BOTH resolve to this
-	     range: the def taking name[(iter + uf) & (p2 - 1)] and this
-	     delayed read name[(iter + uf - 1) & (p2 - 1)].  Where the def
-	     belongs to another range the two names are unrelated and may well
-	     agree, so the weaker test fires on loops that emit perfectly
-	     well.  A condition merely CORRELATING with the failure is worth
-	     nothing here: it has to be the condition itself.  */
-	  for (unsigned k2 = 0; k2 < lr.length (); k2++)
-	    {
-	      if (lr[k2]->effects.is_empty ()
-		  || lms_lrange_root (lr, (int) k2) != root)
-		continue;
-	      for (unsigned e2 = 0; e2 < lr[k2]->effects.length (); e2++)
-		if (lr[k2]->effects[e2].is_def
-		    && lr[k2]->effects[e2].insn == i)
-		  return true;
-	    }
-	}
-    }
-  return false;
-}
 
 static bool
 lms_lrange_tied_p (const auto_vec<rtx_insn *> &seq,
