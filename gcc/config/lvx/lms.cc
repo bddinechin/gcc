@@ -3005,8 +3005,15 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		     one instruction is missing it on every trip.  */
 		  iwhy = "the kernel is not a steady state";
 		else if (!vok)
+		  /* NAME THE COUNTER THAT FAILED.  The three are different
+		     defects and the message used to report the first one for
+		     all of them, so a `dup' refusal -- an operand on TWO live
+		     ranges -- was announced as an operand on none, which is
+		     the opposite of the truth and sent the 2026-12-28 s124
+		     diagnosis looking for a missing range.  */
 		  iwhy = hol ? "a tie joins two live ranges of one register"
 			       " around a third"
+			     : dupl ? "an operand belongs to two live ranges"
 			     : "an operand belongs to no live range";
 		/* THERE IS NO REFUSAL HERE ANY MORE, and the note is kept
 		   because the gate that stood here was wrong in an
