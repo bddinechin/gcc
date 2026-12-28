@@ -2174,7 +2174,7 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
   int root[FIRST_PSEUDO_REGISTER];
   bool stopped[FIRST_PSEUDO_REGISTER];
   int nroot = 0, ndefer = 0, nmerge = 0, nwrap = 0;
-  int nvcopy = 0, nvcopy_self = 0, nvcopy_bad = 0;
+  int nvcopy = 0, nvcopy_self = 0, nvcopy_bad = 0, npartial = 0;
   unsigned k;
 
   lms_carve_collect (seq, pre_xlive, prop, touched, refs);
@@ -2212,7 +2212,48 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
 	  lms_carve_push (lr, c, cr, false);
 	  cr.cls = c;
 	}
-      /* A partial, predicated or tied definition is skipped here.  */
+      else
+	{
+	  /* A NON-KILLING DEFINITION MODIFIES THE VALUE IN PLACE, so it
+	     belongs to the live range of the value it modifies -- the class
+	     its register is already open in -- and it must NOT re-root,
+	     because the bytes it leaves alone still hold instance
+	     I - P2UNROLL's.  Attaching it HERE rather than leaving it to
+	     scan 2 is what keeps it together with its own read.
+
+	     Scan 2's rule is "the last tree whose span contains the
+	     reference", and for a read-modify-write operand that is
+	     routinely a class rooted LATER in the body, which splits one
+	     operand across two roots: tsvc.c's s124 wrote r1 partially at
+	     body insn 6, between two killing definitions of r1 at insns 5
+	     and 11, and scan 2 put that write in insn 11's class while its
+	     own read stayed in insn 5's.  The verifier counted the operand
+	     twice (`dup', once on the DF def and once on the DF use) and
+	     the loop was refused.  Worse than the refusal: the reads at
+	     insns 10 and 11 were attributed to what insn 5 wrote, although
+	     insn 6 had overwritten part of it, so the partition said the
+	     wrong thing about the values as well.
+
+	     The incremental scan has neither problem, and for a reason
+	     worth stating: its `open[r]' advances on EVERY definition,
+	     killing or not, so a partial write is interior to the part it
+	     modifies by construction.  Carving derives its roots from the
+	     killing definitions alone, so the non-killing ones have to be
+	     placed, and this is where.
+
+	     It is held either way -- a partial write cannot be renamed, and
+	     a tied one needs source and destination in one register, which
+	     is what expansion refuses -- so the hold scan 2 applied is
+	     applied here instead, unchanged.  */
+	  int c = lms_carve_reach (lr, root, cr.regno, cr.nregs, &nmerge);
+
+	  if (c < 0)
+	    continue;			/* no root reaches it: scan 2 */
+	  lms_carve_push (lr, c, cr, false);
+	  cr.cls = c;
+	  lms_set_noname (lr[c], LVX_NONAME_PARTIAL);
+	  npartial++;
+	}
     }
 
   /* REPLICA TWO: collect only the WRAP.  No roots are opened -- the twin of a
@@ -2297,8 +2338,9 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
 
   if (dump_file && lms_probe)
     lms_dump (";; lvx cms:   CARVE roots=%d defer=%d merge=%d wrap=%d"
-		  " vcopy=%d vcopyself=%d vcopybad=%d refs=%u classes=%u\n",
-		  nroot, ndefer, nmerge, nwrap, nvcopy, nvcopy_self,
+		  " partial=%d vcopy=%d vcopyself=%d vcopybad=%d refs=%u"
+		  " classes=%u\n",
+		  nroot, ndefer, nmerge, nwrap, npartial, nvcopy, nvcopy_self,
 		  nvcopy_bad, refs.length (), lr.length ());
   if (nroot_out)
     *nroot_out = nroot;
