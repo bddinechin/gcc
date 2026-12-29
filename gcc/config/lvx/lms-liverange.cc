@@ -6160,9 +6160,16 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	   claimed because a PREC-later reader shares it, where CLAIM_DEF_CYCLE
 	   claims every range's.  It is a disjunct and not a mode, so it
 	   composes with the escalation rather than replacing it.  */
+	/* ONE MECHANISM, NOT TWO.  A claim and a jump-tail reservation were
+	   separate: the claim lengthened LIFE (and so could cost a name) while
+	   the jump tail lengthened the OCCUPANCY alone.  Both exist to stop a
+	   range handing its register to one defined in its last read's cycle,
+	   which is one question, so they are one disjunct here and the
+	   occupancy below no longer carries its own term.  */
 	ec = ((claim_def_cycle == 1
 	       || (claim_def_cycle == 2 && !tied_k))
 	      || g->oriented_claim
+	      || g->jump_tail
 	      || ecp_k) ? 1 : 0;
 	ec_tied_dbg = tied_k;
 	ec_ecp_dbg = ecp_k;
@@ -6203,8 +6210,7 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 first -- so its register stays reserved through the read, one cycle
 	 past the exact interval.  DEG below stays on LIFE, so this costs no
 	 name.  */
-      last_.safe_push (MAX (g->occ_last,
-			    g->last_date + (g->jump_tail ? 1 : 0)));
+      last_.safe_push (g->occ_last);
       /* An invariant range keeps ONE name, and relocation does not change
 	 that.  But one name only works while LIFE fits in it, so where it
 	 does not the range goes back to being held rather than silently
