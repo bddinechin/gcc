@@ -2144,6 +2144,7 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
   bool stopped[FIRST_PSEUDO_REGISTER];
   int nroot = 0, ndefer = 0, nmerge = 0, nwrap = 0;
   int nvcopy = 0, nvcopy_self = 0, nvcopy_bad = 0, npartial = 0;
+  int nlatewrap = 0;
   unsigned k;
 
   lms_carve_collect (seq, pre_xlive, prop, touched, refs);
@@ -2302,18 +2303,76 @@ lms_carve_build (const auto_vec<rtx_insn *> &seq,
 	}
       if (best < 0)
 	best = lms_carve_fresh (lr, cr.regno, cr.nregs);
+
       lms_carve_push (lr, best, cr, false);
       cr.cls = best;
       lms_set_noname (lr[best],
 			  cr.is_def ? LVX_NONAME_PARTIAL : LVX_NONAME_REBASE);
     }
 
+  /* A READ ITS CLASS DEFINES ONLY AFTERWARDS IS A READ OF THE PREVIOUS
+     ITERATION, and it has to say so.
+
+     Nothing reaches such a reference -- that is why scan 2 had it -- so if
+     every definition in the class it joined lies AFTER it in body order, the
+     value it reads was produced by the previous iteration and the reference
+     is DELAYED.  Replica two exists to collect exactly these wrap reads with
+     the flag set, and it skips anything already placed, so a reference that
+     falls through to scan 2 was getting the flag from nowhere: the
+     incremental scan's cyclic normalisation does this work and carving was
+     silently dropping it.
+
+     A PASS OVER THE FINISHED CLASSES, not a test inside scan 2.  Scan 2
+     places references in BODY ORDER, so when a read is placed its class may
+     not yet hold the definition that makes it a wrap -- fpquant16d16's read
+     of r6 at body insn 1 CREATES its class, and the only definition of r6, at
+     insn 4, joins it eight pushes later.  Testing at placement time sees an
+     empty class and fires on nothing, which is what the first version of this
+     did.
+
+     What it costs is not the flag but the INTERVAL.  `use_first' shifts the
+     name index by one, and without it the range's first date is the READ's
+     rather than the definition's.  turbopfor's bitutil.c is where that bites:
+     fpquant16d16's r6 range came out [17,32] -- a life of 15 -- where the
+     scan has [32,33], a life of 1.  A HELD range whose life exceeds II
+     collides with ITSELF at the next iteration's offset, which
+     lms_verify_lr_antidep reports as `conf=2 held=2 pair=4/4/r6@18', and the
+     loop is refused although its colouring, its register assignment, its node
+     count and its kept anti-dependences are byte-identical to the scan's.
+     Twenty of that file's loops, every one of them pipelining at the optimum
+     II=2 under the scan.
+
+     A class with NO definition is loop-invariant and is left alone: there is
+     no previous instance to read, and its single name makes the index shift
+     immaterial anyway.  */
+  for (unsigned c = 0; c < lr.length (); c++)
+    {
+      unsigned firstdef = ~0u;
+
+      if (lr[c]->effects.is_empty ())
+	continue;
+      for (unsigned q = 0; q < lr[c]->effects.length (); q++)
+	if (lr[c]->effects[q].is_def)
+	  firstdef = MIN (firstdef, lr[c]->effects[q].insn);
+      if (firstdef == ~0u)
+	continue;
+      for (unsigned q = 0; q < lr[c]->effects.length (); q++)
+	if (!lr[c]->effects[q].is_def
+	    && !lr[c]->effects[q].delayed
+	    && lr[c]->effects[q].insn < firstdef)
+	  {
+	    lr[c]->effects[q].delayed = true;
+	    lr[c]->use_first = true;
+	    nlatewrap++;
+	  }
+    }
+
   if (dump_file && lms_probe)
     lms_dump (";; lvx cms:   CARVE roots=%d defer=%d merge=%d wrap=%d"
-		  " partial=%d vcopy=%d vcopyself=%d vcopybad=%d refs=%u"
-		  " classes=%u\n",
-		  nroot, ndefer, nmerge, nwrap, npartial, nvcopy, nvcopy_self,
-		  nvcopy_bad, refs.length (), lr.length ());
+		  " partial=%d latewrap=%d vcopy=%d vcopyself=%d"
+		  " vcopybad=%d refs=%u classes=%u\n",
+		  nroot, ndefer, nmerge, nwrap, npartial, nlatewrap, nvcopy,
+		  nvcopy_self, nvcopy_bad, refs.length (), lr.length ());
   if (nroot_out)
     *nroot_out = nroot;
   if (ndefer_out)
