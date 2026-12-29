@@ -716,10 +716,44 @@ lms_jump_exit_dest (const struct lms_site *site, rtx_insn *jmp)
    control_flow_insn_p because that is the predicate this file already tests
    BB_END with, and cfgbuild.h is not included here.  */
 
+/* AND BEFORE A `loopdo', WHICH IS NOT A CONTROL TRANSFER AND IS WORSE.
+
+   LOOPDO arms the fetch engine: it loads the loop's start, end and count, and
+   the body is every bundle from the next one to the end address.  So an insn
+   appended after it is INSIDE the loop and runs every iteration, which no
+   caller of this function ever wants -- both of them are placing a value the
+   loop reads, once.  Nothing warns, the CFG is well formed, and the loop
+   simply computes the wrong thing.
+
+   Found 2026-12-29 by the kernel copy for a kept WAR: `tiedacc' in
+   validation/tests/micro/indexiv.c had its preheader copy `r6 = r4' land
+   after the LOOPDO, so the accumulator was reset from the untouched
+   architected register on every iteration and the test returned a wrong
+   value (`MISMATCH x86=898359877 lvx=615586068').  The bug is this helper's,
+   not that caller's -- the existing CTRL_LIVEOUT trigger had simply never
+   co-occurred with a mapped hardware loop in the corpus.
+
+   Scanning back over a trailing jump as well, because a preheader can carry
+   both and inserting before the jump alone would still be after the
+   LOOPDO.  */
+
 rtx_insn *
 lms_emit_at_block_end (rtx pat, basic_block bb)
 {
   rtx_insn *last = BB_END (bb);
+  rtx_insn *insn, *stop;
+
+  stop = BB_HEAD (bb) != NULL ? PREV_INSN (BB_HEAD (bb)) : NULL;
+  for (insn = last; insn != NULL && insn != stop; insn = PREV_INSN (insn))
+    {
+      if (!NONDEBUG_INSN_P (insn))
+	continue;
+      if (NONJUMP_INSN_P (insn)
+	  && recog_memoized (insn) == CODE_FOR_lvx_loopdo)
+	return emit_insn_before_noloc (pat, insn, bb);
+      if (!JUMP_P (insn))
+	break;			/* a real instruction, and no LOOPDO past it */
+    }
 
   /* Returns the insn it made, which the unfold's materialiser needs so it can
      record which copy the instruction came from (lms_unfold_tag_copy).  */
