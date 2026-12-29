@@ -550,6 +550,10 @@ mlms-held-interfere
 Target Var(lms_held_interfere) Init(0) Optimization
 Ask at acceptance whether two held live ranges share a register, so the interval ladder absorbs it instead of the loop being refused after emission is planned.  A held range is excluded from the colouring's interference graph and its register kept out of AVAIL instead, which protects renamed ranges from it and nothing else: two held ranges are invisible to each other, and their overlap is tuple containment rather than register equality, a narrow range at a register belonging to a wider one.  Sequentially they do not conflict; pipelining makes their instances concurrent.  This is a check moving earlier, not a dependence moving later: the graph is untouched, so RecMII is computed from the same arc set and no earlier decision is invalidated, which is what makes it sound where reinstating a dropped anti-dependence is not.  Narrow: only the held count gates, and only a conflict between two different ranges; the self-overlap case needs `life <= II' for a range that cannot be expanded, and forcing that through the ladder lands as `no gain'.  Off by default: acceptance builds its live ranges without the copy propagation and exit-liveness the codegen ones carry, so it may refuse an interval codegen would have accepted.
 
+mlms-kernel-copy-war
+Target Var(lms_kernel_copy_war) Init(0) Optimization
+Extend the kernel copy to a kept register anti-dependence on the critical circuit, not only a pinned exit-to-definition control arc.  Where the critical circuit closes through a WAR between two values sharing one architected register, moving the carried one into a spare register and writing the architected one by a copy breaks the circuit the same way, and the tie chain feeding the carried definition moves with it so every tied operand keeps its destination.  Costs one ALU-class slot per iteration and a spare register, and is rolled back with the rest unless the lower bound improves.
+
 mlms-rebase-names
 Target Var(lms_rebase_names) Init(0) Optimization
 Let a live-range union whose members have different base registers keep a stack of names, addressing each member at its own base.

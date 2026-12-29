@@ -5350,6 +5350,41 @@ lms_tied_copies (class loop *loop, basic_block *body)
   return ncopy;
 }
 
+/* THE LOCATION OF INSN'S TIED INPUT, the operand its destination must equal,
+   or NULL.  The same recog dance the tie unification does, for the same
+   reason: a tie lives in the constraint strings of the alternative recog
+   selects, so there is nothing else to ask.  recog_data is global, so the
+   caller must not hold a previous extract_insn's data across this.  */
+
+static rtx *
+lms_tied_input_loc (rtx_insn *insn)
+{
+  const operand_alternative *op_alt;
+  rtx set = single_set (insn);
+  int nop, d = -1, m;
+
+  if (set == NULL_RTX || !REG_P (SET_DEST (set))
+      || !NONDEBUG_INSN_P (insn) || INSN_CODE (insn) < 0)
+    return NULL;
+  extract_insn (insn);
+  if (!constrain_operands (1, get_enabled_alternatives (insn)))
+    return NULL;
+  preprocess_constraints (insn);
+  if (!IN_RANGE (which_alternative, 0, recog_data.n_alternatives - 1))
+    return NULL;
+  nop = recog_data.n_operands;
+  op_alt = which_op_alt ();
+  for (int o = 0; o < nop; o++)
+    if (recog_data.operand[o] == SET_DEST (set))
+      {
+	d = o;
+	break;
+      }
+  if (d < 0 || (m = op_alt[d].matched) < 0 || m >= nop)
+    return NULL;
+  return recog_data.operand_loc[m];
+}
+
 /* THE KERNEL COPY FOR A LOOP-CARRIED LIVE-OUT VALUE.
 
    A register that is live into the loop, carried across the back edge and
@@ -5532,7 +5567,14 @@ lms_kernel_copies (class loop *loop, basic_block *body,
       if (crit[c] < 0 || (unsigned) crit[c] >= arcs.length ())
 	continue;
       const lms_arc &arc = arcs[crit[c]];
-      if (arc.kind != LVX_ARC_CTRL_LIVEOUT)
+      /* THE TRIGGER.  A pinned exit-to-definition control arc is the shape
+	 this was written for; a kept register ANTI-dependence closes a
+	 circuit the same way and yields to the same remedy, so
+	 -mlms-kernel-copy-war admits it.  The difference is only in what the
+	 architected register must still serve: an exit path there, a tied
+	 operand here, and either way the copy is what serves it.  */
+      if (arc.kind != LVX_ARC_CTRL_LIVEOUT
+	  && !(lms_kernel_copy_war && arc.kind == LVX_ARC_REG_WAR))
 	continue;
       /* THE REGISTER is the one the arc's destination kills; THE DEFINITION
 	 to move out of it is the one carrying the value round the back edge,
@@ -5642,14 +5684,115 @@ lms_kernel_copies (class loop *loop, basic_block *body,
 	else if (end_hard_regno (GET_MODE (*locs[i]), r)
 		 != end_hard_regno (mode, r))
 	  why = "a reference spans other registers than the definition";
+      /* THE TIE CHAIN THAT FEEDS D.
+
+	 A tied definition's destination must equal its own input, so moving
+	 the destination to S and leaving the input in R breaks the tie and
+	 recog refuses the insn -- which is exactly where the WAR trigger
+	 landed on tsvc.c's s211 before this ("a reference refuses r9").  The
+	 input is not among D's reaching uses, because it is reached by the
+	 definition BEFORE D, so it has to be added, and with it that
+	 definition's own range, and so on until a definition that is not tied.
+
+	 THE CHAIN STOPS AT A DEFINITION WHOSE DESTINATION STAYS IN R.  s211's
+	 fused multiply-add at the top of the body is tied too, and its
+	 destination is a DIFFERENT value -- a[i] -- which has no business in
+	 S.  Its tied input is the carried value, so it appears among D's
+	 reaching uses and would otherwise be rewritten, breaking that tie
+	 instead.  It is pruned below, and the copy-back is what serves it:
+	 the architected register holds the carried value again by the end of
+	 the body, which is the next iteration's input.  That is the same
+	 division of labour the CTRL_LIVEOUT case has, with a tied operand in
+	 the place of an exit path.  */
+      auto_vec<rtx_insn *> chain;
+      chain.safe_push (d);
+      for (unsigned ci = 0; ci < chain.length () && why == NULL; ci++)
+	{
+	  rtx *tl = lms_tied_input_loc (chain[ci]);
+
+	  if (tl == NULL || !REG_P (*tl) || REGNO (*tl) != r)
+	    continue;
+	  /* The input itself.  */
+	  {
+	    bool seen = false;
+	    for (unsigned k = 0; k < locs.length (); k++)
+	      if (locs[k] == tl)
+		seen = true;
+	    if (!seen)
+	      {
+		locs.safe_push (tl);
+		loc_insns.safe_push (chain[ci]);
+	      }
+	  }
+	  /* And the definition that reaches it, with its own range.  */
+	  for (unsigned i = 0; i < defs.length (); i++)
+	    {
+	      auto_vec<rtx *> flocs;
+	      auto_vec<rtx_insn *> finsns;
+	      bool fhdr, feeds = false;
+
+	      if (defs[i] == chain[ci] || chain.contains (defs[i]))
+		continue;
+	      lms_reaching_uses (loop, defs[i], r, &flocs, &finsns, &fhdr);
+	      for (unsigned j = 0; j < flocs.length (); j++)
+		if (flocs[j] == tl)
+		  feeds = true;
+	      if (!feeds)
+		continue;
+	      {
+		rtx fset = single_set (defs[i]);
+
+		if (fset == NULL_RTX || !REG_P (SET_DEST (fset))
+		    || REGNO (SET_DEST (fset)) != r
+		    || GET_MODE (SET_DEST (fset)) != mode)
+		  {
+		    why = "a tie chain member is not a single set of the"
+			  " register";
+		    break;
+		  }
+		chain.safe_push (defs[i]);
+		locs.safe_push (&SET_DEST (fset));
+		loc_insns.safe_push (defs[i]);
+		for (unsigned j = 0; j < flocs.length (); j++)
+		  {
+		    bool seen = false;
+		    for (unsigned k = 0; k < locs.length (); k++)
+		      if (locs[k] == flocs[j])
+			seen = true;
+		    if (!seen && flocs[j] != NULL)
+		      {
+			locs.safe_push (flocs[j]);
+			loc_insns.safe_push (finsns[j]);
+		      }
+		  }
+	      }
+	      break;
+	    }
+	}
+      /* PRUNE THE TIED INPUTS OF DEFINITIONS THAT ARE STAYING.  */
+      for (unsigned i = 0; i < locs.length () && why == NULL; )
+	{
+	  rtx *tl = lms_tied_input_loc (loc_insns[i]);
+
+	  if (tl != NULL && tl == locs[i] && !chain.contains (loc_insns[i]))
+	    {
+	      locs.ordered_remove (i);
+	      loc_insns.ordered_remove (i);
+	    }
+	  else
+	    i++;
+	}
+
       /* The other definitions of R in the body must reach none of these
-	 uses: a merge would starve the renamed use.  */
+	 uses: a merge would starve the renamed use.  A CHAIN MEMBER IS NOT
+	 ANOTHER DEFINITION -- it is part of the range being moved, and its
+	 reaching the chain's own references is the point.  */
       for (unsigned i = 0; i < defs.length () && why == NULL; i++)
 	{
 	  auto_vec<rtx *> olocs;
 	  auto_vec<rtx_insn *> oinsns;
 	  bool hdr;
-	  if (defs[i] == d)
+	  if (defs[i] == d || chain.contains (defs[i]))
 	    continue;
 	  lms_reaching_uses (loop, defs[i], r, &olocs, &oinsns, &hdr);
 	  for (unsigned j = 0; j < olocs.length () && why == NULL; j++)
