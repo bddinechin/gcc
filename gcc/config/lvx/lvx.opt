@@ -98,10 +98,10 @@ Target Var(lms_composite) Init(1) Optimization
 Where a set of whole-register writes exactly tiles an aligned tuple span that some reference names as a whole, open ONE live range of the full span at the first of them and let the rest attach as partial definitions at their offsets, instead of opening a range per write and re-rooting them when a containing reference arrives.  The composite is then a renaming unit by construction rather than by repair, and it REPLACES re-rooting, which repaired the same shape when a containing reference arrived and refused where it could not re-key.  On by default since 2026-12-28: it is a relaxation, so a loop it costs is analysed again without it, and measured over five suites it moves four loops and every one for the better (turbopfor II 37->15, 42->18, 21->15).  See docs/lms-composite-virtual-definition.md.
 
 mlms-carve
-Target Var(lms_carve) Init(0) Optimization
+Target Var(lms_carve) Init(1) Optimization
 
 mlms-carve-tiedcopy
-Target Var(lms_carve_tiedcopy) Init(0) Optimization
+Target Var(lms_carve_tiedcopy) Init(1) Optimization
 Let a definition with a TIED input root a renamable extended live range, on the model of a copy inserted in front of it: the copy is then the root, which is a full unconditional write, and the tied operand is an interior read-modify-write.  The copies are counted, not emitted -- removing them is a coalescing problem, trivial where the tied operand feeds itself.  Requires -mlms-carve.
 Carve extended live ranges by union-find over the (reference, register) incidence, deriving each range's span after the walk instead of maintaining a base and offsets during it.  A reference spanning several registers forces their classes to be one class, which is what makes an assembled tuple renamable without re-rooting.  See docs/lms-liverange-carving.md.
 
@@ -555,5 +555,5 @@ Target Var(lms_kernel_copy_war) Init(1) Optimization
 Extend the kernel copy to a kept register anti-dependence on the critical circuit, not only a pinned exit-to-definition control arc.  Where the critical circuit closes through a WAR between two values sharing one architected register, moving the carried one into a spare register and writing the architected one by a copy breaks the circuit the same way, and the tie chain feeding the carried definition moves with it so every tied operand keeps its destination.  Costs one ALU-class slot per iteration and a spare register, and is rolled back with the rest unless the lower bound improves.  On by default since 2026-12-29: measured over 1452 loops in six suites it is worth 0.5% of summed cost and never loses a suite.
 
 mlms-rebase-names
-Target Var(lms_rebase_names) Init(0) Optimization
+Target Var(lms_rebase_names) Init(1) Optimization
 Let a live-range union whose members have different base registers keep a stack of names, addressing each member at its own base.
