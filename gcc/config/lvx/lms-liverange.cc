@@ -5357,6 +5357,37 @@ lms_kernel_copies (class loop *loop, basic_block *body,
 							    gen_rtx_REG (mode, t)),
 						 d, BLOCK_FOR_INSN (d));
 	  bool same = recog_memoized (di) >= 0 && recog_memoized (ci) >= 0;
+	  /* RECOG IS NOT ENOUGH AFTER RELOAD: A TIE IS A CONSTRAINT, NOT A
+	     PATTERN.  The duplicate carries D's sources with R as its
+	     destination, so when D is a TIED operation -- an LVX cmove, whose
+	     destination must equal its `else' input -- the pattern still
+	     matches while the tie no longer holds, the match being on the RTL
+	     shape and the tie living in the "0" constraint.  The rewritten
+	     references are safe because apply_change_group runs
+	     constrain_operands after reload; this insn is built here and goes
+	     through neither.
+
+	     jpeg's jpeg_gen_optimal_table is the witness: the carried range of
+	     r52 moves to r7, D becomes `r7 = (r38 == 0) ? r32 : r7', and the
+	     duplicate `r52 = (r38 == 0) ? r32 : r7' is recognised as
+	     *cmovsi.di and then refused by the first pass to extract its
+	     constraints -- `insn does not satisfy its constraints' in
+	     extract_constrain_insn_cached, after the pass had finished.  A
+	     refused duplicate is not a refused kernel copy: the plain copy
+	     below serves the same purpose one latency later, which is what
+	     HOW reports.  */
+	  if (same)
+	    {
+	      extract_insn (di);
+	      if (!constrain_operands (1, get_enabled_alternatives (di)))
+		same = false;
+	    }
+	  if (same)
+	    {
+	      extract_insn (ci);
+	      if (!constrain_operands (1, get_enabled_alternatives (ci)))
+		same = false;
+	    }
 	  if (same)
 	    {
 	      struct lvx_sched_resources dres, cres;
