@@ -2781,7 +2781,10 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 			cghwres = r;
 			SET_HARD_REG_BIT (cgborrowed, r);
 			cgnborrow++;
-			cgavail |= (unsigned HOST_WIDE_INT) 1 << r;
+			/* NOT added to CGAVAIL here: the claimed redo below
+			   colours again, and a register this loop may still
+			   hand to a live range is not a counter.  The one
+			   re-admission is after the last colouring.  */
 			lms_dump (";; lvx cms: fn=%s loop %d r%d BORROWED"
 				      " for the hardware loop's counter\n",
 				      current_function_name (), loop->num, r);
@@ -2926,6 +2929,35 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 						      plclaimed, NULL, cgentry);
 		      }
 		  }
+		/* AVAIL CHANGES MEANING HERE, AND THE COUNTER MUST CROSS WITH IT.
+
+		   Going into a colouring, CGAVAIL is what the colouring may
+		   HAND OUT; coming out of the last one it is what the emitter
+		   may still USE.  The counter is withheld from the first sense
+		   and belongs to the second -- no live range holds it, by
+		   construction in both cases: the reservation above took it
+		   out of the pool before any colouring saw it, and a borrowed
+		   register was never in the pool at all.
+
+		   Without this the reservation DEFEATS ITSELF.  lms_construct
+		   looks for the counter as `free_regs = avail' minus every
+		   range's registers and then tests `(free_regs >> hwres) & 1'
+		   -- the very bit the reservation cleared -- so the reserved
+		   register is the one register it cannot find.  It then falls
+		   back to scanning for any other free one, which succeeds
+		   wherever the pool has slack and fails exactly where the
+		   reservation was supposed to help: 30 of the 31
+		   `no free register for the trip count' demotions over the
+		   six-suite corpus had hwres = 63 with maxreg < 63, a register
+		   that was free, reserved for this, and invisible.  That is
+		   also why reserving measured as having no effect at all.
+
+		   AFTER the claimed redo, not before: the redo is a second
+		   colouring, and re-admitting earlier would let it assign the
+		   counter to a range -- which degrades to the same demotion by
+		   a longer route.  */
+		if (cghwres >= 0)
+		  cgavail |= (unsigned HOST_WIDE_INT) 1 << cghwres;
 		{
 		  auto_vec<int> probe_order;
 
