@@ -1660,8 +1660,6 @@ lms_span_straddle_p (unsigned alo, unsigned ahi, unsigned blo, unsigned bhi)
     return false;				/* disjoint */
   if (alo == blo && ahi == bhi)
     return false;				/* two generations of one value */
-  if (!lms_carve)
-    return true;	/* NESTING IS A DEFECT UNDER THE SCAN: see above */
   if (alo >= blo && ahi <= bhi)
     return false;				/* a inside b */
   if (blo >= alo && bhi <= ahi)
@@ -2007,7 +2005,7 @@ lms_carve_collect (const auto_vec<rtx_insn *> &seq,
 	       all: a pair at an odd register and a quad off a multiple of four
 	       have no register name.  Refusals are counted rather than
 	       silently falling back to a narrower copy.  */
-	    if (tsrc >= 0 && lms_carve_tiedcopy)
+	    if (tsrc >= 0)
 	      copyable = (nr >= 1 && nr <= 4 && pow2p_hwi (nr)
 			  && (r % (unsigned) nr) == 0
 			  && r + (unsigned) nr <= FIRST_PSEUDO_REGISTER);
@@ -2016,7 +2014,7 @@ lms_carve_collect (const auto_vec<rtx_insn *> &seq,
 	      {
 		cr.vcopy = copyable;
 		cr.vcopy_self = copyable && ((unsigned) tsrc == r);
-		cr.vcopy_unaligned = (lms_carve_tiedcopy && !copyable);
+		cr.vcopy_unaligned = !copyable;
 	      }
 	  }
 	  if (cr.slot >= 0)
@@ -2781,484 +2779,45 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      path alone.  */
   lms_find_composites (seq);
 
-  if (lms_carve)
-    lms_carve_build (seq, lr, pre_xlive, prop, touched, &ncarveroot_local,
+  lms_carve_build (seq, lr, pre_xlive, prop, touched, &ncarveroot_local,
 			 &ncarvedefer_local, &ncarvemerge_local,
 			 &ncarvewrap_local);
-  for (unsigned i = 0; !lms_carve && i < seq.length (); i++)
-    {
-      df_ref ref;
-      /* A TUPLE REFERENCE IS ONE OPERAND, and DF reports it once PER HARD
-	 REGISTER -- all of them at the SAME location, so all at the same
-	 slot.  Keyed on the reference's own regno and with a range opened per
-	 register, a 256-bit load becomes FOUR ranges each claiming the same
-	 operand:
+  /* THE INCREMENTAL SCAN IS GONE, and this is what stood here.
 
-	   lr3 r32 root=3 eff=1/0D,8/1U      lo.s $r32r33r34r35 = ..
-	   lr4 r33 root=4 eff=1/0D,8/1U
-	   lr5 r34 root=5 eff=1/0D,9/1U
-	   lr6 r35 root=6 eff=1/0D,9/1U
+     It kept, per hard register, the live range currently open on it, and
+     attached each reference to the range found under its BASE register.  A
+     range stored a base and each reference an offset from it, so a reference
+     WIDER than the range it was keyed under had no home: widening mid-scan
+     would move every offset already recorded, so the scan had to refuse the
+     reference or widen and fix the offsets up.  Both were built.  It also
+     needed a cyclic normalisation -- a separate pass folding the earliest
+     use-headed class of a register into the latest def-headed one -- and a
+     compensation pass for references wider than their class, both of which
+     were skipped entirely under carving because carving's one rule makes
+     their premise unreachable.  The three went together, 598 lines.
 
-	 and lms_verify_lranges, which counts the distinct ROOTS claiming
-	 each operand, reports four for one -- `dup', which refuses the loop:
-	 every body with a tuple reference, which is to say every vectorised
-	 body.
+     Carving replaced it (docs/lms-liverange-carving.md): two scans over two
+     replicas of the body with killing definitions as the only roots, the span
+     DERIVED at the end so nothing is ever revised, and the cyclic case
+     handled by the second replica instead of by a pass that is only well
+     defined while a register has one class.
 
-	 So the range is keyed on the operand's BASE register, which is
-	 REGNO (DF_REF_REG) -- the whole tuple's rtx -- and not on
-	 DF_REF_REGNO, which is the individual word.  And the N references are
-	 collapsed to one effect, since the SLOT identifies the operand: a
-	 slot is the position of a REG in the pattern's sub-rtx walk, so two
-	 different operands cannot share one.  SEENUSE and SEENDEF carry that
-	 within the instruction, the two sides separately because a
-	 read-modify-write operand is legitimately both.  */
-      auto_vec<int> seenuse, seendef;
+     IT IS RETIRED ON A MEASUREMENT, not on taste.  Over 1452 loops with a
+     verdict in both arms across six suites, costing each loop at its II when
+     pipelined and its MAKESPAN when not, carving reached 27401 against the
+     scan's 27713 -- 1.13 % better -- with 900 pipelines against 889 and
+     REFUSING NOTHING THE SCAN BUILT.  It also leaves a better-formed
+     partition: 23 `lranges BAD' corpus-wide under the scan against zero.
+     Gates with carving as the default: validation 85/85 on both cores,
+     run_diff 96/96, the CMS differential 13/13, SIMDe 4133/4134 subtests,
+     and gcc.c-torture at -O3 with 11106 passes and no failures.
 
-      /* Uses first: they read what the open range holds.  */
-      FOR_EACH_INSN_USE (ref, seq[i])
-	{
-	  /* THE OPERAND'S WIDTH COMES FROM THE PATTERN, not from the
-	     reference.  DF_REF_REG gives the individual word -- REG_NREGS of
-	     it is 1 even for a quad -- while DF_REF_LOC points at the REG as
-	     WRITTEN, whose mode carries the real width and whose REGNO is the
-	     tuple's base.  Taking the width from the reference would leave every
-	     range one register wide: the colouring would then allocate a single
-	     name for a four-register operand and the substitution write an
-	     unaligned tuple base, which lvx_qgr_reg_name and lvx_pgr_reg_name
-	     assert on.  */
-	  rtx *uloc = DF_REF_LOC (ref);
-	  rtx ureg = (uloc && *uloc && REG_P (*uloc)) ? *uloc
-							: DF_REF_REG (ref);
-	  int nr = ureg && REG_P (ureg) ? REG_NREGS (ureg) : 1;
-	  unsigned r = (ureg && REG_P (ureg)) ? REGNO (ureg)
-					      : DF_REF_REGNO (ref);
-	  lms_effect e = { i, lms_reg_index (PATTERN (seq[i]),
-						    DF_REF_LOC (ref)),
-			       nr, false, false };
+     That comparison was only possible once five construction defects were
+     fixed, every one of them a lookup or a span that was unambiguous while a
+     live range was one register's parts and is not once a class spans a
+     tuple.  As late as 2026-12-29 carving measured 0.63 % WORSE; §10 of the
+     carving document is the sequence.  */
 
-	  if (r >= FIRST_PSEUDO_REGISTER)
-	    continue;
-	  e.relaxed = (lms_relax_lookup (seq[i], e.slot) != NULL);
-	  /* A propagated operand belongs to the SOURCE's range, and reads the
-	     previous instance of it where the copy it replaced was loop-carried.
-	     The renaming then substitutes from that range with no special case at
-	     emission.  */
-	  {
-	    const lms_prop *pe = lms_prop_lookup (prop, i, e.slot);
-
-	    if (pe)
-	      r = pe->regno, e.delayed = pe->delayed;
-	  }
-	  if (e.slot >= 0)
-	    {
-	      if (seenuse.contains (e.slot))
-		continue;		/* another word of one operand */
-	      seenuse.safe_push (e.slot);
-	    }
-	  /* A SUB-OPERAND OF AN OPEN RANGE JOINS IT.  OPEN is filled across a
-	     range's whole span, so a narrower reference finds the range covering
-	     it and hangs on it at its own offset instead of opening a second range
-	     that would PARTIALLY overlap the first and have both held.
-
-	     Containment is the test, and for LVX it is the only case that can
-	     arise: the sub-tuples are aligned, so two spans are either disjoint,
-	     equal, or one inside the other.  A reference that instead CONTAINS the
-	     open range is counted and the live range held, since widening a range
-	     mid-walk would move every offset already recorded against it.  */
-	  e.regno = r;
-	  if (open[r] >= 0)
-	    {
-	      unsigned blo = lr[open[r]]->regno;
-	      unsigned bhi = blo + MAX (lr[open[r]]->nregs, 1);
-
-	      if (r >= blo && r + nr <= bhi)
-		e.offset = (int) (r - blo);		/* contained */
-	      else
-		{
-		  /* A REFERENCE WIDER THAN THE RANGE IT FOUND.  Until
-		     2026-12-28 this was repaired here -- the open part
-		     re-rooted at the reference's span and its siblings
-		     absorbed -- and the repair refused where it could not
-		     re-key, holding the range.  The composite builds the span
-		     at its WRITES instead (lms_find_composites), so a
-		     reference that would have needed re-rooting now finds a
-		     range that already contains it and takes the branch
-		     above.  What is left here is the case no tiling
-		     explained, which is what the hold is for.  */
-		  if (nwiden)
-		    (*nwiden)++;
-		  if (dump_file && lms_probe)
-		    fprintf (dump_file, ";; lvx cms:   XWIDEN body %u slot %d"
-			     " ref r%u+%d open lr%d r%u+%d head=%s\n", i,
-			     e.slot, r, nr, open[r], blo,
-			     MAX (lr[open[r]]->nregs, 1),
-			     lr[open[r]]->effects.is_empty () ? "none"
-			     : (lr[open[r]]->effects[0].is_def ? "def"
-								: "use"));
-		  lms_set_noname (lr[open[r]], LVX_NONAME_WIDEN);
-		  e.offset = 0;
-		}
-	    }
-	  if (open[r] < 0)
-	    {
-	      lms_lrange_part *n = new lms_lrange_part ();
-	      n->regno = r;
-	      n->nregs = nr;
-	      /* USE_FIRST means the CYCLIC WRAP and nothing else, so the
-		 normalisation below is the only place that sets it.  A range
-		 that is still use-headed afterwards belongs to a register the
-		 body never writes, where the flag would say nothing: p2unroll
-		 is 1 and the index is 0 whatever it holds.  */
-	      n->use_first = false;
-	      n->exit_live = false;
-	      n->renamed = false;
-	      n->noname = false;
-	      n->p2unroll = 1;
-	      n->ec = false;
-	      n->capped = false;
-	      n->tiedroot = false;
-	      n->self = n->parent = (int) lr.length ();
-	      n->first_date = n->last_date = 0;
-	      open[r] = (int) lr.length ();
-	      lr.safe_push (n);
-	      for (int w = 1; w < nr && r + w < FIRST_PSEUDO_REGISTER; w++)
-		open[r + w] = open[r];
-	    }
-	  lr[open[r]]->effects.safe_push (e);
-	}
-
-      /* THE BRANCH'S INDIRECT USES, between its operands' reads and any
-	 write it makes, because that is where they happen: a branch reads
-	 every register live-in on its exit edge by transferring control to a
-	 block that reads it.  Entered as USES, so each attaches to the range
-	 the register has open at this point -- which is the whole answer to
-	 "which of the several ranges on this register is the one live out",
-	 by the same rule that keys any other reference to its range.
-
-	 WHERE NO RANGE IS OPEN YET, one is opened, exactly as an ordinary use
-	 does -- and that case is the IMPORTANT one, not an edge.  In a
-	 top-tested loop the exit branch precedes the definition it is
-	 indirectly reading: `for (i..) { if (A[i] == stop) break; s += ..; }'
-	 puts the branch at body index 2 and the accumulate at 6, so at the
-	 branch there is no open range for the accumulator and the value live
-	 on the exit edge is the PREVIOUS iteration's.  That is precisely a
-	 cyclic use, and opening a use-headed range lets the normalisation
-	 below fold it into the def-headed range at the bottom -- which is
-	 what puts the branch's indirect use and the later definition in ONE
-	 live range, and is why nothing has to union them by hand.
-
-	 Requiring an already-open range instead would drop the indirect use in
-	 exactly that shape -- the only case where the dependence is not
-	 already implied.
-
-	 TOUCHED is what keeps the tuple case out.  DF reports a tuple at its
-	 first register, so the constituents above it are the regno of no
-	 reference in the body; a range invented for one of them would be a
-	 range on a register nothing names.  A live-out register the body
-	 never references at all is excluded by the same test, and correctly:
-	 it still holds the register the code after the loop reads, so there
-	 is nothing to move.  NREGS comes from the open range where there is
-	 one, because an effect of a different width makes the whole live range
-	 non-renameable and would silently switch renaming off for every
-	 live-out tuple.
-
-	 Every out-of-loop successor counts, EXIT_BLOCK included.  The arc
-	 builder's own version of this picks ONE such successor per branch
-	 block and skips the branch entirely when that search finds none,
-	 which leaves a branch exiting straight to the function's exit
-	 unguarded; here the set is the union over the edges, so there is no
-	 such hole.  */
-      if (JUMP_P (seq[i]) && BLOCK_FOR_INSN (seq[i]) != NULL)
-	{
-	  basic_block jbb = BLOCK_FOR_INSN (seq[i]);
-	  HARD_REG_SET xlive;
-	  edge e;
-	  edge_iterator ei;
-
-	  /* THREADED IN WHERE THE CFG HAS MOVED.  On the
-	     codegen path make_nodes has already created blocks and redirected
-	     edges, so a successor here can be one DF never saw; the caller
-	     captured this set while the CFG was still the loop's.  */
-	  if (pre_xlive && i < pre_xlive->length ())
-	    xlive = (*pre_xlive)[i];
-	  else
-	    {
-	      CLEAR_HARD_REG_SET (xlive);
-	      FOR_EACH_EDGE (e, ei, jbb->succs)
-		{
-		  bitmap lin;
-		  bool inbody = false;
-
-		  for (unsigned z = 0; z < seq.length (); z++)
-		    if (BLOCK_FOR_INSN (seq[z]) == e->dest)
-		      {
-			inbody = true;
-			break;
-		      }
-		  if (inbody || (lin = df_get_live_in (e->dest)) == NULL)
-		    continue;
-		  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
-		    if (bitmap_bit_p (lin, r))
-		      SET_HARD_REG_BIT (xlive, r);
-		}
-	    }
-	  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
-	    {
-	      lms_effect e2;
-
-	      if (!TEST_HARD_REG_BIT (xlive, r) || !bitmap_bit_p (touched, r))
-		continue;
-	      if (open[r] < 0)
-		{
-		  lms_lrange_part *n = new lms_lrange_part ();
-		  n->regno = r;
-		  n->nregs = 1;
-		  n->use_first = false;
-		  n->exit_live = false;
-		  n->renamed = false;
-		  n->noname = false;
-		  n->p2unroll = 1;
-		  n->ec = false;
-		  n->capped = false;
-		  n->tiedroot = false;
-		  n->self = n->parent = (int) lr.length ();
-		  n->first_date = n->last_date = 0;
-		  open[r] = (int) lr.length ();
-		  lr.safe_push (n);
-		}
-	      /* ONE INDIRECT USE PER RANGE, not one per register.  Since the build
-		 fills OPEN across a range's whole span, every register of a tuple
-		 finds the same range here and the per-register loop would push the
-		 same effect once per word -- four copies at (insn, SLOT_INDIRECT) for
-		 a quad, which is the same "one operand in several places" mistake in
-		 the other direction.  */
-	      {
-		bool had = false;
-
-		for (unsigned q = 0; q < lr[open[r]]->effects.length (); q++)
-		  if (lr[open[r]]->effects[q].insn == i
-		      && lr[open[r]]->effects[q].slot == LMS_SLOT_INDIRECT)
-		    {
-		      had = true;
-		      break;
-		    }
-		if (had)
-		  continue;
-	      }
-	      e2.insn = i;
-	      e2.slot = LMS_SLOT_INDIRECT;
-	      e2.nregs = MAX (lr[open[r]]->nregs, 1);
-	      e2.is_def = false;
-	      e2.delayed = false;
-	      lr[open[r]]->effects.safe_push (e2);
-	      if (dump_file && lms_probe)
-		fprintf (dump_file, ";; lvx cms:   XIND body %u r%d -> lr%d"
-			 " (regno %u nregs %d effects %u)\n", i, r, open[r],
-			 lr[open[r]]->regno, lr[open[r]]->nregs,
-			 lr[open[r]]->effects.length ());
-	      /* And this is what EXIT_LIVE now means: a range with an
-		 indirect use is one whose value leaves the loop.  */
-	      lr[open[r]]->exit_live = true;
-	    }
-	}
-
-      /* Then the definitions: each opens a new range.  */
-      FOR_EACH_INSN_DEF (ref, seq[i])
-	{
-	  rtx *dloc = DF_REF_LOC (ref);
-	  rtx reg = (dloc && *dloc && REG_P (*dloc)) ? *dloc
-						     : DF_REF_REG (ref);
-	  int nr = reg && REG_P (reg) ? REG_NREGS (reg) : 1;
-	  unsigned r = (reg && REG_P (reg)) ? REGNO (reg)
-					    : DF_REF_REGNO (ref);
-	  lms_effect e = { i, lms_reg_index (PATTERN (seq[i]),
-						    DF_REF_LOC (ref)),
-			       nr, true, false };
-	  bool nofull = false;
-	  /* A WRITE THAT DOES NOT FULLY AND UNCONDITIONALLY DEFINE ITS VALUE
-	     CANNOT BE EXPANDED.
-
-	     Modulo expansion gives instance I a name of its own and assumes
-	     that name is completely produced each iteration.  Two writes
-	     break the assumption without breaking anything a later check
-	     looks at:
-
-	       PARTIAL     the bytes it does not write still hold what that
-			   name held, which under expansion is instance
-			   I - P2UNROLL's data rather than I - 1's.
-	       PREDICATED  a false guard writes nothing at all, so the name
-			   keeps instance I - P2UNROLL's value.  The same
-			   defect in time rather than in bytes.
-
-	     Neither is caught downstream, and that is why this is a guard
-	     and not a verification: the renamed instruction is perfectly
-	     valid -- a legal write to a legal register -- and `recog'
-	     accepts it.  What is wrong is which instance the UNWRITTEN part
-	     belongs to, and nothing examines that.
-
-	     The third member of the family, a TIED write, is deliberately NOT
-	     here.  Its miss is a refusal rather than a miscompile -- the
-	     expansion puts source and destination in different registers and
-	     the tie fails `recog' -- so the rename site can simply decline to
-	     rewrite a tied operand, which is where it is handled.  Holding
-	     tied-headed ranges here as well costs pipelines for nothing, once
-	     that site reads the right constraint table.
-
-	     Held rather than capped at degree one, which is the same thing
-	     for a range with a single definition and the safer statement for
-	     one with several.  */
-	  if ((DF_REF_FLAGS (ref) & DF_REF_PARTIAL) != 0
-	      || GET_CODE (PATTERN (seq[i])) == COND_EXEC)
-	    {
-	      if (r < FIRST_PSEUDO_REGISTER)
-		{
-		  if (open[r] >= 0)
-		    lms_set_noname (lr[open[r]], LVX_NONAME_PARTIAL);
-		  nofull = true;	/* and the range it may OPEN below */
-		}
-	    }
-
-
-	  /* A READ-MODIFY-WRITE REFERENCE IS ONE OPERAND, and DF reports it
-	     twice -- as a use and as a definition at the SAME location.  The
-	     use already entered it; entering it again as a definition would
-	     put one operand in two live ranges, which is the ambiguity this
-	     structure exists to not have.  The write is what opens a range,
-	     so the range opens and the operand stays the effect it already
-	     is, now marked as the definition that heads it.  */
-
-	  if (r >= FIRST_PSEUDO_REGISTER)
-	    continue;
-	  if (e.slot >= 0)
-	    {
-	      if (seendef.contains (e.slot))
-		continue;		/* another word of one operand */
-	      seendef.safe_push (e.slot);
-	    }
-
-	  /* A DEFINITION OF A SUB-SPAN IS A PARTIAL DEFINITION OF THE RANGE,
-	     not a range of its own.
-
-	     Opening one makes two live ranges PARTIALLY overlap -- [4,8) from
-	     a quad write and [6,8) from a pair write inside it -- which makes
-	     the partial-overlap rule hold BOTH, which puts them on the same
-	     architectural registers, which leaves an intra-cycle circuit that
-	     cannot be linearised.  On vectorised bodies that chain is the
-	     dominant refusal.
-
-	     Attaching costs almost nothing, because a partial definition is
-	     just an effect with an offset:
-
-	       - the HEAD is unchanged.  EFFECTS[0], USE_FIRST, the cyclic
-		 normalisation and the live-out copy identify where the value
-		 ENTERS the range, and a definition in the middle does not
-		 change that;
-	       - ONE INTERVAL is still right.  The range owns its whole span
-		 continuously from first effect to last, which is what
-		 interference needs; a per-sub-span interval would only let
-		 another value pack into part of the span, an optimisation and
-		 not a requirement;
-	       - ONE P2UNROLL is still right.  Every effect addresses
-		 reg[index] + offset, so iteration i's partial definition
-		 writes a different name from iteration i+1's;
-	       - DUP is untouched, precisely because nothing is split: one
-		 operand stays in one root, and the colouring still sees one
-		 unit per tuple so the aligned allocation stays free.
-
-	     And the range then spanning two GENERATIONS of the sub-span
-	     within one iteration needs no renaming to tell them apart: in a
-	     sequential stream the register holds whatever was written last,
-	     and the order between an earlier reader and the partial
-	     definition is an ordinary anti-dependence the schedule already
-	     carries.  */
-	  e.regno = r;
-	  if (open[r] >= 0 && e.slot >= 0)
-	    {
-	      unsigned blo = lr[open[r]]->regno;
-	      unsigned bhi = blo + MAX (lr[open[r]]->nregs, 1);
-
-	      if (r >= blo && r + nr <= bhi && !(r == blo && r + nr == bhi))
-		{
-		  unsigned q;
-
-		  e.offset = (int) (r - blo);
-		  /* A read-modify-write of the sub-span is one operand: the
-		     use already entered it, so mark that effect as the
-		     definition rather than adding a second.  */
-		  for (q = 0; q < lr[open[r]]->effects.length (); q++)
-		    if (lr[open[r]]->effects[q].insn == i
-			&& lr[open[r]]->effects[q].slot == e.slot)
-		      {
-			lr[open[r]]->effects[q].is_def = true;
-			break;
-		      }
-		  if (q == lr[open[r]]->effects.length ())
-		    lr[open[r]]->effects.safe_push (e);
-		  continue;		/* OPEN still owns the whole span */
-		}
-	    }
-
-	  /* THE FIRST CONTRIBUTOR OF A COMPOSITE OPENS THE WHOLE SPAN, so the
-	     writes that complete it meet an open range that contains them and
-	     attach as partial definitions at their offsets, above.  The
-	     effect keeps its own width and takes its offset from the span's
-	     base, exactly as a sub-span write entered later does.  */
-	  unsigned cbase = r;
-	  int cregs = nr;
-
-	  if (lms_composite_head (i, e.slot, &cbase, &cregs))
-	    {
-	      e.offset = (int) (r - cbase);
-	      lms_comp_opened++;
-	      /* Per LOOP, for the retry: the per-walk counter above is reset
-		 by every analysis of the loop, and the question the
-		 relaxation asks is whether composing changed anything at
-		 all.  */
-	      lms_composite_uses++;
-	      if (dump_file && lms_probe)
-		lms_dump (";; lvx cms:   COMPOSITE body %u slot %d r%u+%d"
-			      " opens r%u+%d\n", i, e.slot, r, nr, cbase,
-			      cregs);
-	    }
-
-	  lms_lrange_part *n = new lms_lrange_part ();
-	  n->regno = cbase;
-	  n->nregs = cregs;
-	  n->use_first = false;
-	  n->exit_live = false;
-	  n->renamed = false;
-	  /* NOFULL IS THE PARTIAL WRITE'S OTHER HALF.  The site that sets
-	     `noname' on an already-open range also sets NOFULL for the range the
-	     write OPENS, which is this one, so the cause is recorded here as well
-	     and no part carries the bit with no cause.  */
-	  n->noname = false;
-	  n->noname_why = LVX_NONAME_NONE;
-	  if (nofull)
-	    lms_set_noname (n, LVX_NONAME_PARTIAL);
-	  n->p2unroll = 1;
-	  n->ec = false;
-	  n->capped = false;
-	  n->tiedroot = false;
-	  n->self = n->parent = (int) lr.length ();
-	  n->first_date = n->last_date = 0;
-	  n->effects.safe_push (e);
-	  lr.safe_push (n);
-	  if (e.slot >= 0 && open[r] >= 0)
-	    for (unsigned q = 0; q < lr[open[r]]->effects.length (); q++)
-	      if (lr[open[r]]->effects[q].insn == i
-		  && lr[open[r]]->effects[q].slot == e.slot)
-		{
-		  /* The same operand: drop the use's copy, and put the two
-		     ranges in one live range -- the operand is read and written
-		     in place, so one register has to serve both.  */
-		  lr[open[r]]->effects.ordered_remove (q);
-		  lms_lrange_union (lr, n, lr[open[r]]);
-		  break;
-		}
-	  for (int w = 0; w < cregs && cbase + w < FIRST_PSEUDO_REGISTER; w++)
-	    open[cbase + w] = (int) lr.length () - 1;
-	}
-    }
 
   if (lms_composite && dump_file && lms_probe
       && (lms_comp_found || lms_comp_abort))
@@ -3289,58 +2848,6 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      reaching definition, so there is nothing left to normalise -- and this
      pass is the one that does not survive several classes per register, which
      is why removing it rather than generalising it is the point.  */
-  for (int r = 0; !lms_carve && r < FIRST_PSEUDO_REGISTER; r++)
-    {
-      int first = -1, last = -1;
-
-      for (unsigned k = 0; k < lr.length (); k++)
-	/* WHICH CLASSES BELONG TO R.  The scan keys a range by its base, so a
-	   tuple is found only at its first register; carving derives the span
-	   from the references, so the test is CONTAINMENT -- the quad
-	   assembled at [34,36) must be found for r35 as well, or the wrap of a
-	   value read through its upper half goes unnormalised.  */
-	if ((lms_carve
-	     ? ((unsigned) r >= lr[k]->regno
-		&& (unsigned) r < lr[k]->regno + (unsigned) MAX (lr[k]->nregs,
-								 1))
-	     : (int) lr[k]->regno == r)
-	    && !lr[k]->effects.is_empty ())
-	  {
-	    if (first < 0)
-	      first = (int) k;
-	    last = (int) k;
-	  }
-      if (first < 0 || first == last)
-	continue;
-      /* The earliest range must be use-headed and the latest def-headed.  */
-      if (lr[first]->effects[0].is_def || !lr[last]->effects[0].is_def)
-	continue;
-
-      for (unsigned e = 0; e < lr[first]->effects.length (); e++)
-	{
-	  lms_effect d = lr[first]->effects[e];
-	  d.delayed = true;
-	  lr[last]->effects.safe_push (d);
-	}
-      lr[last]->use_first = true;
-      /* THE FLAGS MOVE WITH THE EFFECTS.  The use-headed part is emptied
-	 below, and an empty part is skipped by everything after this -- the
-	 union walk that ORs exit_live into the root included.  Otherwise an exit
-	 that reads the register BEFORE its definition in the body -- the
-	 induction variable of `for (i..) if (x & (1 << i)) break; i++;'
-	 read by the exit's return -- has its indirect use recorded on this
-	 part and then lost: the root says exit_live=0, the range is renamed
-	 with two names and no copy back, and every exit taken from the kernel
-	 copy that holds the other name returns the previous iteration's value.  */
-      lr[last]->exit_live |= lr[first]->exit_live;
-      /* THE CAUSE TRAVELS WITH THE BIT, so a part that inherits `noname'
-	 through the normalisation reports a cause.  First wins here too: if
-	 LAST already has a cause it keeps it, since that one fired earlier.  */
-      if (lr[first]->noname)
-	lms_set_noname (lr[last],
-			    (enum lms_noname_cause) lr[first]->noname_why);
-      lr[first]->effects.truncate (0);
-    }
 
   /* CARVE LINES 14-17, placed HERE and not at the end of the function: the
      walk leaves each effect's absolute register and no offset, and everything
@@ -3348,8 +2855,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      counts units and holds, every consumer outside this file -- reads
      `offset'.  The cyclic normalisation moves effects between classes, which
      is why this follows it rather than preceding it.  */
-  if (lms_carve)
-    lms_carve_finish (lr);
+  lms_carve_finish (lr);
 
   /* THE TIE UNIFICATION.
 
@@ -3514,8 +3020,6 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	 the one place a stored offset has to be revised, and the reason it is
 	 safe here is that nothing has read an offset yet: this loop runs
 	 before the colouring and before every consumer outside this file.  */
-      if (lr[k]->regno != lr[root]->regno && !lms_rebase_names)
-	lms_set_noname (lr[k], LVX_NONAME_REBASE);
       {
 	unsigned lo = MIN (lr[root]->regno, lr[k]->regno);
 	unsigned hi = MAX (lr[root]->regno
@@ -3722,78 +3226,6 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      because it is immediate and sound, which is this file's own stated
      fallback for the general shape; unioning them into one range of the
      reference's span is the better answer.  */
-  for (unsigned k = 0; !lms_carve && k < lr.length (); k++)
-    {
-      /* SKIPPED ENTIRELY UNDER CARVING, because its premise cannot arise
-	 there: CARVE's one rule unions the classes of every register a
-	 reference spans, so no effect is ever wider than the class holding it
-	 and no word of a reference is accounted nowhere.  This guard is the
-	 scan's compensation for keying a reference on its base register
-	 alone.  */
-      if (lr[k]->effects.is_empty ())
-	continue;
-      for (unsigned e = 0; e < lr[k]->effects.length (); e++)
-	{
-	  unsigned base, top;
-	  bool inside;
-	  int rk;
-
-	  if (lr[k]->effects[e].slot < 0)
-	    continue;
-	  if (MAX (lr[k]->effects[e].nregs, 1) <= 1)
-	    continue;
-	  base = lr[k]->regno + lr[k]->effects[e].offset;
-	  top = base + MAX (lr[k]->effects[e].nregs, 1);
-	  rk = lms_lrange_root (lr, (int) k);
-	  /* A REFERENCE INSIDE ITS OWN RANGE'S SPAN REACHES NOTHING NEW.  This
-	     guard exists for a reference WIDER than the range it is attached to,
-	     whose other words nothing accounts.  One that lies within its own
-	     range's span overlaps another range only
-	     where the two RANGES overlap, and the span loop above already judges
-	     that: an exact overlap is two values of one tuple and is fine, a
-	     partial one is held.  Holding it here as well would hold every 256-bit
-	     value whose 128-bit halves are read or updated in place -- `lo' a quad,
-	     `mulwq' each pair, `so' the quad -- because the next value of the same
-	     quad overlaps the halves' references; the store's read would then stay
-	     ordered before the next iteration's load, a circuit of a dozen or more
-	     cycles on every vectorized streaming loop.  Counted, because renaming
-	     them costs registers and the loop may then find no colourable kernel;
-	     see lms_wide_inside_on.  */
-	  inside = (base >= lr[k]->regno
-		    && top <= lr[k]->regno + MAX (lr[k]->nregs, 1));
-	  for (unsigned j = 0; j < lr.length (); j++)
-	    {
-	      unsigned jlo, jhi;
-	      int rj;
-
-	      if (j == k || lr[j]->effects.is_empty ())
-		continue;
-	      rj = lms_lrange_root (lr, (int) j);
-	      if (rj == rk)
-		continue;
-	      jlo = lr[j]->regno;
-	      jhi = jlo + MAX (lr[j]->nregs, 1);
-	      if (jlo < top && base < jhi && inside && lms_wide_inside_on)
-		{
-		  lms_wide_inside_releases++;
-		  continue;
-		}
-	      if (jlo < top && base < jhi)
-		{
-		  if (dump_file && lms_probe
-		      && lms_lrange_invariant_p (lr, rj))
-		    lms_dump (";; lvx cms:   WIDEREACH lr%d r%u+%d held by"
-				  " lr%u's effect insn=%u nregs=%d %s\n", rj,
-				  lr[rj]->regno, lr[rj]->nregs, k,
-				  lr[k]->effects[e].insn,
-				  lr[k]->effects[e].nregs,
-				  lr[k]->effects[e].is_def ? "DEF" : "read");
-		  lms_hold_range (lr, rj, 6);
-		  lms_hold_range (lr, rk, 6);
-		}
-	    }
-	}
-    }
 
   /* THE DOLOOP COUNTER IS HELD, NOT RENAMED.
 
