@@ -2447,19 +2447,23 @@ bool lms_wide_inside_on = true;
 
 int lms_wide_inside_releases;
 
-/* THE COMPOSITE IS A RELAXATION TOO, and it is the newest of them.  It looks
-   like a pure structural tidy -- the same references, partitioned better --
-   but the arc rules READ the partition: lms_antidep_real_p compares the two
-   references' live-range ROOTS, and the GRAPH asks it, so composing changes
-   which anti-dependences are dropped and therefore the schedule.  Measured on
-   tsvc.c: 100 more arcs dropped and the sum of RecMII down 38.  A loop that
-   fails while it is in effect is therefore analysed again without it, like
-   every other relaxation, or the composite could cost a pipeline it cannot
-   give back.  */
-bool lms_composite_on = true;
+/* THE COMPOSITE IS NO LONGER A RELAXATION.  It was one while the incremental
+   scan existed: the scan's definition path asked lms_composite_head where a
+   tiling began and opened the whole span there, which changed the partition,
+   and the arc rules READ the partition -- lms_antidep_real_p compares live-range
+   ROOTS -- so composing changed which anti-dependences were dropped and had to
+   be withdrawable like any other relaxation.  Carving makes the same tuple one
+   value by its own union rule, so nothing consumes the tiling and the
+   withdrawal had nothing to withdraw: `lms_composite_uses' could never leave
+   zero and the retry was provably dead.  The ANALYSIS is kept -- see
+   lms_find_composites below -- because the memory-access WIDENING it is the
+   right input for is undecided, not because anything reads it today.
 
-int lms_composite_uses;
-
+   WIDENING, not coalescing: the words mean different things here.  Widening
+   replaces several narrow memory accesses by one wide one, which is what a
+   tiling of an aligned span is evidence for.  Coalescing removes a COPY by
+   giving its two ends one register, which is what §3.2's tied rooting owes
+   and what lms_copy_pref does for a live-out range.  */
 bool lms_retry_wanted;
 
 /* AN INTERVAL NO EMITTABLE MODEL EXISTS AT, SEARCHED PAST.
@@ -2481,8 +2485,7 @@ bool
 lms_relaxed_p (void)
 {
   return ((lms_delayed_war_drop_on && lms_delayed_war_drops > 0)
-	  || (lms_wide_inside_on && lms_wide_inside_releases > 0)
-	  || (lms_composite_on && lms_composite_uses > 0));
+	  || (lms_wide_inside_on && lms_wide_inside_releases > 0));
 }
 
 /* THE COMPOSITE SPANS: a wide value assembled from narrower writes.
@@ -2552,7 +2555,7 @@ static auto_vec<lms_composite_at> lms_comp_at;
    composites the walk actually opened (a recognised one whose first
    contributor turns out to be an interior write of an already-open range is
    left alone).  */
-static int lms_comp_found, lms_comp_abort, lms_comp_opened;
+static int lms_comp_found, lms_comp_abort;
 
 /* The span of one reference, as the walk computes it: the REG as written,
    not the df_ref, so that a tuple is one reference of N words rather than N.  */
@@ -2576,8 +2579,8 @@ lms_find_composites (const auto_vec<rtx_insn *> &seq)
   auto_vec<int> sregs;
 
   lms_comp_at.truncate (0);
-  lms_comp_found = lms_comp_abort = lms_comp_opened = 0;
-  if (!lms_composite || !lms_composite_on)
+  lms_comp_found = lms_comp_abort = 0;
+  if (!lms_composite)
     return;
 
   /* The candidate spans, smallest first: a pair composes before the quad that
@@ -2711,22 +2714,6 @@ lms_find_composites (const auto_vec<rtx_insn *> &seq)
 
 }
 
-/* The composite SPAN that this definition heads, or false.  */
-
-static bool
-lms_composite_head (unsigned i, int slot, unsigned *base, int *nregs)
-{
-  if (!lms_composite || slot < 0)
-    return false;
-  for (unsigned z = 0; z < lms_comp_at.length (); z++)
-    if (lms_comp_at[z].insn == i && lms_comp_at[z].slot == slot)
-      {
-	*base = lms_comp_at[z].base;
-	*nregs = lms_comp_at[z].nregs;
-	return true;
-      }
-  return false;
-}
 
 void
 lms_build_lranges (const auto_vec<rtx_insn *> &seq,
@@ -2821,8 +2808,8 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 
   if (lms_composite && dump_file && lms_probe
       && (lms_comp_found || lms_comp_abort))
-    lms_dump (";; lvx cms:   COMPOSITE found=%d opened=%d abandoned=%d\n",
-		  lms_comp_found, lms_comp_opened, lms_comp_abort);
+    lms_dump (";; lvx cms:   COMPOSITE found=%d abandoned=%d\n",
+		  lms_comp_found, lms_comp_abort);
 
   /* THE CYCLIC NORMALISATION.  A register read before it is written in the
      body is reading the value the LAST definition of that register produced

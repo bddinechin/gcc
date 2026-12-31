@@ -914,9 +914,6 @@ extern bool lms_delayed_war_drop_on;
 extern int lms_delayed_war_drops;
 extern bool lms_wide_inside_on;
 extern int lms_wide_inside_releases;
-extern bool lms_composite_on;
-
-extern int lms_composite_uses;
 
 extern bool lms_retry_wanted;
 extern int lms_ii_floor;

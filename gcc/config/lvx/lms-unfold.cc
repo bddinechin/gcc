@@ -1687,13 +1687,13 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
      multiplicative reduction on top of the rounding one -- but only where
      the LSU class is what binds ResMII, since removing demand from a counter
      that is not the maximum buys nothing.  So UCOAL is reported beside the
-     binding resource, and UWIDE is what the coalescing alone would take off
+     binding resource, and UWIDE is what the widening alone would take off
      the binding counter.
 
      WHAT THIS DELIBERATELY DOES NOT CLAIM.  Alignment: the peel aligns the
-     TRIP COUNT, not the address, so a 2 x 64 -> 128 coalesce needs the base
+     TRIP COUNT, not the address, so a 2 x 64 -> 128 widening needs the base
      to be 16-byte aligned and this does not know that.  So UCOAL counts
-     accesses whose STRIDE permits coalescing and says nothing about whether
+     accesses whose STRIDE permits widening and says nothing about whether
      the wider form is legal on the actual pointer.  It is an upper bound on
      the opportunity, which is the honest direction for a figure that exists
      to decide whether to build the transformation.  */
@@ -1879,7 +1879,7 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
 	      continue;
 	    /* Unit stride in units of the access itself: u iterations then
 	       touch u * size CONTIGUOUS bytes.  A negative step is the same
-	       run walked downwards and coalesces identically.  */
+	       run walked downwards and widens identically.  */
 	    if (iv->step != iv->size && iv->step != -iv->size)
 	      continue;
 	    /* The wider form has to exist: 128- and 256-bit accesses do,
@@ -1892,7 +1892,7 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
 	  }
 
 	/* The displacement question, over the same references.  Asked for
-	   every memory reference and not only the coalescable ones, because
+	   every memory reference and not only the widenable ones, because
 	   codegen has to form EVERY copy and not just the ones that merge.  */
 	for (unsigned i = 0; i < seq.length () && i < uivs.length (); i++)
 	  {
