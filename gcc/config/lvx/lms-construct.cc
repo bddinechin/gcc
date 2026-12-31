@@ -2355,7 +2355,7 @@ lms_emit_pipeline_pre (lms_emit_ctx &ctx)
       for (unsigned g = 0; g < lr.length (); g++)
 	{
 	  lms_lrange_part *q = lr[g];
-	  for (int x = 0; x < LMS_MAX_KUNROLL; x++)
+	  for (int x = 0; x < q->p2unroll && x < LMS_MAX_KUNROLL; x++)
 	    if (q->reg[x] >= 0 && q->reg[x] < 64)
 	      for (int t = 0; t < MAX (q->nregs, 1) && q->reg[x] + t < 64; t++)
 		free_regs &= ~((unsigned HOST_WIDE_INT) 1 << (q->reg[x] + t));
@@ -2522,7 +2522,7 @@ lms_emit_pipeline_guards (lms_emit_ctx &ctx)
 	      for (unsigned g = 0; g < lr.length (); g++)
 		{
 		  lms_lrange_part *q = lr[g];
-		  for (int x = 0; x < LMS_MAX_KUNROLL; x++)
+		  for (int x = 0; x < q->p2unroll && x < LMS_MAX_KUNROLL; x++)
 		    if (q->reg[x] >= 0 && q->reg[x] < 64)
 		      for (int t = 0; t < MAX (q->nregs, 1) && q->reg[x] + t < 64;
 			   t++)
@@ -4375,7 +4375,7 @@ lms_emit_pipeline_liveout (lms_emit_ctx &ctx)
 	 each name would leave the other registers of a 2- or 4-register value
 	 looking free, and the scratch could be chosen INSIDE a live tuple.  */
       for (unsigned g = 0; g < lr.length (); g++)
-	for (int x = 0; x < LMS_MAX_KUNROLL; x++)
+	for (int x = 0; x < lr[g]->p2unroll && x < LMS_MAX_KUNROLL; x++)
 	  if (lr[g]->reg[x] >= 0 && lr[g]->reg[x] < 64)
 	    for (int t = 0; t < MAX (lr[g]->nregs, 1)
 			    && lr[g]->reg[x] + t < 64; t++)
