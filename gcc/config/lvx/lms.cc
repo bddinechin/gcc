@@ -2621,7 +2621,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 
 	  if (!lms_pipeline)
 	    {
-	      built = lms_make_nodes (&site, loop, &plnodes, &cgblocks,
+	      built = lms_make_nodes (&site, &plnodes, &cgblocks,
 					  &nwhy);
 	      lms_dump (";; lvx cms: fn=%s loop %d make_nodes %s blocks=%u"
 			    " nodes=%u\n", current_function_name (),
@@ -3099,7 +3099,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		else
 		  {
 		    /* Every check has passed: now the CFG may be touched.  */
-		    built = lms_make_nodes (&site, loop, &plnodes,
+		    built = lms_make_nodes (&site, &plnodes,
 						&cgblocks, &nwhy);
 		    lms_dump (";; lvx cms: fn=%s loop %d make_nodes %s"
 				  " blocks=%u nodes=%u\n",

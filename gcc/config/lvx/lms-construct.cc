@@ -936,7 +936,7 @@ lms_dump_cfg (const char *when)
 }
 
 bool
-lms_make_nodes (const struct lms_site *site, class loop *loop,
+lms_make_nodes (const struct lms_site *site,
 		    const auto_vec<lms_node> *nodes,
 		    auto_vec<basic_block> *blocks, const char **why)
 {
@@ -4435,16 +4435,13 @@ lms_emit_pipeline_liveout (lms_emit_ctx &ctx)
 }
 
 static bool
-lms_emit_pipeline_entry (lms_emit_ctx &ctx)
+lms_emit_pipeline_entry (lms_emit_ctx &ctx ATTRIBUTE_UNUSED)
 {
-  auto &site = ctx.site;
-  auto &seq = ctx.seq;
-  auto &blocks = ctx.blocks;
-  auto &lr = ctx.lr;
-  auto &avail = ctx.avail;
-  auto &why = ctx.why;
-  auto &nnode = ctx.nnode;
-  auto &nemit = ctx.nemit;
+  /* A DOCUMENTED NO-OP, not an unfinished phase.  It takes the context
+     like its sibling phases and reads nothing from it; the eight
+     `auto &x = ctx.x' bindings it used to open were dead and are gone.
+     Kept because the sequence of emit phases reads as a list and because
+     of what follows.  */
 
   /* THE ENTRY COPY IS NOT HERE, and the reason is worth keeping.
 

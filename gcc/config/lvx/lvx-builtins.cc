@@ -998,7 +998,8 @@ struct lvx_builtin_desc
  }
 
 AVAIL (true, true)
-AVAIL (lvx_1, LVX_1)
+/* No AVAIL (lvx_1, ...): every lvx-1 builtin is unconditional, so the
+   predicate was generated and never named by any lvx-builtins.def entry.  */
 AVAIL (lvx_2, LVX_2)
 
 static inline const char *

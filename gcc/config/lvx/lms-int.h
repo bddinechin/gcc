@@ -1211,7 +1211,7 @@ lms_emit_borrow_saves (const struct lms_site *site,
 			   HARD_REG_SET borrowed);
 
 bool
-lms_make_nodes (const struct lms_site *site, class loop *loop,
+lms_make_nodes (const struct lms_site *site,
 		    const auto_vec<lms_node> *nodes,
 		    auto_vec<basic_block> *blocks, const char **why);
 

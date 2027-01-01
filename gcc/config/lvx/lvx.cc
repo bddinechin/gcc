@@ -12356,25 +12356,16 @@ lvx_split_plus_const (rtx x, HOST_WIDE_INT *c)
   return x;
 }
 
-/* True if INSN's writes read their own destination, so that an output or anti
-   dependence on it is real and register renaming cannot remove it.
-
-   Two cases, and the attribute is not one of them.  A COND_EXEC write may not
-   happen, so the destination's previous value survives it: the write is a
-   read-modify-write, and these are what if-conversion produces, which is most
-   of them.  A tied input-output names the destination as a source outright.
-
-   `get_attr_guarded' does NOT answer this.  It defaults to `no' and is set on
-   exactly two hand-written patterns in control.md, so testing it kept output
-   dependences for those two and dropped them for every COND_EXEC CE3 made --
-   precisely backwards.  */
-
-static bool
-lvx_insn_def_reads_dest_p (rtx_insn *insn)
-{
-  return (GET_CODE (PATTERN (insn)) == COND_EXEC
-	  || lvx_insn_has_tied_operand_p (insn));
-}
+/* `get_attr_guarded' DOES NOT ANSWER "does this write read its own
+   destination".  Kept as a warning after lvx_insn_def_reads_dest_p was deleted
+   unreferenced, because the trap outlives the function: the attribute defaults
+   to `no' and is set on exactly two hand-written patterns in control.md, so
+   testing it keeps output dependences for those two and drops them for every
+   COND_EXEC that CE3 made -- precisely backwards.  The two cases that do answer
+   it are a COND_EXEC write, whose destination's previous value survives a false
+   predicate and which is therefore a read-modify-write, and a tied input-output,
+   which names the destination as a source outright; lvx_insn_has_tied_operand_p
+   answers the second.  */
 
 /* Give every innermost loop a single-entry preheader and lay its body out as
    one run, so that EBB formation sees the body whole and the software
@@ -13500,39 +13491,12 @@ typedef int complex_part_t;
 #define BOTH_P ((complex_part_t) 2)
 #define TREE_COMPLEX_BOTH_PARTS(x) (x)
 
-static rtx
-lvx_gen_rtx_complex (machine_mode mode, rtx real_part, rtx imag_part)
-{
-  machine_mode imode = GET_MODE_INNER (mode);
+/* lvx_gen_rtx_complex and its TARGET_GEN_RTX_COMPLEX registration were deleted
+   unreferenced.  The registration could never have fired: the note above says
+   these hooks are not in target.def / targhooks, so the macro named a function
+   nothing consulted.  The complex_part_t / REAL_P / IMAG_P / BOTH_P vocabulary
+   stays -- lvx_read_complex_part and its siblings use it.  */
 
-  /* Still use concat for unitialized registers.  */
-  if (real_part && imag_part
-      && ((CONST_INT_P (real_part) && CONST_INT_P (imag_part))
-	  || (CONST_DOUBLE_P (real_part) && CONST_DOUBLE_P (imag_part))))
-    return gen_rtx_CONCAT (mode, real_part, imag_part);
-
-  bool saved_generating_concat_p = generating_concat_p;
-  generating_concat_p = false;
-  rtx complex_reg = gen_reg_rtx (mode);
-  generating_concat_p = saved_generating_concat_p;
-
-  if (real_part)
-    {
-      gcc_assert (imode == GET_MODE (real_part));
-      write_complex_part (complex_reg, real_part, REAL_P, true);
-    }
-
-  if (imag_part)
-    {
-      gcc_assert (imode == GET_MODE (imag_part));
-      write_complex_part (complex_reg, imag_part, IMAG_P, false);
-    }
-
-  return complex_reg;
-}
-
-#undef TARGET_GEN_RTX_COMPLEX
-#define TARGET_GEN_RTX_COMPLEX lvx_gen_rtx_complex
 
 rtx
 lvx_read_complex_part (rtx cplx, complex_part_t part)

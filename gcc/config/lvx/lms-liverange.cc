@@ -2741,14 +2741,11 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
      -1.  A use with no open range is a reference to the previous iteration's
      value and opens one of its own, which the normalisation below folds into
      the register's first range.  */
-  int open[FIRST_PSEUDO_REGISTER];
   /* The hard registers the body references at all, which is what an indirect
      use is allowed to open a range on -- see the long note at the indirect
      uses below.  */
   auto_bitmap touched;
 
-  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
-    open[r] = -1;
   for (unsigned i = 0; i < seq.length (); i++)
     {
       df_ref ref;
@@ -3279,8 +3276,14 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
       for (unsigned i = 0; bg && bdly && i < seq.length (); i++)
 	if (NONDEBUG_INSN_P (seq[i]) && lms_unfold_guarded_p (seq[i]))
 	  {
+	    /* REGNO EXPLICITLY, not left to value-initialisation.  It is
+	       benign today only because lms_carve_finish, the one reader --
+	       it derives `offset = regno - lo' -- has already run by the time
+	       this is pushed.  A defaulted 0 would name r0, which is a real
+	       register, and would give this effect `offset = -lo' the moment
+	       anything derived offsets again.  */
 	    lms_effect ge = { i, LMS_SLOT_GUARD, MAX (bg->nregs, 1), false,
-			      true, 0, false };
+			      true, 0, false, bg->regno };
 	    bg->effects.safe_push (ge);
 	  }
     }
@@ -7521,7 +7524,8 @@ lms_verify_slots (const auto_vec<rtx_insn *> &seq,
 		  if (order <= 3)
 		    lms_dump (";; lvx cms:   slot order path=%u"
 				  " cons=%d@%d/pos%d prod=%d@%d/pos%d"
-				  " omega=%u kcons=%d kprod=%d\n", ep,
+				  " omega=" HOST_WIDE_INT_PRINT_DEC
+				  " kcons=%d kprod=%d\n", ep,
 				  slots[q].insn, slots[q].iter, pos[ct],
 				  pi, pl, pos[pt], arcs[a].omega,
 				  inkernel[ct], inkernel[pt]);

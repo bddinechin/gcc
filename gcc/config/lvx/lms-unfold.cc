@@ -2024,13 +2024,6 @@ lms_pipeline_loop_unfold (lms_loop_ctx &ctx)
   auto &uguardwhy = ctx.uguardwhy;
   auto &uguardok = ctx.uguardok;
   auto &ltunref = ctx.ltunref;
-  auto &ufii = ctx.ufii;
-  auto &ufiir = ctx.ufiir;
-  auto &ufu = ctx.ufu;
-  auto &ufspan = ctx.ufspan;
-  auto &ufrspan = ctx.ufrspan;
-  auto &ufiiwhy = ctx.ufiiwhy;
-  auto &ufiirwhy = ctx.ufiirwhy;
   auto &uladu = ctx.uladu;
   auto &uladii = ctx.uladii;
   auto &ulad1 = ctx.ulad1;
