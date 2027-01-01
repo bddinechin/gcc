@@ -1327,48 +1327,6 @@ lms_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn,
 #undef LMS_DOLOOP_ADD
 }
 
-/* The issue counters by name and index, so a blame can say WHICH resource
-   refused a task.  The index past the last counter stands for the issue rate,
-   which is a bound on the bundle rather than one of the ISA's resource
-   counters.  */
-
-static const char *const lms_resource_name[] = {
-#define LMS_RESOURCE_NAME(R) #R,
-  LVX_ISSUE_RESOURCES (LMS_RESOURCE_NAME)
-#undef LMS_RESOURCE_NAME
-  "issue"
-};
-
-#define LMS_NRESOURCES   ((int) (sizeof (lms_resource_name) / sizeof (lms_resource_name[0])))
-
-/* Which counter refuses INSN in SLOT, as an index into
-   lms_resource_name, or -1 if it fits.  The first that overflows is
-   reported: a task displaced from a cycle is displaced by one thing, and
-   attributing it to the first is enough to aim the next construction.  */
-
-static int
-lms_blocking_resource (const struct lvx_sched_resources *slot,
-			   rtx_insn *insn, int when)
-{
-  struct lvx_sched_resources trial = *slot;
-  int idx = 0;
-
-  lms_resources_add (&trial, insn, when);
-
-#define LMS_BLOCK(R)						\
-  {									\
-    if (trial.R##_count > (unsigned) lvx_issue_availability.R)		\
-      return idx;							\
-    idx++;								\
-  }
-  LVX_ISSUE_RESOURCES (LMS_BLOCK)
-#undef LMS_BLOCK
-
-  if (trial.ninsns_count > (unsigned) lvx_sched_issue_rate ())
-    return idx;
-  return -1;
-}
-
 /* THE ROLLING MRT.
 
    An II-row residue table carrying exactly ONE instance per instruction -- the
@@ -1460,31 +1418,6 @@ lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
   if (old >= 0)
     lms_resources_add (&mrt[(unsigned) old], insn, mwhen[i]);
   return v;
-}
-
-/* Whether INSN reserves anything of the counter at index WANT.  Used to find
-   the tasks holding the resource that displaced another -- the culprits a
-   release date should move out of the way.  */
-
-static bool
-lms_insn_uses_resource_p (rtx_insn *insn, int want)
-{
-  struct lvx_sched_resources d;
-  int idx = 0;
-
-  memset (&d, 0, sizeof (d));
-  lms_resources_add (&d, insn);
-
-#define LMS_USES(R)							\
-  {									\
-    if (idx == want)							\
-      return d.R##_count > 0;						\
-    idx++;								\
-  }
-  LVX_ISSUE_RESOURCES (LMS_USES)
-#undef LMS_USES
-
-  return idx == want && d.ninsns_count > 0;
 }
 
 const int lms_rclass_size[LVX_RC_N] = { 64, 32, 16 };
