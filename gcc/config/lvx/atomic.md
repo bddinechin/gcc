@@ -60,7 +60,7 @@
        only in address space, the match_dup stopped matching, and every
        __atomic_compare_exchange_n ICEd with "unrecognizable insn".  */
     rtx mem = copy_rtx (operands[1]);
-    set_mem_addr_space (mem, LVX_ADDR_SPACE_BYPASS);
+    set_mem_addr_space (mem, LVX_ADDR_SPACE_NONTEMPORAL);
     emit_move_insn (operands[0], mem);
     lvx_emit_post_barrier (operands[2]);
     DONE;

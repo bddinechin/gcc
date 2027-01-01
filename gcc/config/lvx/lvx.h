@@ -760,10 +760,26 @@ void lvx_profile_hook (void);
    SImode or HImode. */
 #define FUNCTION_MODE Pmode
 
-/* The __bypass, __preload and __speculate address spaces refers to the same
- * memory but direct load instructions to use a variant modifier.  */
-#define LVX_ADDR_SPACE_BYPASS 1
-#define LVX_ADDR_SPACE_PRELOAD 2
+/* THE SAME MEMORY, A DIFFERENT COST.  __nontemporal, __streaming and
+   __speculate name the same bytes as the generic space and only direct a load
+   to a variant modifier; nothing about addressing or coherency changes.  The
+   bypass path snoops the L1, so a non-temporal load sees an earlier cached
+   store to the same line whatever PCR_L1CE says -- that bit is coherency
+   against other agents, not against the core's own stores (lvx-mds
+   Modifier.yml, decided 2026-10-16).  So the choice is one of cost alone, and
+   these spaces are ONE way for a program to make it, not the only legal one:
+   the compiler may choose .u or .us for any load.
+
+   NAMED FOR WHAT THEY ARE, since 2027-01-01.  __nontemporal (".u") says the
+   line is not retained -- a locality statement, and the same notion GCC's own
+   storent optab carries for stores.  __streaming (".us") adds Dismissible: the
+   load cannot fault, so it may be hoisted above the test that guards it, which
+   is what lets a schedule move data ahead of its use, in the sense "stream"
+   carries in the stream-architecture literature.  They were __bypass and
+   __preload, and the second named a facility this ISA has not got -- there is
+   no preload or prefetch instruction in the opcode table at all.  */
+#define LVX_ADDR_SPACE_NONTEMPORAL 1
+#define LVX_ADDR_SPACE_STREAMING 2
 #define LVX_ADDR_SPACE_SPECULATE 3
 #define LVX_ADDR_SPACE_CONVERT 4
 #define LVX_ADDR_SPACE_SYSCALL 5
@@ -771,8 +787,8 @@ void lvx_profile_hook (void);
 #define REGISTER_TARGET_PRAGMAS()                                              \
   do                                                                           \
     {                                                                          \
-      c_register_addr_space ("__bypass", LVX_ADDR_SPACE_BYPASS);               \
-      c_register_addr_space ("__preload", LVX_ADDR_SPACE_PRELOAD);             \
+      c_register_addr_space ("__nontemporal", LVX_ADDR_SPACE_NONTEMPORAL);     \
+      c_register_addr_space ("__streaming", LVX_ADDR_SPACE_STREAMING);         \
       c_register_addr_space ("__speculate", LVX_ADDR_SPACE_SPECULATE);         \
       c_register_addr_space ("__convert", LVX_ADDR_SPACE_CONVERT);             \
       /* The __syscall address space is for internal use only.  */             \

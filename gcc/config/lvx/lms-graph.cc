@@ -336,13 +336,13 @@ lms_dump (const char *fmt, ...)
 /* How much longer -mlms-load-latency says this instruction's result takes than
    the machine description does, or 0.
 
-   A load carries a "variant" (cached, speculate, uncached, preload) and the
+   A load carries a "variant" (cached, speculate, non-temporal, streaming) and the
    description prices them apart: a cached or speculative load is 3 cycles (4
    for an xload) while an UNCACHED one is 15, because it commits at SR, the last
    pipeline stage.  The probe otherwise sees whatever GCC emitted, which is the
    cached form -- so every figure it reports is a cached-memory figure.  A
    kernel streaming data it will not reuse, or one whose speculated loads can
-   only be had as `.us' (uncached AND dismissible), pays 15.  This lever
+   only be had as `.us' (STREAMING: not retained AND dismissible), pays 15.  This lever
    charges that so the sensitivity can be measured rather than guessed.
 
    Returned as a DELTA added to whatever the normal path computed, so that the
@@ -394,7 +394,7 @@ lms_unspec_reason (rtx_insn *insn, bitmap bodydef)
     {
       enum lvx_variant v = lvx_insn_variant (insn);
 
-      if (v != LVX_VARIANT_SPECULATE && v != LVX_VARIANT_PRELOAD)
+      if (v != LVX_VARIANT_SPECULATE && v != LVX_VARIANT_STREAMING)
 	return "load-not-dismissible";
     }
   if (flag_trapping_math && lvx_fp_insn_p (insn))
@@ -930,7 +930,7 @@ lms_speculated_load_p (rtx_insn *insn, bitmap bodydef)
     return false;
 
   enum lvx_variant v = lvx_insn_variant (insn);
-  if (v == LVX_VARIANT_SPECULATE || v == LVX_VARIANT_PRELOAD)
+  if (v == LVX_VARIANT_SPECULATE || v == LVX_VARIANT_STREAMING)
     /* Already dismissible, so nothing to promote.  */
     return false;
 

@@ -4984,10 +4984,10 @@ lvx_addr_space_variant (addr_space_t as)
     {
     case LVX_ADDR_SPACE_SPECULATE:
       return LVX_VARIANT_SPECULATE;
-    case LVX_ADDR_SPACE_BYPASS:
-      return LVX_VARIANT_UNCACHED;
-    case LVX_ADDR_SPACE_PRELOAD:
-      return LVX_VARIANT_PRELOAD;
+    case LVX_ADDR_SPACE_NONTEMPORAL:
+      return LVX_VARIANT_NONTEMPORAL;
+    case LVX_ADDR_SPACE_STREAMING:
+      return LVX_VARIANT_STREAMING;
     default:
       return LVX_VARIANT_CACHED;
     }
@@ -5016,9 +5016,9 @@ lvx_string_variant (const char *mod)
       if (p[1] != 'u')
 	continue;
       if (p[2] == '\0' || p[2] == '.')
-	return LVX_VARIANT_UNCACHED;
+	return LVX_VARIANT_NONTEMPORAL;
       if (p[2] == 's' && (p[3] == '\0' || p[3] == '.'))
-	return LVX_VARIANT_PRELOAD;
+	return LVX_VARIANT_STREAMING;
     }
 
   return LVX_VARIANT_CACHED;
@@ -5062,7 +5062,7 @@ lvx_insn_variant (rtx_insn *insn)
 bool
 lvx_uncached_variant_p (enum lvx_variant variant)
 {
-  return variant == LVX_VARIANT_UNCACHED || variant == LVX_VARIANT_PRELOAD;
+  return variant == LVX_VARIANT_NONTEMPORAL || variant == LVX_VARIANT_STREAMING;
 }
 
 /* The assembly suffix for VARIANT, as MDS's "variant" modifier spells it.  */
@@ -5074,9 +5074,9 @@ lvx_variant_suffix (enum lvx_variant variant)
     {
     case LVX_VARIANT_SPECULATE:
       return ".s";
-    case LVX_VARIANT_UNCACHED:
+    case LVX_VARIANT_NONTEMPORAL:
       return ".u";
-    case LVX_VARIANT_PRELOAD:
+    case LVX_VARIANT_STREAMING:
       return ".us";
     default:
       return "";
@@ -9626,7 +9626,7 @@ lvx_sched_speculate_insn (rtx_insn *insn, ds_t ts, rtx *)
 	if (MEM_P ((mem = *iter)))
 	  {
 	    addr_space_t as = MEM_ADDR_SPACE (mem);
-	    if (as == LVX_ADDR_SPACE_PRELOAD || as == LVX_ADDR_SPACE_SPECULATE)
+	    if (as == LVX_ADDR_SPACE_STREAMING || as == LVX_ADDR_SPACE_SPECULATE)
 	      return 0;
 	  }
     }
@@ -10905,8 +10905,8 @@ lvx_addr_space_legitimate_address_p (machine_mode mode, rtx exp, bool strict,
       gcc_unreachable ();
 
     case ADDR_SPACE_GENERIC:
-    case LVX_ADDR_SPACE_BYPASS:
-    case LVX_ADDR_SPACE_PRELOAD:
+    case LVX_ADDR_SPACE_NONTEMPORAL:
+    case LVX_ADDR_SPACE_STREAMING:
     case LVX_ADDR_SPACE_SPECULATE:
       return lvx_legitimate_address_p (mode, exp, strict, ch);
 
@@ -12275,7 +12275,7 @@ lvx_speculatable_p (rtx_insn *insn)
   if (lvx_mem_read_insn_p (insn))
     {
       enum lvx_variant v = lvx_insn_variant (insn);
-      if (v != LVX_VARIANT_SPECULATE && v != LVX_VARIANT_PRELOAD)
+      if (v != LVX_VARIANT_SPECULATE && v != LVX_VARIANT_STREAMING)
 	return false;
     }
   if (flag_trapping_math && lvx_fp_insn_p (insn))

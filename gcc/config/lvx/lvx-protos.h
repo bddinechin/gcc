@@ -85,10 +85,14 @@ extern bool lvx_syscall_addrspace_p (rtx op);
    "type" attribute, which says what an instruction IS.  */
 enum lvx_variant
 {
-  LVX_VARIANT_CACHED,		/* ""    -- generic address space  */
-  LVX_VARIANT_SPECULATE,	/* ".s"  -- __speculate            */
-  LVX_VARIANT_UNCACHED,		/* ".u"  -- __bypass               */
-  LVX_VARIANT_PRELOAD		/* ".us" -- __preload              */
+  LVX_VARIANT_CACHED,		/* ""    generic       -- retained, 3 cycles  */
+  LVX_VARIANT_SPECULATE,	/* ".s"  __speculate   -- Dismissible        */
+  LVX_VARIANT_NONTEMPORAL,	/* ".u"  __nontemporal -- MemoryLevel=2,
+				   LoadedAt=SR: 15 cycles, not retained        */
+  LVX_VARIANT_STREAMING		/* ".us" __streaming   -- both of the above:
+				   not retained AND may be hoisted above the
+				   test that guards it, which is what lets a
+				   schedule move data AHEAD of its use        */
 };
 
 extern void lvx_expand_widen64 (enum rtx_code, machine_mode, rtx *);

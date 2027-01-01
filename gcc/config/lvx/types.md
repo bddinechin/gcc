@@ -62,8 +62,8 @@
 (define_attr "variant" "cached,speculate,uncached,preload"
   (cond [(match_test "lvx_insn_variant (insn) == LVX_VARIANT_SPECULATE")
 	   (const_string "speculate")
-	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_UNCACHED")
+	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_NONTEMPORAL")
 	   (const_string "uncached")
-	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_PRELOAD")
+	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_STREAMING")
 	   (const_string "preload")]
 	(const_string "cached")))
