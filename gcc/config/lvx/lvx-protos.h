@@ -87,7 +87,7 @@ enum lvx_variant
 {
   LVX_VARIANT_CACHED,		/* ""    generic       -- retained, 3 cycles  */
   LVX_VARIANT_SPECULATE,	/* ".s"  __speculate   -- Dismissible        */
-  LVX_VARIANT_NONTEMPORAL,	/* ".u"  __nontemporal -- MemoryLevel=2,
+  LVX_VARIANT_L1BYPASS,	/* ".u"  __l1bypass -- MemoryLevel=2,
 				   LoadedAt=SR: 15 cycles, not retained        */
   LVX_VARIANT_STREAMING		/* ".us" __streaming   -- both of the above:
 				   not retained AND may be hoisted above the
@@ -99,7 +99,7 @@ extern void lvx_expand_widen64 (enum rtx_code, machine_mode, rtx *);
 extern void lvx_expand_cvt64 (enum rtx_code, machine_mode, machine_mode, rtx *);
 extern enum lvx_variant lvx_mem_variant (rtx mem);
 extern enum lvx_variant lvx_insn_variant (rtx_insn *insn);
-extern bool lvx_uncached_variant_p (enum lvx_variant variant);
+extern bool lvx_l1bypass_variant_p (enum lvx_variant variant);
 extern const char *lvx_variant_suffix (enum lvx_variant variant);
 
 extern void lvx_split_tca_moves (rtx dst, rtx src);

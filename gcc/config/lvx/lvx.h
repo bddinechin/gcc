@@ -760,7 +760,7 @@ void lvx_profile_hook (void);
    SImode or HImode. */
 #define FUNCTION_MODE Pmode
 
-/* THE SAME MEMORY, A DIFFERENT COST.  __nontemporal, __streaming and
+/* THE SAME MEMORY, A DIFFERENT COST.  __l1bypass, __streaming and
    __speculate name the same bytes as the generic space and only direct a load
    to a variant modifier; nothing about addressing or coherency changes.  The
    bypass path snoops the L1, so a non-temporal load sees an earlier cached
@@ -770,15 +770,27 @@ void lvx_profile_hook (void);
    these spaces are ONE way for a program to make it, not the only legal one:
    the compiler may choose .u or .us for any load.
 
-   NAMED FOR WHAT THEY ARE, since 2027-01-01.  __nontemporal (".u") says the
+   NAMED FOR WHAT THEY ARE, since 2027-01-01.  __l1bypass (".u") says the
    line is not retained -- a locality statement, and the same notion GCC's own
    storent optab carries for stores.  __streaming (".us") adds Dismissible: the
    load cannot fault, so it may be hoisted above the test that guards it, which
    is what lets a schedule move data ahead of its use, in the sense "stream"
-   carries in the stream-architecture literature.  They were __bypass and
-   __preload, and the second named a facility this ISA has not got -- there is
-   no preload or prefetch instruction in the opcode table at all.  */
-#define LVX_ADDR_SPACE_NONTEMPORAL 1
+   carries in the stream-architecture literature.
+
+   CORRECTING WHAT THIS COMMENT SAID ON 2027-01-01 EARLIER THE SAME DAY: it
+   claimed __preload "named a facility this ISA has not got -- there is no
+   preload or prefetch instruction in the opcode table at all".  That is FALSE.
+   LVX has a preload: xplb/xpld/xplh/xplo/xplq/xplw, the extension unit's
+   preload into an XBUFF, reached from here by the lvx_xpreload* patterns in
+   extension.md with type "prefetch".  The error came from grepping the opcode
+   table for the WORDS "preload" and "prefetch" and finding neither, the
+   mnemonic being `xpl' -- searching for the name instead of for the thing.
+
+   The true objection is narrower and WORSE for the old name: `preload' is not
+   among Modifier@variant's cases, and it collides with a real, unrelated
+   mechanism.  A reader meeting variant=preload could reasonably go looking for
+   xpl*, which has nothing to do with which cache level answers a load.  */
+#define LVX_ADDR_SPACE_L1BYPASS 1
 #define LVX_ADDR_SPACE_STREAMING 2
 #define LVX_ADDR_SPACE_SPECULATE 3
 #define LVX_ADDR_SPACE_CONVERT 4
@@ -787,7 +799,7 @@ void lvx_profile_hook (void);
 #define REGISTER_TARGET_PRAGMAS()                                              \
   do                                                                           \
     {                                                                          \
-      c_register_addr_space ("__nontemporal", LVX_ADDR_SPACE_NONTEMPORAL);     \
+      c_register_addr_space ("__l1bypass", LVX_ADDR_SPACE_L1BYPASS);     \
       c_register_addr_space ("__streaming", LVX_ADDR_SPACE_STREAMING);         \
       c_register_addr_space ("__speculate", LVX_ADDR_SPACE_SPECULATE);         \
       c_register_addr_space ("__convert", LVX_ADDR_SPACE_CONVERT);             \

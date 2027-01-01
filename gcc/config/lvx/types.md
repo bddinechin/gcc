@@ -67,15 +67,17 @@
 ;; (lvx-mds is adding that check to check-scheduling.py, which already knows the
 ;; set it emits.)
 ;;
-;; `preload' was here until 2027-01-01 and named a facility this ISA HAS NOT
-;; GOT -- no preload or prefetch instruction exists in the opcode table, and
-;; the word appears nowhere among Modifier@variant's cases, which are Cached,
-;; Speculative, Uncached and Uncached Speculative.  It was a choice made in the
-;; generator, not a reading of the description.
+;; `preload' was here until 2027-01-01.  The reason first given for removing it
+;; -- that the ISA has no preload instruction -- was WRONG: xplb/xpld/xplh/
+;; xplo/xplq/xplw are the extension unit's preload into an XBUFF, typed
+;; `prefetch' above.  The real objection is that `preload' is not among
+;; Modifier@variant's cases AND collides with that unrelated mechanism, so a
+;; reader could go looking for xpl*.  It was a choice made in the generator,
+;; not a reading of the description.
 (define_attr "variant" "cached,speculate,uncached,streaming"
   (cond [(match_test "lvx_insn_variant (insn) == LVX_VARIANT_SPECULATE")
 	   (const_string "speculate")
-	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_NONTEMPORAL")
+	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_L1BYPASS")
 	   (const_string "uncached")
 	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_STREAMING")
 	   (const_string "streaming")]

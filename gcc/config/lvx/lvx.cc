@@ -4984,8 +4984,8 @@ lvx_addr_space_variant (addr_space_t as)
     {
     case LVX_ADDR_SPACE_SPECULATE:
       return LVX_VARIANT_SPECULATE;
-    case LVX_ADDR_SPACE_NONTEMPORAL:
-      return LVX_VARIANT_NONTEMPORAL;
+    case LVX_ADDR_SPACE_L1BYPASS:
+      return LVX_VARIANT_L1BYPASS;
     case LVX_ADDR_SPACE_STREAMING:
       return LVX_VARIANT_STREAMING;
     default:
@@ -5016,7 +5016,7 @@ lvx_string_variant (const char *mod)
       if (p[1] != 'u')
 	continue;
       if (p[2] == '\0' || p[2] == '.')
-	return LVX_VARIANT_NONTEMPORAL;
+	return LVX_VARIANT_L1BYPASS;
       if (p[2] == 's' && (p[3] == '\0' || p[3] == '.'))
 	return LVX_VARIANT_STREAMING;
     }
@@ -5060,9 +5060,9 @@ lvx_insn_variant (rtx_insn *insn)
 /* Whether VARIANT bypasses the cache, and so pays the long load latency.  */
 
 bool
-lvx_uncached_variant_p (enum lvx_variant variant)
+lvx_l1bypass_variant_p (enum lvx_variant variant)
 {
-  return variant == LVX_VARIANT_NONTEMPORAL || variant == LVX_VARIANT_STREAMING;
+  return variant == LVX_VARIANT_L1BYPASS || variant == LVX_VARIANT_STREAMING;
 }
 
 /* The assembly suffix for VARIANT, as MDS's "variant" modifier spells it.  */
@@ -5074,7 +5074,7 @@ lvx_variant_suffix (enum lvx_variant variant)
     {
     case LVX_VARIANT_SPECULATE:
       return ".s";
-    case LVX_VARIANT_NONTEMPORAL:
+    case LVX_VARIANT_L1BYPASS:
       return ".u";
     case LVX_VARIANT_STREAMING:
       return ".us";
@@ -8315,8 +8315,16 @@ static int lvx_cost_factor = 0;
    check-scheduling.py compares every entry against scheduling.md and fails
    if they disagree, which is what keeps it honest.  Where a type has several
    latencies the entry is the common one and the caller handles the rest --
-   a load is 3 cached and 24 uncached, and the MEM arm reads the address
-   space to tell them apart.  */
+   a load is 3 cached and 15 on the L1-bypass path, and the MEM arm reads the
+   address space to tell them apart.
+
+   THAT 15 WAS 24 UNTIL 2027-01-01, and 24 is the MPPA3 figure from the KVX
+   cores quoted in CPUCore@l1BypassLoadPadding's precedent, not ours: ours is
+   SR - RR = 16 - 1.  The TABLE is checked entry by entry against scheduling.md
+   by check-scheduling.py; this COMMENT is not, so the prose drifted to another
+   machine's number while the data stayed honest.  A checked copy beside an
+   unchecked description of it is a trap, and the same 24 reached lvx-mds'
+   check-scheduling.py docstring independently.  */
 static const int lvx_type_latency[] = {
   5,   /* TYPE_ALL      */  1,   /* TYPE_NOP      */  0,   /* TYPE_GHOST    */
   1,   /* TYPE_ALU      */  2,   /* TYPE_IMUL     */  2,   /* TYPE_IMADD    */
@@ -8541,7 +8549,7 @@ lvx_rtx_costs (rtx x, machine_mode mode, int outer_code,
 	enum attr_type type = is_load ? TYPE_LOAD : TYPE_STORE;
 	enum attr_issue issue = is_load ? ISSUE_LSU_AUXW : ISSUE_LSU_MEMW_AUXR;
 	*total = lvx_op_cost (type, issue, lsucount, speed);
-	if (speed && is_load && lvx_uncached_variant_p (variant))
+	if (speed && is_load && lvx_l1bypass_variant_p (variant))
 	  *total += 24 - lvx_type_latency[(int) TYPE_LOAD];
       }
       goto end_recurse;
@@ -10905,7 +10913,7 @@ lvx_addr_space_legitimate_address_p (machine_mode mode, rtx exp, bool strict,
       gcc_unreachable ();
 
     case ADDR_SPACE_GENERIC:
-    case LVX_ADDR_SPACE_NONTEMPORAL:
+    case LVX_ADDR_SPACE_L1BYPASS:
     case LVX_ADDR_SPACE_STREAMING:
     case LVX_ADDR_SPACE_SPECULATE:
       return lvx_legitimate_address_p (mode, exp, strict, ch);

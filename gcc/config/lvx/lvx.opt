@@ -68,7 +68,7 @@ Known LVX Machine ABIs (for use with the -mabi= option):
 
 Waddress-space-conversion
 C Warning Var(LVX_WARN_ADDRESS_SPACE_CONVERSION) Init(0)
-Warn if a __nontemporal or __streaming pointer is converted to a general one or vice versa
+Warn if a __l1bypass or __streaming pointer is converted to a general one or vice versa
 
 EnumValue
 Enum(lvx_abi) String(lp64) Value(LVX_ABI_LP64)
