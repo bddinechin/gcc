@@ -1881,7 +1881,7 @@ lms_path_metrics (const auto_vec<rtx_insn *> &seq,
   for (unsigned round = 0; round < 2; round++)
     for (int i = (int) n - 1; i >= 0; i--)
       for (unsigned a = 0; a < arcs.length (); a++)
-	if (arcs[a].omega == 0 && (int) arcs[a].src == (unsigned) i)
+	if (arcs[a].omega == 0 && arcs[a].src == (unsigned) i)
 	  {
 	    int cand = (int) arcs[a].theta + tosink[arcs[a].dst];
 	    if (tosink[i] < cand)
@@ -2071,7 +2071,7 @@ lms_accept_p (const auto_vec<rtx_insn *> &seq,
 	  int hnconf = 0, hca = -1, hcb = -1, hcreg = -1, hccyc = -1;
 	  int hnheld = 0, hninv = 0, hnocc = 0;
 
-	  if (!lms_verify_lr_antidep (seq, flr, ii,
+	  if (!lms_verify_lr_antidep (flr, ii,
 					  lms_sigma_min (sigma),
 					  fkun > 0 ? fkun : 1, &hnconf,
 					  &hca, &hcb, &hcreg, &hccyc,

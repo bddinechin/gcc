@@ -957,18 +957,23 @@ lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
      instruction identical.  */
   if (level >= 2)
     {
-      /* get_enabled_alternatives walks the alternatives with the global
-	 `which_alternative' as its loop variable and leaves it on the last one
-	 tried, so that global is restored along with `recog_data'.
+      /* UPSTREAM'S OWN SAVER, which is what this wanted and was hand-rolling.
+	 recog_state_saver (recog.h) points RECOG_DATA_PTR at a scratch
+	 recog_data_d and restores both it and `which_alternative' in its
+	 destructor -- get_enabled_alternatives walks the alternatives with
+	 that global as its loop variable and leaves it on the last one tried,
+	 so it has to be restored along with the data.
 
-	 memcpy because recog_data_d deletes its copy constructor -- it is
-	 large and GCC does not want it copied by accident.  Copying it
-	 deliberately is what this needs, and the struct holds no object with
-	 an invariant: its pointers go into each insn's own pattern.  */
-      unsigned char saved_rd[sizeof (recog_data)];
-      int saved_alt = which_alternative;
-
-      memcpy (saved_rd, &recog_data, sizeof (recog_data));
+	 It SWAPS A POINTER rather than copying the struct, so the copy this
+	 code used to make -- by memcpy, recog_data_d having deleted its copy
+	 constructor, which is what drew -Wclass-memaccess -- does not happen
+	 at all.  And being RAII it cannot be missed: the restore used to sit
+	 after the loop, so any future `return' from inside it would have left
+	 the globals describing an insn that is not in the function.  That is
+	 the failure this block exists to prevent and its symptom is not a
+	 crash but a moved bundle boundary, every cycle and register
+	 identical.  */
+      recog_state_saver recog_saved;
 
       for (q = 0; q < out->length (); q++)
 	{
@@ -982,8 +987,6 @@ lms_unfold_build_body (const auto_vec<rtx_insn *> &seq,
 	  if (!constrain_operands (1, get_enabled_alternatives (ni)))
 	    { *why = "constrain"; break; }
 	}
-      memcpy (&recog_data, saved_rd, sizeof (recog_data));
-      which_alternative = saved_alt;
       if (strcmp (*why, "ok") != 0)
 	return false;
     }

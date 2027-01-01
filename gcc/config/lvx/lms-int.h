@@ -1099,7 +1099,7 @@ lms_relaxed_p (void);
 void
 lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		       auto_vec<lms_lrange_part *> &lr, int *ntie_out,
-		       int *nunit_out, int *nheld_out, int *nwiden_out = NULL,
+		       int *nunit_out, int *nheld_out,
 		       const auto_vec<HARD_REG_SET> *pre_xlive = NULL,
 		       const auto_vec<lms_prop> *prop = NULL,
 		       int *ncarveroot_out = NULL, int *ncarvedefer_out = NULL,
@@ -1118,8 +1118,7 @@ int
 lms_lrange_overlaps (const auto_vec<lms_lrange_part *> &lr);
 
 bool
-lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
-			   const auto_vec<lms_lrange_part *> &lr,
+lms_verify_lr_antidep (const auto_vec<lms_lrange_part *> &lr,
 			   int ii, int lo, int kunroll, int *nconf_out,
 			   int *first_a, int *first_b, int *first_reg,
 			   int *first_cycle, int *nheld_out, int *ninv_out,

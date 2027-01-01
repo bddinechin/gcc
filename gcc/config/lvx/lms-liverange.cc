@@ -1082,10 +1082,17 @@ lms_cumulative_lifetime (const auto_vec<rtx_insn *> &seq,
 enum lms_noname_cause
 {
   LVX_NONAME_NONE = 0,
-  /* A reference CONTAINS an already-open range rather than sitting inside
-     it; widening mid-walk would move every offset already recorded against
-     it.  */
-  LVX_NONAME_WIDEN,
+  /* RETIRED WITH RE-ROOTING (2026-12-28): LVX_NONAME_WIDEN sat here.  A
+     reference that CONTAINS an already-open range cannot be widened mid-walk
+     -- that would move every offset already recorded against it -- and under
+     re-rooting such a range was held and counted (`widen=', 54 then 28 holds;
+     see cms-foundations.md S21).  Carving reaches the same references by the
+     span tree bottom-up, so the first contributing write opens the whole span
+     and the rest attach as partial definitions; nothing is held for this
+     reason and nothing set the cause.  The counter went with it: it had read
+     0 on every loop since, while its comment claimed it made "cannot arise on
+     LVX" a measurement, which is the shape of instrument that reports success
+     by never firing.  */
   /* A DF_REF_PARTIAL or COND_EXEC write: expansion assumes each name is
      wholly produced each iteration, and the unwritten bytes (or the whole
      value under a false guard) would belong to instance I - p2unroll rather
@@ -1097,7 +1104,7 @@ enum lms_noname_cause
 };
 
 static const char *const lms_noname_cause_name[] = {
-  "none", "widen", "partial", "rebase"
+  "none", "partial", "rebase"
 };
 
 /* THE EARLY CLOBBER OF A RANGE, NOT OF AN INSTRUCTION.
@@ -2707,17 +2714,13 @@ lms_find_composites (const auto_vec<rtx_insn *> &seq)
 void
 lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 		       auto_vec<lms_lrange_part *> &lr, int *ntie_out,
-		       int *nunit_out, int *nheld_out, int *nwiden_out,
+		       int *nunit_out, int *nheld_out,
 		       const auto_vec<HARD_REG_SET> *pre_xlive,
 		       const auto_vec<lms_prop> *prop, int *ncarveroot_out,
 		       int *ncarvedefer_out, int *ncarvemerge_out,
 		       int *ncarvewrap_out)
 {
   int ntie = 0, ntiebad = 0;
-  /* References that CONTAIN an already-open range rather than sitting inside
-     it -- the one sub-operand shape that is held instead of renamed.
-     Counted so that "cannot arise on LVX" is a measurement.  */
-  int nwiden_local = 0, *nwiden = &nwiden_local;
   /* CARVING'S OWN COUNTERS.  They were re-rooting's until 2026-12-28 and
      carving borrowed the variables, so the dump printed carve's roots,
      deferrals, merges and wraps under the names `reroot', `ungrown',
@@ -3047,7 +3050,7 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 			lr[rt]->nregs,
 			lms_lrange_invariant_p (lr, rt) ? 1 : 0,
 			lms_noname_cause_name[lr[k]->noname_why
-						  < 4 ? lr[k]->noname_why : 0],
+						  < 3 ? lr[k]->noname_why : 0],
 			k);
 	lr[rt]->renamed = false;
       }
@@ -3277,8 +3280,6 @@ lms_build_lranges (const auto_vec<rtx_insn *> &seq,
 	  }
     }
 
-  if (nwiden_out)
-    *nwiden_out = nwiden_local;
   if (ncarveroot_out)
     *ncarveroot_out = ncarveroot_local;
   if (ncarvedefer_out)
@@ -3854,11 +3855,11 @@ lms_lrange_overlaps (const auto_vec<lms_lrange_part *> &lr)
 			 " (head=%s noname=%s)\n",
 			 a, alo, (int) (ahi - alo),
 			 lr[a]->effects[0].is_def ? "def" : "use",
-			 lms_noname_cause_name[lr[a]->noname_why < 4
+			 lms_noname_cause_name[lr[a]->noname_why < 3
 						   ? lr[a]->noname_why : 0],
 			 b, blo, (int) (bhi - blo),
 			 lr[b]->effects[0].is_def ? "def" : "use",
-			 lms_noname_cause_name[lr[b]->noname_why < 4
+			 lms_noname_cause_name[lr[b]->noname_why < 3
 						   ? lr[b]->noname_why : 0]);
 	    }
 	}
@@ -3899,8 +3900,7 @@ lms_lrange_overlaps (const auto_vec<lms_lrange_part *> &lr)
    know which two live ranges to reinstate an arc between.  */
 
 bool
-lms_verify_lr_antidep (const auto_vec<rtx_insn *> &seq,
-			   const auto_vec<lms_lrange_part *> &lr,
+lms_verify_lr_antidep (const auto_vec<lms_lrange_part *> &lr,
 			   int ii, int lo, int kunroll, int *nconf_out,
 			   int *first_a, int *first_b, int *first_reg,
 			   int *first_cycle, int *nheld_out, int *ninv_out,

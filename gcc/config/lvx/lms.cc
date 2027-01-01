@@ -344,7 +344,7 @@ lms_pipeline_loop_bounds (lms_loop_ctx &ctx)
 	 considers the drop and declines it -- because it does not improve
 	 the bounds -- has made no promise and must not be refused for
 	 breaking one.  */
-      lms_build_lranges (seq, dlr, NULL, NULL, NULL, NULL, NULL, &prop);
+      lms_build_lranges (seq, dlr, NULL, NULL, NULL, NULL, &prop);
 
       for (unsigned a = 0; a < arcs.length (); a++)
 	{
@@ -1460,8 +1460,7 @@ lms_pipeline_loop_colour (lms_loop_ctx &ctx)
 	      klb = (int) z;
 	}
 
-    lms_build_lranges (seq, klr, NULL, NULL, NULL, NULL, NULL,
-			   &prop);
+    lms_build_lranges (seq, klr, NULL, NULL, NULL, NULL, &prop);
     /* No LIVEOUT here: it sets EXIT_LIVE only, which the epilogue copy wants
        and the unroll factor does not, and the bitmap is not in scope yet.  */
     lms_set_lrange_dates (seq, klr, sigma, found, NULL);
@@ -2145,7 +2144,7 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
     auto_vec<lms_lrange_part *> lr;
     int nrange = 0, lrorph = 0, lrdup = 0, lrnoloc = 0, lrhole = 0;
     int lrmaxp2 = 0, lruf = 0, lrxl = 0;
-    int lrtie = 0, lrunit = 0, lrheld = 0, lrwiden = 0;
+    int lrtie = 0, lrunit = 0, lrheld = 0;
     int lrcarveroot = 0, lrcarvedefer = 0, lrcarvemerge = 0, lrcarvewrap = 0;
 
     int nwar = 0, nwaw = 0, nlo = 0, nlotight = 0;
@@ -2172,7 +2171,7 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
        partition the anti-dependence decisions were made from.  */
     /* The same record for every set built here, or two of them would describe
        different programs.  */
-    lms_build_lranges (seq, lr, &lrtie, &lrunit, &lrheld, &lrwiden,
+    lms_build_lranges (seq, lr, &lrtie, &lrunit, &lrheld,
 			   NULL, &prop, &lrcarveroot, &lrcarvedefer,
 			   &lrcarvemerge, &lrcarvewrap);
     lms_set_lrange_dates (seq, lr, sigma, found, liveout);
@@ -2212,7 +2211,7 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
 	}
     lms_dump (";; lvx cms: fn=%s loop %d lranges %s n=%d orphan=%d"
 		  " dup=%d noloc=%d overlap=%d maxp2=%d usefirst=%d"
-		  " exitlive=%d tie=%d units=%d held=%d widen=%d"
+		  " exitlive=%d tie=%d units=%d held=%d"
 		  " carveroot=%d carvedefer=%d carvemerge=%d carvewrap=%d"
 		  " nwar=%d nwaw=%d"
 		  " nlo=%d/%d"
@@ -2221,7 +2220,7 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
 		  current_function_name (), loop->num,
 		  lrok && lrovl == 0 ? "ok" : "BAD",
 		  nrange, lrorph, lrdup, lrnoloc, lrovl, lrmaxp2, lruf, lrxl,
-		  lrtie, lrunit, lrheld, lrwiden, lrcarveroot, lrcarvedefer,
+		  lrtie, lrunit, lrheld, lrcarveroot, lrcarvedefer,
 		  lrcarvemerge, lrcarvewrap,
 		  nwar, nwaw, nlotight, nlo,
 		  lrdropped[0],
@@ -2674,7 +2673,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		/* Kept apart, because they mean different things.  */
 		int cnheld = 0, cninv = 0, cnocc = 0;
 		int pool = 0;
-		bool cok, vok, rok2, aok = true, lok = true, claimed = false;
+		bool cok, vok, rok2, aok = true, lok = true;
 		int hol = 0;
 		/* LOSOK is the LIVE-OUT SPLIT's own verdict, kept apart from AOK:
 		   two unrelated commitments under one name make two failure modes
@@ -2686,7 +2685,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		    cgloopback = (int) z;
 
 		/* The exit liveness from before make_nodes.  */
-		lms_build_lranges (seq, cglr, NULL, NULL, NULL, NULL,
+		lms_build_lranges (seq, cglr, NULL, NULL, NULL,
 				       &xlcap, &prop);
 		lms_set_lrange_dates (seq, cglr, sigma, found, liveout);
 		vok = lms_verify_lranges (seq, cglr, &nr, &orph, &dupl,
@@ -2912,7 +2911,8 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		   to confirm.  */
 		if (plclaimed)
 		  {
-		    claimed = true;
+		    /* No flag for "the redo ran": it is exactly PLCLAIMED being
+		       non-zero, which is what the dump prints as `claimed='.  */
 		    cok = lms_colour_lranges (seq, cglr, found, lo,
 						  cgavail, &nn, &nst, &mx,
 						  &kun, &pin, &pinf, &wide,
@@ -2972,7 +2972,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		}
 		rok2 = lms_rename_lr_dryrun (seq, plslots, cglr, &subst,
 						 &refused);
-		aok = lms_verify_lr_antidep (seq, cglr, found, lo,
+		aok = lms_verify_lr_antidep (cglr, found, lo,
 						 kun > 0 ? kun : 1, &nconf,
 						 &ca, &cb, &creg, &ccyc,
 						 &cnheld, &cninv, &cnocc);
