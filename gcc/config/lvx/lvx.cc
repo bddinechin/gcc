@@ -40,6 +40,7 @@
 #include "memmodel.h"
 #include "tm_p.h"
 
+#include "alias.h"
 #include "attribs.h"
 #include "builtins.h"
 #include "calls.h"
@@ -11904,7 +11905,39 @@ lvx_insns_may_alias_p (rtx_insn *insn1, rtx_insn *insn2)
 	  {
 	    const_rtx x2 = *iter2;
 	    if (MEM_P (x2) && may_alias_p (x2, x1))
-	      return true;
+	      {
+		alias_set_type s1 = MEM_ALIAS_SET (x1);
+		alias_set_type s2 = MEM_ALIAS_SET (x2);
+
+		/* THE TYPE TEST may_alias_p DOES NOT MAKE.  It compares
+		   MEM_ALIAS_SET only against ALIAS_SET_MEMORY_BARRIER, and
+		   ends on `rtx_refs_may_alias_p (x, mem, false)' -- TBAA
+		   switched off, by a comment reading "TBAA not valid for
+		   loop_invarint".  ddg.cc asked alias_sets_conflict_p for
+		   exactly this until c6ea834c831 (2010) replaced it with
+		   may_alias_p and dropped the type test instead of keeping
+		   both; this function is a copy of ddg.cc's and inherited
+		   that.  Applied here the two are intersected, so the result
+		   is never weaker than either era's.
+
+		   A set of zero conflicts with everything and is left alone,
+		   which is what keeps a spill slot or an unrecorded reference
+		   safe; a negative set is ALIAS_SET_MEMORY_BARRIER and is not
+		   a set at all.  alias_sets_conflict_p returns true under
+		   -fno-strict-aliasing, so that flag disables this too.  */
+		if (lms_mem_tbaa && s1 > 0 && s2 > 0
+		    && !alias_sets_conflict_p (s1, s2))
+		  {
+		    if (dump_file && lms_probe)
+		      fprintf (dump_file,
+			       ";; lvx cms:   MEMTBAA uid=%d/%d alias sets"
+			       " %d/%d disjoint, no arc\n",
+			       INSN_UID (insn1), INSN_UID (insn2),
+			       (int) s1, (int) s2);
+		    continue;
+		  }
+		return true;
+	      }
 	  }
     }
   return false;
