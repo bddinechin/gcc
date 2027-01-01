@@ -74,11 +74,11 @@
 ;; Modifier@variant's cases AND collides with that unrelated mechanism, so a
 ;; reader could go looking for xpl*.  It was a choice made in the generator,
 ;; not a reading of the description.
-(define_attr "variant" "cached,speculate,uncached,streaming"
+(define_attr "variant" "cached,speculate,l1bypass,streaming"
   (cond [(match_test "lvx_insn_variant (insn) == LVX_VARIANT_SPECULATE")
 	   (const_string "speculate")
 	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_L1BYPASS")
-	   (const_string "uncached")
+	   (const_string "l1bypass")
 	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_STREAMING")
 	   (const_string "streaming")]
 	(const_string "cached")))
