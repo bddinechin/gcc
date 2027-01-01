@@ -469,6 +469,24 @@ int
 lms_last_read_date (const auto_vec<lms_arc> &arcs, const auto_vec<int> &sigma,
 		    int ii, unsigned i);
 
+/* CEIL (LIFE / II), the modulo-variable-expansion degree: how many names a
+   value whose lifetime spans LIFE cycles needs at interval II.  At least one,
+   because a value always occupies a register even when its lifetime is empty,
+   and one when II is not positive, which is not a degree question.
+
+   ONE SPELLING ON PURPOSE.  This arithmetic stood in four places with THREE
+   different clampings -- none, `life <= 0 ? 1 : .', and `MAX (., 1)' behind an
+   `ii > 0' guard -- and three of the four relied on the consumer to repair a
+   degree of zero rather than stating their own precondition.  Every consumer
+   does repair it: each rounds up from `int p2 = 1', so a degree of zero or
+   less yields one name, which is the right answer.  But the degree is what the
+   whole expansion keys on -- a degree that did not divide KUNROLL would let a
+   range wrap onto a name it does not own, which lms_colour_lranges guards by
+   name -- so it is spelled once, here, with the clamping stated rather than
+   inherited.  Defined in lms-liverange.cc.  */
+int
+lms_lifetime_degree (int life, int ii);
+
 /* The registers of the GPR file that RESERVED does not hold, as a bit per
    register -- the AVAIL mask every colouring is handed.  Defined in
    lms-liverange.cc.  */

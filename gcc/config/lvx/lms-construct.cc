@@ -1064,7 +1064,7 @@ lms_verify_antidep (const auto_vec<rtx_insn *> &seq,
   for (unsigned c = 0; c < classlife.length (); c++)
     {
       int life = classlife[c];
-      int need = life <= 0 ? 1 : (life + ii - 1) / ii;
+      int need = lms_lifetime_degree (life, ii);
 
       if (classnames[c] <= 0 || classnames[c] >= need)
 	continue;

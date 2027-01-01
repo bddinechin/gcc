@@ -121,7 +121,7 @@ lms_collect_values (const auto_vec<rtx_insn *> &seq,
 	continue;
       def_.safe_push (sigma[i]);
       last_.safe_push (last);
-      deg.safe_push ((life + ii - 1) / ii);
+      deg.safe_push (lms_lifetime_degree (life, ii));
       nregs_.safe_push (lms_def_nregs (seq[i]));
       /* PER INSTRUCTION HERE, AND THAT IS RIGHT.  This model is
 	 keyed by instruction, not by live range, so the flag of the
@@ -3714,7 +3714,7 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 	 matters.  */
       int life = (lr[root]->last_date - lr[root]->first_date
 		  + (lms_lrange_ec_p (seq, lr[root]) ? 1 : 0));
-      int need = ii > 0 ? (life + ii - 1) / ii : 1;
+      int need = lms_lifetime_degree (life, ii);
       int p2 = 1;
 
       /* THE SELF-BOUNDARY SHAPE.  A value defined at phase p
@@ -4444,6 +4444,17 @@ lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
    are complements over the GPR file, and the bound is the machine
    description's own LVX_GPR_LAST_REGNO rather than a literal 64: a hand
    number here and a wider file there would silently colour into the SFRs.  */
+
+/* CEIL (LIFE / II) for a modulo-variable-expansion degree; see lms-int.h for
+   why there is one of these.  */
+
+int
+lms_lifetime_degree (int life, int ii)
+{
+  if (ii <= 0)
+    return 1;
+  return MAX ((life + ii - 1) / ii, 1);
+}
 
 unsigned HOST_WIDE_INT
 lms_avail_mask (const HARD_REG_SET &reserved)
@@ -5716,7 +5727,7 @@ lms_colour_lranges (const auto_vec<rtx_insn *> &seq,
 	 that.  But one name only works while LIFE fits in it, so where it
 	 does not the range goes back to being held rather than silently
 	 asking the capacity invariant to fail.  */
-      deg.safe_push (ii > 0 ? MAX ((life + ii - 1) / ii, 1) : 1);
+      deg.safe_push (lms_lifetime_degree (life, ii));
       /* The degree's own inputs, for ranges that will rotate: what the
 	 computation actually used, not an EC re-deduced from the pattern and
 	 the claim mode, which can disagree with it.  */
