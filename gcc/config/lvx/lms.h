@@ -225,6 +225,12 @@ lms_dump (const char *fmt, ...);
 extern int
 lms_latency (rtx_insn *insn);
 
+/* How many hard registers the value INSN defines occupies -- 1, 2 or 4 -- and
+   1 for an instruction with no single register destination.  The one spelling
+   every pressure and expansion count multiplies by.  */
+extern int
+lms_def_nregs (rtx_insn *insn);
+
 extern enum lms_network_result
 lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
 		    const auto_vec<lms_arc> &arcs,

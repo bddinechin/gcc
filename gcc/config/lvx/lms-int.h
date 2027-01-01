@@ -462,6 +462,26 @@ lms_recompute_heights (const auto_vec<lms_arc> &arcs,
 bool
 lms_regno_increment_p (rtx_insn *insn, unsigned regno, HOST_WIDE_INT *c);
 
+/* The last date the value defined at I is read, in SIGMA's absolute frame at
+   initiation interval II, or -1 when no register-RAW arc leaves I.  Defined
+   in lms-graph.cc; see the note there for why there is one of it.  */
+int
+lms_last_read_date (const auto_vec<lms_arc> &arcs, const auto_vec<int> &sigma,
+		    int ii, unsigned i);
+
+/* The registers of the GPR file that RESERVED does not hold, as a bit per
+   register -- the AVAIL mask every colouring is handed.  Defined in
+   lms-liverange.cc.  */
+unsigned HOST_WIDE_INT
+lms_avail_mask (const HARD_REG_SET &reserved);
+
+/* The part of the held set that the loop body cannot release: the fixed
+   registers, the ones the function has not already made live, the loop's
+   live-in, and the unfold's bound register.  Both reserved-set builders start
+   from it.  Defined in lms-liverange.cc.  */
+void
+lms_reserved_base (bitmap livein, HARD_REG_SET *reserved);
+
 /* THE UNFOLD'S STATE AND ENTRY POINTS, defined in lms-unfold.cc.  */
 
 extern int lms_unfold_factor;

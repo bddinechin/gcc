@@ -113,14 +113,7 @@ lms_collect_values (const auto_vec<rtx_insn *> &seq,
 {
   for (unsigned i = 0; i < seq.length (); i++)
     {
-      int last = -1;
-      for (unsigned a = 0; a < arcs.length (); a++)
-	if (arcs[a].src == i && arcs[a].kind == LVX_ARC_REG_RAW)
-	  {
-	    int when = sigma[arcs[a].dst] + (int) arcs[a].omega * ii;
-	    if (when > last)
-	      last = when;
-	  }
+      int last = lms_last_read_date (arcs, sigma, ii, i);
       if (last < 0)
 	continue;
       int life = last - sigma[i];
@@ -129,9 +122,7 @@ lms_collect_values (const auto_vec<rtx_insn *> &seq,
       def_.safe_push (sigma[i]);
       last_.safe_push (last);
       deg.safe_push ((life + ii - 1) / ii);
-      rtx ds = single_set (seq[i]);
-      int nr = (ds && REG_P (SET_DEST (ds))) ? REG_NREGS (SET_DEST (ds)) : 1;
-      nregs_.safe_push (MAX (nr, 1));
+      nregs_.safe_push (lms_def_nregs (seq[i]));
       /* PER INSTRUCTION HERE, AND THAT IS RIGHT.  This model is
 	 keyed by instruction, not by live range, so the flag of the
 	 instruction in hand is exactly the right one -- do not "unify" it with
@@ -147,8 +138,16 @@ lms_collect_values (const auto_vec<rtx_insn *> &seq,
          preheader wrote.  -1 where the destination is not a plain REG, which an
          assignment must then decline rather than guess at.  */
       if (regno_)
-	regno_->safe_push (ds && REG_P (SET_DEST (ds))
-			   ? (int) REGNO (SET_DEST (ds)) : -1);
+	{
+	  /* SINGLE_SET AGAIN, deliberately.  lms_def_nregs above answers "how
+	     many registers", not "which register", and the extraction that
+	     introduced it removed the shared `ds' without noticing this second
+	     consumer -- which is how the first build of that change failed.  */
+	  rtx ds = single_set (seq[i]);
+
+	  regno_->safe_push (ds && REG_P (SET_DEST (ds))
+			     ? (int) REGNO (SET_DEST (ds)) : -1);
+	}
 
       /* USE_FIRST: the value crosses the back edge AND is read earlier in the
          body than it is written, so within one kernel body the use precedes
@@ -978,11 +977,7 @@ lms_mcrl_dates (const auto_vec<rtx_insn *> &seq,
 	  }
       int nr = 0;
       if (consumed)
-	{
-	  rtx ds = single_set (seq[i]);
-	  nr = (ds && REG_P (SET_DEST (ds))) ? REG_NREGS (SET_DEST (ds)) : 1;
-	  nr = MAX (nr, 1);
-	}
+	nr = lms_def_nregs (seq[i]);
       nregs.safe_push (nr);
       if (nr)
 	{
@@ -1074,9 +1069,7 @@ lms_cumulative_lifetime (const auto_vec<rtx_insn *> &seq,
 	  }
       if (life <= 0)
 	continue;
-      rtx ds = single_set (seq[i]);
-      int nr = (ds && REG_P (SET_DEST (ds))) ? REG_NREGS (SET_DEST (ds)) : 1;
-      total += (HOST_WIDE_INT) MAX (nr, 1) * life;
+      total += (HOST_WIDE_INT) lms_def_nregs (seq[i]) * life;
     }
   return total;
 }
@@ -4447,6 +4440,78 @@ lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
   }
 }
 
+/* THE POOL A COLOURING IS HANDED, from the set it may not touch.  The two
+   are complements over the GPR file, and the bound is the machine
+   description's own LVX_GPR_LAST_REGNO rather than a literal 64: a hand
+   number here and a wider file there would silently colour into the SFRs.  */
+
+unsigned HOST_WIDE_INT
+lms_avail_mask (const HARD_REG_SET &reserved)
+{
+  /* Bit R of the mask IS register R, so the file has to start at zero and fit
+     one word.  Both hold today and both are the description's to change.  */
+  STATIC_ASSERT (LVX_GPR_FIRST_REGNO == 0);
+  STATIC_ASSERT (LVX_GPR_LAST_REGNO < HOST_BITS_PER_WIDE_INT);
+
+  unsigned HOST_WIDE_INT avail = 0;
+
+  for (int r = LVX_GPR_FIRST_REGNO;
+       r <= LVX_GPR_LAST_REGNO && r < FIRST_PSEUDO_REGISTER; r++)
+    if (!TEST_HARD_REG_BIT (reserved, r))
+      avail |= (unsigned HOST_WIDE_INT) 1 << r;
+  return avail;
+}
+
+/* WHAT THE BODY CANNOT RELEASE, which both reserved-set builders start from
+   and then OR back after their own freeing pass.
+
+   THE BODY'S OWN REFERENCES ARE NOT THE WHOLE HELD SET.  A register can be
+   live ACROSS the loop and never mentioned inside it -- the stack pointer is
+   the obvious one, and the return address, and any callee-saved register the
+   function is using elsewhere.  None appears in SEQ, so from the body alone
+   all of them look free, and the colouring would hand one out -- the STACK
+   POINTER as an expansion register, or a clobbered return address -- which
+   presents as a control-flow defect and is not one.
+
+   FIXED_REG_SET covers the architectural ones; the loop's LIVE-IN covers
+   everything the function is using around it.  Values the renaming rewrites
+   are subtracted by the caller, so a live-in that IS a renamed value -- the
+   induction variable, the accumulator -- is still freed.
+
+   A CALLEE-SAVED REGISTER THE FUNCTION HAS NOT ALREADY SAVED IS NOT
+   AVAILABLE.  The prologue's save set was decided by
+   pass_thread_prologue_and_epilogue, which runs BEFORE machine reorg, so
+   nothing will go back and save a register this pass decides to use; a
+   callee-saved register taken in a function with no stack frame destroys the
+   caller's values.  So a register is usable only if the function already has
+   it live -- df_regs_ever_live_p, which is what drove the prologue -- or if
+   the ABI lets a call clobber it, which makes it free inside a loop that
+   contains no call (and eligibility rejects a loop that holds one).
+
+   The unfold's bound register is written in the preheader and read only by
+   guards the emission has not produced yet, so no liveness problem can hold
+   it; it is held here, which is also why the caller keeps this set aside as
+   HARD -- the freeing below it must not release any of these.  */
+
+void
+lms_reserved_base (bitmap livein, HARD_REG_SET *reserved)
+{
+  *reserved = fixed_reg_set;
+  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
+    if (!df_regs_ever_live_p (r) && !crtl->abi->clobbers_full_reg_p (r))
+      SET_HARD_REG_BIT (*reserved, r);
+  if (livein)
+    {
+      bitmap_iterator bi;
+      unsigned r;
+      EXECUTE_IF_SET_IN_BITMAP (livein, 0, r, bi)
+	if (r < FIRST_PSEUDO_REGISTER)
+	  SET_HARD_REG_BIT (*reserved, r);
+    }
+  if (lms_unfold_limitreg >= 0)
+    SET_HARD_REG_BIT (*reserved, lms_unfold_limitreg);
+}
+
 /* THE REGISTERS THE RANGE MODEL HOLDS.
 
    A range enumerates its references, so the rule is the statement itself: a
@@ -4475,24 +4540,7 @@ lms_lrange_reserved (const auto_vec<rtx_insn *> &seq,
   memset (nrange, 0, sizeof (nrange));
   memset (nren, 0, sizeof (nren));
 
-  *reserved = fixed_reg_set;
-  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
-    if (!df_regs_ever_live_p (r) && !crtl->abi->clobbers_full_reg_p (r))
-      SET_HARD_REG_BIT (*reserved, r);
-  if (livein)
-    {
-      bitmap_iterator bi;
-      unsigned r;
-      EXECUTE_IF_SET_IN_BITMAP (livein, 0, r, bi)
-	if (r < FIRST_PSEUDO_REGISTER)
-	  SET_HARD_REG_BIT (*reserved, r);
-    }
-  /* The unfold's bound register is written in the preheader and read only
-     by guards the emission has not produced yet, so no liveness problem can
-     hold it; it is held here, and in HARD so that the freeing below cannot
-     release it.  */
-  if (lms_unfold_limitreg >= 0)
-    SET_HARD_REG_BIT (*reserved, lms_unfold_limitreg);
+  lms_reserved_base (livein, reserved);
   hard = *reserved;
 
   for (unsigned i = 0; i < seq.length (); i++)

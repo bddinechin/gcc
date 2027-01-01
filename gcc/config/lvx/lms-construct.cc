@@ -562,57 +562,19 @@ lms_reserved_regs (const auto_vec<rtx_insn *> &seq,
      live-in and is never freeable, which the ndefs > 0 test gives.  */
   int ndefs[FIRST_PSEUDO_REGISTER], nren[FIRST_PSEUDO_REGISTER];
 
-  CLEAR_HARD_REG_SET (*reserved);
   memset (ndefs, 0, sizeof (ndefs));
   memset (nren, 0, sizeof (nren));
 
-  /* THE BODY'S OWN REFERENCES ARE NOT THE WHOLE HELD SET.  A register can be
-     live ACROSS the loop and never mentioned inside it -- the stack pointer
-     is the obvious one, and the return address, and any callee-saved register
-     the function is using elsewhere.  None appears in SEQ, so from the body
-     alone all of them look free, and the colouring would hand one out -- the
-     STACK POINTER as an expansion register, or a clobbered return address --
-     which presents as a control-flow defect and is not one.
-
-     FIXED_REG_SET covers the architectural ones; the loop's LIVE-IN covers
-     everything the function is using around it.  Values the renaming rewrites
-     are subtracted below, so a live-in that IS a renamed value -- the
-     induction variable, the accumulator -- is still freed.  */
-  /* The reservations nothing in the loop can release, kept aside so the
-     body-derived subtraction below cannot clear them.  */
+  /* The reservations nothing in the loop can release -- the fixed registers,
+     the ones the function has not already made live, the loop's live-in and
+     the unfold's bound register.  ONE SPELLING, in lms_reserved_base, which
+     the range model's lms_lrange_reserved starts from too: the held set is
+     what a colouring may not touch, and two builders of it that drift apart
+     hand the two models two different register files.  Kept aside in HARD so
+     the body-derived subtraction below cannot clear any of it.  */
   HARD_REG_SET hard;
 
-  *reserved = fixed_reg_set;
-
-  /* A CALLEE-SAVED REGISTER THE FUNCTION HAS NOT ALREADY SAVED IS NOT
-     AVAILABLE.  The prologue's save set was decided by
-     pass_thread_prologue_and_epilogue, which runs BEFORE machine reorg, so
-     nothing will go back and save a register this pass decides to use; a
-     callee-saved register taken in a function with no stack frame destroys
-     the caller's values.
-
-     So a register is usable only if the function already has it live --
-     df_regs_ever_live_p, which is what drove the prologue -- or if the ABI
-     lets a call clobber it, which makes it free inside a loop that contains
-     no call (and eligibility rejects a loop that holds one).  */
-  for (int r = 0; r < FIRST_PSEUDO_REGISTER; r++)
-    if (!df_regs_ever_live_p (r) && !crtl->abi->clobbers_full_reg_p (r))
-      SET_HARD_REG_BIT (*reserved, r);
-
-  if (livein)
-    {
-      bitmap_iterator bi;
-      unsigned r;
-      EXECUTE_IF_SET_IN_BITMAP (livein, 0, r, bi)
-	if (r < FIRST_PSEUDO_REGISTER)
-	  SET_HARD_REG_BIT (*reserved, r);
-    }
-  /* The unfold's bound register is written in the preheader and read only
-     by guards the emission has not produced yet, so no liveness problem can
-     hold it; it is held here, and in HARD so that the freeing below cannot
-     release it.  */
-  if (lms_unfold_limitreg >= 0)
-    SET_HARD_REG_BIT (*reserved, lms_unfold_limitreg);
+  lms_reserved_base (livein, reserved);
   hard = *reserved;
 
   for (unsigned i = 0; i < seq.length (); i++)

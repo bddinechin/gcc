@@ -746,13 +746,10 @@ lms_collect_mem_ivs (class loop *, const auto_vec<rtx_insn *> &seq,
 	  rtx pat = PATTERN (seq[j]);
 	  HOST_WIDE_INT c;
 
-	  if (GET_CODE (pat) != SET
-	      || !REG_P (SET_DEST (pat))
-	      || REGNO (SET_DEST (pat)) != regno
-	      || GET_CODE (SET_SRC (pat)) != PLUS
-	      || !REG_P (XEXP (SET_SRC (pat), 0))
-	      || REGNO (XEXP (SET_SRC (pat), 0)) != regno
-	      || !CONST_INT_P (XEXP (SET_SRC (pat), 1)))
+	  /* The shape test is lms_regno_increment_p, below, which exists to
+	     BE this test: restating it here is how the unfold's notion of an
+	     increment and the memory-IV collection's come apart.  */
+	  if (!lms_regno_increment_p (seq[j], regno, &c))
 	    {
 	      /* WHAT the definition is instead, so a scaled add can be told
 		 from everything else.  ADDX<N>D is the suspect: it computes
@@ -770,7 +767,6 @@ lms_collect_mem_ivs (class loop *, const auto_vec<rtx_insn *> &seq,
 	      ok = false;
 	      break;
 	    }
-	  c = INTVAL (XEXP (SET_SRC (pat), 1));
 	  step += c;
 	  if (j < i)
 	    before += c;
@@ -1762,6 +1758,52 @@ lms_latency (rtx_insn *insn)
 		 + lms_load_latency_delta (insn));
 }
 
+/* HOW MANY HARD REGISTERS THE VALUE INSN DEFINES OCCUPIES: one for a single,
+   two for a pair, four for a quad.  At least one, and one for an instruction
+   with no single destination register, which is what every pressure and
+   expansion count wants of a value it cannot size.
+
+   One spelling, because every caller multiplies a lifetime or a name count by
+   it: two spellings that disagree about an unsizeable destination disagree
+   about the pressure of the same kernel.  */
+
+int
+lms_def_nregs (rtx_insn *insn)
+{
+  rtx set = single_set (insn);
+
+  if (set == NULL_RTX || !REG_P (SET_DEST (set)))
+    return 1;
+  return MAX ((int) REG_NREGS (SET_DEST (set)), 1);
+}
+
+/* THE LAST DATE THE VALUE DEFINED AT I IS READ, in the absolute frame of
+   SIGMA at initiation interval II: max over I's register-RAW consumers of
+   `sigma (consumer) + omega * II', or -1 when nothing reads it.
+
+   The value's lifetime is that less SIGMA[I], and modulo variable expansion
+   needs `ceil (lifetime / II)' names for it -- which is why this has to be
+   ONE function: the pressure report, the value collection, the MVE degrees
+   and the split/spill candidacy all key on the same date, and a second
+   spelling of it is a second opinion about how many names a kernel needs.  */
+
+int
+lms_last_read_date (const auto_vec<lms_arc> &arcs, const auto_vec<int> &sigma,
+		    int ii, unsigned i)
+{
+  int last = -1;
+
+  for (unsigned a = 0; a < arcs.length (); a++)
+    if (arcs[a].src == i && arcs[a].kind == LVX_ARC_REG_RAW)
+      {
+	int when = sigma[arcs[a].dst] + (int) arcs[a].omega * ii;
+
+	if (when > last)
+	  last = when;
+      }
+  return last;
+}
+
 bool
 lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
 		     int when)
@@ -1916,9 +1958,7 @@ lms_accept_p (const auto_vec<rtx_insn *> &seq,
       lms_build_lranges (seq, flr, NULL, NULL, NULL);
       lms_set_lrange_dates (seq, flr, sigma, ii, NULL);
       lms_lrange_reserved (seq, flr, livein, &fresv);
-      for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
-	if (!TEST_HARD_REG_BIT (fresv, r))
-	  favail |= (unsigned HOST_WIDE_INT) 1 << r;
+      favail = lms_avail_mask (fresv);
 
       /* THE BORROW MUST BE HERE TOO, AND THIS IS THE SITE THAT MATTERS FOR
 	 THE INTERVAL.  Wired only into the codegen colouring it would never
@@ -3245,10 +3285,13 @@ lms_bounds (class loop *loop, basic_block *body,
      result is not ready when the slot closes.  Adding 1 instead would
      measure the span as if every instruction retired in the cycle it
      issued, which understates any body ending in a load, a multiply or a
-     reduction's FP add.  */
-  int m = 1;
-  for (unsigned i = 0; i < n; i++)
-    m = MAX (m, height[i] + lms_latency (seq[i]));
+     reduction's FP add.
+
+     THE FORMULA LIVES IN lms_makespan, and this asks it rather than
+     restating it: the same quantity spelled twice is how the two come to
+     disagree, and M is what the ladder's lower bound and the DROP_OK gate
+     are both measured against.  */
+  int m = lms_makespan (seq, height);
 
   /* R, from the machine description.  */
   struct lvx_sched_resources resources;

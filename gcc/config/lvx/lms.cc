@@ -858,14 +858,7 @@ lms_pipeline_loop_shape (lms_loop_ctx &ctx)
   /* Per expanded value, what a splitting copy would have to work with.  */
   for (unsigned i = 0; i < seq.length (); i++)
     {
-      int last = -1;
-      for (unsigned a = 0; a < arcs.length (); a++)
-	if (arcs[a].src == i && arcs[a].kind == LVX_ARC_REG_RAW)
-	  {
-	    int when = sigma[arcs[a].dst] + (int) arcs[a].omega * found;
-	    if (when > last)
-	      last = when;
-	  }
+      int last = lms_last_read_date (arcs, sigma, found, i);
       if (last < 0)
 	continue;
       int life = last - sigma[i];
@@ -882,13 +875,7 @@ lms_pipeline_loop_shape (lms_loop_ctx &ctx)
       /* How many 64-bit registers the value occupies, which is how many copy
 	 instructions a split costs: a pair needs two COPYD or one CATDQ, a
 	 quad two CATDQ.  */
-      {
-	rtx dset = single_set (seq[i]);
-	int nr = 1;
-	if (dset && REG_P (SET_DEST (dset)))
-	  nr = REG_NREGS (SET_DEST (dset));
-	sp_nregs.safe_push (MAX (nr, 1));
-      }
+      sp_nregs.safe_push (lms_def_nregs (seq[i]));
       sp_ec.safe_push (lvx_insn_dest_earlyclobber_p (seq[i]) ? 1 : 0);
       int p2 = 1;
       while (p2 < m_i)
@@ -916,13 +903,7 @@ lms_pipeline_loop_shape (lms_loop_ctx &ctx)
 	 only a proxy for.  MVEREGS uses the power-of-two degree because that is
 	 what the allocation uses; MVEREGSX the degree that survives copy
 	 insertion.  */
-      {
-	rtx dset0 = single_set (seq[i]);
-	int nr0 = 1;
-	if (dset0 && REG_P (SET_DEST (dset0)))
-	  nr0 = REG_NREGS (SET_DEST (dset0));
-	mveregs += MAX (nr0, 1) * p2;
-      }
+      mveregs += lms_def_nregs (seq[i]) * p2;
       /* lcm, guarded: a product past a few thousand already says "unusable",
 	 so saturate rather than wrap.  */
       if (!mvelcm_overflow)
@@ -1043,14 +1024,7 @@ lms_pipeline_loop_pressure (lms_loop_ctx &ctx)
 	int live = 0;
 	for (unsigned i = 0; i < seq.length (); i++)
 	  {
-	    int lastu = -1;
-	    for (unsigned a = 0; a < arcs.length (); a++)
-	      if (arcs[a].src == i && arcs[a].kind == LVX_ARC_REG_RAW)
-		{
-		  int when = sigma[arcs[a].dst] + (int) arcs[a].omega * found;
-		  if (when > lastu)
-		    lastu = when;
-		}
+	    int lastu = lms_last_read_date (arcs, sigma, found, i);
 	    /* To the end of the schedule, as occ_last: the last date plus
 	       one interval, which is where the drain's replayed work ends.  */
 	    if (exitlive[i])
@@ -1070,9 +1044,7 @@ lms_pipeline_loop_pressure (lms_loop_ctx &ctx)
 	    if (l <= ph)
 	      continue;
 	    int inst = (l - ph + found - 1) / found;
-	    rtx ds = single_set (seq[i]);
-	    int nr = (ds && REG_P (SET_DEST (ds))) ? REG_NREGS (SET_DEST (ds)) : 1;
-	    live += MAX (nr, 1) * inst;
+	    live += lms_def_nregs (seq[i]) * inst;
 	  }
 	if (live > mvepress)
 	  mvepress = live;
@@ -1384,10 +1356,7 @@ lms_pipeline_loop_colour (lms_loop_ctx &ctx)
     HARD_REG_SET resv;
     lms_reserved_regs (seq, q_def, q_last, q_nr, q_ec, q_regno, q_uf,
 			   df_get_live_in (loop->header), &resv);
-    unsigned HOST_WIDE_INT avail = 0;
-    for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
-      if (!TEST_HARD_REG_BIT (resv, r))
-	avail |= (unsigned HOST_WIDE_INT) 1 << r;
+    unsigned HOST_WIDE_INT avail = lms_avail_mask (resv);
     lms_colour (q_def, q_last, q_deg, q_nr, q_ec, found, lo,
 		    &ignodes, &igedges, &igmaxsq, &igspill, &igperiod,
 		    &igkunroll, NULL, &av, &an, &ar, &igmaxreg,
@@ -1501,9 +1470,7 @@ lms_pipeline_loop_colour (lms_loop_ctx &ctx)
        and the unroll factor does not, and the bitmap is not in scope yet.  */
     lms_set_lrange_dates (seq, klr, sigma, found, NULL);
     lms_lrange_reserved (seq, klr, df_get_live_in (loop->header), &kresv);
-    for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
-      if (!TEST_HARD_REG_BIT (kresv, r))
-	kavail |= (unsigned HOST_WIDE_INT) 1 << r;
+    kavail = lms_avail_mask (kresv);
 
     plkun = igkunroll > 0 ? igkunroll : 1;
     /* THREE MODELS, AND THE TEST IS WHETHER THE RESULT CAN BE EMITTED.
@@ -1957,10 +1924,7 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
     HARD_REG_SET cresv;
     lms_reserved_regs (seq, q_def, q_last, q_nr, q_ec, q_regno, q_uf,
 			   df_get_live_in (loop->header), &cresv);
-    unsigned HOST_WIDE_INT cavail = 0;
-    for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
-      if (!TEST_HARD_REG_BIT (cresv, r))
-	cavail |= (unsigned HOST_WIDE_INT) 1 << r;
+    unsigned HOST_WIDE_INT cavail = lms_avail_mask (cresv);
 
     /* PIN WHAT CANNOT BE RENAMED, BY ASKING RATHER THAN BY REASONING.
 
@@ -2248,9 +2212,7 @@ lms_pipeline_loop_rename (lms_loop_ctx &ctx)
 
 	lms_lrange_reserved (seq, lr, df_get_live_in (loop->header),
 				 &lrresv);
-	for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
-	  if (!TEST_HARD_REG_BIT (lrresv, r))
-	    lravail |= (unsigned HOST_WIDE_INT) 1 << r;
+	lravail = lms_avail_mask (lrresv);
 
 	lrcok = lms_colour_lranges (seq, lr, found, lo, lravail, &lrnn,
 					&lrstuck, &lrmax, &lrkun, &lrpin,
@@ -2686,9 +2648,7 @@ lms_pipeline_loop_emit (lms_loop_ctx &ctx)
 		lms_lrange_reserved (seq, cglr,
 					 df_get_live_in (loop->header),
 					 &cgresv, &pool);
-		for (int r = 0; r < 64 && r < FIRST_PSEUDO_REGISTER; r++)
-		  if (!TEST_HARD_REG_BIT (cgresv, r))
-		    cgavail |= (unsigned HOST_WIDE_INT) 1 << r;
+		cgavail = lms_avail_mask (cgresv);
 		/* THE BORROW, AT THE AUTHORITATIVE COLOURING.
 		   Try the pool as it stands; only on failure lend live-through
 		   registers the body never mentions, fewest first, bounded by the
@@ -3334,17 +3294,13 @@ lms_pipeline_loop_stats (lms_loop_ctx &ctx)
 	    int k = lin[i];
 	    if (sigma[i] < ldef[k])
 	      ldef[k] = sigma[i];
-	    for (unsigned a = 0; a < arcs.length (); a++)
-	      if (arcs[a].src == i && arcs[a].kind == LVX_ARC_REG_RAW)
-		{
-		  int when = sigma[arcs[a].dst] + (int) arcs[a].omega * found;
-		  if (when > llast[k])
-		    llast[k] = when;
-		}
-	    rtx ds = single_set (seq[i]);
-	    int nr = (ds && REG_P (SET_DEST (ds))) ? REG_NREGS (SET_DEST (ds)) : 1;
-	    if (MAX (nr, 1) > lnr[k])
-	      lnr[k] = MAX (nr, 1);
+	    int last = lms_last_read_date (arcs, sigma, found, i);
+	    int nr = lms_def_nregs (seq[i]);
+
+	    if (last > llast[k])
+	      llast[k] = last;
+	    if (nr > lnr[k])
+	      lnr[k] = nr;
 	  }
 
 	auto_vec<int> cdef, clast, cdeg, cnr, cec;
@@ -3386,20 +3342,11 @@ lms_pipeline_loop_stats (lms_loop_ctx &ctx)
       {
 	/* Only values that are expanded at all are candidates: a range inside
 	   one stage has nothing to split.  */
-	int last = -1;
-	for (unsigned a = 0; a < arcs.length (); a++)
-	  if (arcs[a].src == i && arcs[a].kind == LVX_ARC_REG_RAW)
-	    {
-	      int when = sigma[arcs[a].dst] + (int) arcs[a].omega * found;
-	      if (when > last)
-		last = when;
-	    }
+	int last = lms_last_read_date (arcs, sigma, found, i);
 	if (last < 0 || last - sigma[i] <= found)
 	  continue;
 	cand++;
-	rtx ds = single_set (seq[i]);
-	int nr = (ds && REG_P (SET_DEST (ds))) ? REG_NREGS (SET_DEST (ds)) : 1;
-	nr = MAX (nr, 1);
+	int nr = lms_def_nregs (seq[i]);
 	if (lms_repair_fits_ii_p (seq, arcs, &dem, i, found, 1, nr))
 	  splitok++;
 	if (lms_repair_fits_ii_p (seq, arcs, &dem, i, found, rl, 2 * nr))
@@ -4113,9 +4060,7 @@ lms_probe_ddg (struct ddg *g, int r)
     }
   int k = (int) plc.period ();
 
-  int m = 1;
-  for (unsigned i = 0; i < n; i++)
-    m = MAX (m, height[i] + lms_latency (seq[i]));
+  int m = lms_makespan (seq, height);
 
   int delta = lms_delta (arcs);
   int lower = MAX (k, r);
@@ -4142,17 +4087,9 @@ lms_probe_ddg (struct ddg *g, int r)
       return;
     }
 
-  int lo = sigma[0], hi = sigma[0];
-  for (unsigned i = 1; i < n; i++)
-    {
-      if (lo > sigma[i])
-	lo = sigma[i];
-      if (hi < sigma[i])
-	hi = sigma[i];
-    }
   /* The cyclic makespan: last ISSUE, not last completion.  See the long note
      at the main dump site.  */
-  int span = hi - lo + 1;
+  int span = lms_sigma_span (sigma);
   int nstages = (span + found - 1) / found;
 
   lms_dump (";; lvx cms-on-ddg: II=%d lower=%d excess=%d ResMII=%d"
