@@ -1503,10 +1503,62 @@ lms_pipeline_loop_colour (lms_loop_ctx &ctx)
 	int knn = 0, kst = 0, kmx = -1, kkun = 1;
 	int kpin = 0, kpinf = 0, kwide = 0;
 
-	if (!lms_colour_lranges (seq, klr, found, lo, kavail, &knn, &kst,
-				     &kmx, &kkun, &kpin, &kpinf, &kwide,
-				     claim))
-	  continue;
+	bool kok = lms_colour_lranges (seq, klr, found, lo, kavail, &knn,
+					   &kst, &kmx, &kkun, &kpin, &kpinf,
+					   &kwide, claim);
+
+	/* THE KUNROLL IS RECORDED FROM A COLOURING THAT FAILED TOO, and that
+	   is sound because the kunroll does not depend on the pool.  It is
+	   the lcm of the rounded lifetime degrees, a function of the live
+	   ranges, SIGMA, II and the claim alone, fixed before a single
+	   register is handed out; `stuck', `pinfail' and `wide' -- every way
+	   this colouring reports failure -- are discovered during or after
+	   the assignment.  So a model that did not fit the pool still says
+	   how many names its ranges rotate through.
+
+	   WITHOUT THIS THE PLAN IS BUILT FROM ANOTHER MODEL'S ANSWER.  When
+	   no attempt coloured, PLKUN kept its initialiser IGKUNROLL -- which
+	   comes from the class/value colouring, a different model over a
+	   different partition -- and the gate below read the two as
+	   disagreeing.  turbopfor's `bitd1unpack64_0 loop 1' is the witness,
+	   and the only one left in the corpus: every colouring of that loop
+	   computes kunroll 2 from one range of degree 2 (`DEG lr14 r15
+	   [0,18] ec=0 life=18 ii=16 deg=2 claim=0', identically in all eight
+	   of them), the negotiation's three attempts all fail on a pool of
+	   21 registers, the codegen's colouring succeeds on 24 by borrowing
+	   three, and the loop is refused for a disagreement between 1 and 2
+	   in which no live range ever said 1.  The figure was already
+	   computed and already dumped, on the `lrcolour no ... kunroll=2'
+	   line; it was simply not carried to here.
+
+	   THE PAIR IS ADVANCED TOGETHER, AND ONLY WHERE IT MEANS SOMETHING.
+	   PLCLAIMED is the model the emission will colour with, so PLKUN has
+	   to be that model's kunroll.  Attempt 0's claim IS PLCLAIMED's
+	   initialiser, so its kunroll joins the pair whether or not it
+	   coloured; a later attempt joins only if its model coloured, since
+	   advancing PLCLAIMED on a failed attempt would tell the emission to
+	   use a model this loop has just watched fail to colour.  */
+	if (attempt == 0 || kok)
+	  {
+	    plkun = kkun > 0 ? kkun : 1;
+	    plclaimed = claim;
+	  }
+	if (!kok)
+	  {
+	    /* THE ATTEMPT THAT DID NOT COLOUR GETS A LINE OF ITS OWN.
+	       CLAIMTEST below reports only attempts that reached a plan, so
+	       a loop whose every attempt failed here printed nothing at all
+	       about the negotiation -- which is why the defect above had to
+	       be found by reading a corpus scan backwards from the verdict
+	       instead of from this loop's own dump.  */
+	    if (dump_file && lms_probe)
+	      lms_dump (";; lvx cms: CLAIMFAIL fn=%s loop %d claim=%d"
+			    " kunroll=%d stuck=%d pinfail=%d wide=%d"
+			    " avail=%d\n", current_function_name (),
+			    loop->num, claim, kkun > 0 ? kkun : 1, kst,
+			    kpinf, kwide, (int) popcount_hwi (kavail));
+	    continue;
+	  }
 	{
 	  struct lms_plan tp;
 	  auto_vec<lms_slot> tslots;
@@ -1531,16 +1583,14 @@ lms_pipeline_loop_colour (lms_loop_ctx &ctx)
 	      && lms_rename_lr_dryrun (seq, tslots, klr, &tsubst,
 					   &trefused))
 	    {
-	      plkun = kkun > 0 ? kkun : 1;
-	      plclaimed = claim;
+	      /* PLKUN and PLCLAIMED are already this attempt's, set above.  */
 	      negotiated = true;
 	      break;
 	    }
-	  /* Not usable at this kunroll: fall through to the next model, and
-	     if every one fails keep the last kunroll so the plan is still
-	     built from the assignment the emission will check.  */
-	  plkun = kkun > 0 ? kkun : 1;
-	  plclaimed = claim;
+	  /* Not usable at this kunroll: fall through to the next model.  If
+	     every one fails the pair above has kept the last model that
+	     COLOURED, so the plan is still built from an assignment the
+	     emission will recompute rather than from a foreign one.  */
 	}
       }
     /* NO MODEL WAS ACCEPTED, so the emission will use PLCLAIMED as it
