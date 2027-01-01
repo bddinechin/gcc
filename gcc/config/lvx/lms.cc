@@ -902,8 +902,15 @@ lms_pipeline_loop_shape (lms_loop_ctx &ctx)
 	 what the allocation uses; MVEREGSX the degree that survives copy
 	 insertion.  */
       mveregs += lms_def_nregs (seq[i]) * p2;
-      /* lcm, guarded: a product past a few thousand already says "unusable",
-	 so saturate rather than wrap.  */
+      /* lcm, guarded -- AND IT DOES NOT SATURATE, which this comment used to
+	 claim.  Past 2^20 the accumulation STOPS and a flag is set; MVELCM
+	 keeps the last value below the cap and the dump reports 0, because
+	 there is no useful number to report for "the copies do not divide any
+	 unroll factor we would build".  0 is an unambiguous sentinel: MVELCM
+	 starts at 1 and an lcm of positive degrees is never zero, so a reader
+	 seeing mvelcm=0 is seeing the overflow and not an absent value.
+	 Saturating -- reporting 2^20 -- would have been the worse choice: it
+	 reads as a number the analysis believes.  */
       if (!mvelcm_overflow)
 	{
 	  unsigned HOST_WIDE_INT a = mvelcm, b = (unsigned HOST_WIDE_INT) m_i;
