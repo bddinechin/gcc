@@ -59,11 +59,24 @@
 ;;
 ;; Nothing but the load latency in scheduling.md keys on this.
 
-(define_attr "variant" "cached,speculate,uncached,preload"
+;; THE VALUES MUST MATCH lvx-mds' lvx-family/BE/GCC/scheduling-types.md, which
+;; is where an instruction class's variant gating is authored BY HAND and from
+;; which generated scheduling.md gets `variant" "uncached,streaming"'.  The two
+;; sides live in different repositories and nothing checks them against each
+;; other: a mismatch is a broken build, and only for whoever happens to rebuild.
+;; (lvx-mds is adding that check to check-scheduling.py, which already knows the
+;; set it emits.)
+;;
+;; `preload' was here until 2027-01-01 and named a facility this ISA HAS NOT
+;; GOT -- no preload or prefetch instruction exists in the opcode table, and
+;; the word appears nowhere among Modifier@variant's cases, which are Cached,
+;; Speculative, Uncached and Uncached Speculative.  It was a choice made in the
+;; generator, not a reading of the description.
+(define_attr "variant" "cached,speculate,uncached,streaming"
   (cond [(match_test "lvx_insn_variant (insn) == LVX_VARIANT_SPECULATE")
 	   (const_string "speculate")
 	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_NONTEMPORAL")
 	   (const_string "uncached")
 	 (match_test "lvx_insn_variant (insn) == LVX_VARIANT_STREAMING")
-	   (const_string "preload")]
+	   (const_string "streaming")]
 	(const_string "cached")))
