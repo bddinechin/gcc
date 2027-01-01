@@ -248,11 +248,15 @@ lms_mrt_trial (auto_vec<struct lvx_sched_resources> &mrt,
 extern unsigned
 lms_mrt_violations (const auto_vec<struct lvx_sched_resources> &mrt);
 
-/* The acyclic makespan: max over i of ASAP (i) + p_i, the LATENCY-INCLUSIVE
-   figure ALAP is taken against.  Not a schedule length and not a stage count
-   -- those come from lms_sigma_span.  */
+/* THE CRITICAL PATH LENGTH: max over i of ASAP (i) + p_i, the
+   LATENCY-INCLUSIVE figure ALAP is taken against.  Reported as `cpl='.
+
+   NOT A MAKESPAN, which is why it is not called one: a makespan is a schedule
+   LENGTH, here lms_sigma_span's `spanlat + 1', and it is reported under that
+   name.  This used to be lms_makespan and the two were confused in the
+   dumps, in a dump message, and in a census that had to be withdrawn.  */
 extern int
-lms_makespan (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap);
+lms_critical_path (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap);
 
 extern void
 lms_path_metrics (const auto_vec<rtx_insn *> &seq,

@@ -30,6 +30,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "sched-int.h"
 #include "ddg.h"
 #include "rtl-iter.h"
+#include "alias.h"
 
 #ifdef INSN_SCHEDULING
 
@@ -364,7 +365,25 @@ build_inter_loop_deps (ddg_ptr g)
 
 
 /* Return true if two specified instructions have mem expr with conflict
-   alias sets.  */
+   alias sets.
+
+   AND THE ALIAS SETS ARE WHAT THIS LOOKS AT AGAIN.  The sentence above, and
+   add_intra_loop_mem_dep's "do not create edge if memory references have
+   disjoint alias sets" below, describe a test this function stopped making in
+   2010: commit c6ea834c831 (2010-08-09, Bingfeng Mei) replaced
+   alias_sets_conflict_p with may_alias_p, which is address-based -- it
+   compares MEM_ALIAS_SET only against ALIAS_SET_MEMORY_BARRIER and ends on
+   rtx_refs_may_alias_p (x, mem, false), that is with TBAA switched off.  The address analysis it brought is a real
+   gain and is kept; what was lost with it, and not replaced, is C's type rule.
+   So the two are applied together here and the result is never weaker than
+   either era's: an arc is dropped only where the addresses may alias AND the
+   declared types say the references cannot denote one object.
+
+   A set of zero conflicts with everything and is left alone, which is what
+   keeps a spill slot or an unrecorded reference safe; a negative set is
+   ALIAS_SET_MEMORY_BARRIER and is not a set at all.  alias_sets_conflict_p
+   returns true under !flag_strict_aliasing, so -fno-strict-aliasing disables
+   this as it should, and no new option is needed.  */
 static bool
 insns_may_alias_p (rtx_insn *insn1, rtx_insn *insn2)
 {
@@ -377,8 +396,16 @@ insns_may_alias_p (rtx_insn *insn1, rtx_insn *insn2)
 	FOR_EACH_SUBRTX (iter2, array2, PATTERN (insn2), NONCONST)
 	  {
 	    const_rtx x2 = *iter2;
+
 	    if (MEM_P (x2) && may_alias_p (x2, x1))
-	      return true;
+	      {
+		alias_set_type s1 = MEM_ALIAS_SET (x1);
+		alias_set_type s2 = MEM_ALIAS_SET (x2);
+
+		if (s1 > 0 && s2 > 0 && !alias_sets_conflict_p (s1, s2))
+		  continue;
+		return true;
+	      }
 	  }
     }
   return false;

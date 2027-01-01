@@ -575,9 +575,9 @@ lms_pipeline_loop_ladder (lms_loop_ctx &ctx)
      engine's own kernel colouring refusing every rung.  At II = M the
      kernel holds one iteration, so its register need is the original
      loop's and it is allocatable as that loop was -- a search that keeps
-     going must succeed below the makespan.  Below, because at nstages = 1
-     pipelining buys nothing: the interval to find is the smallest
-     colourable one with nstages >= 2, which M > II gives.  So when, and
+     going must succeed below the CRITICAL PATH.  Below, because at
+     nstages = 1 pipelining buys nothing: the interval to find is the smallest
+     colourable one with nstages >= 2, which cpl > II gives.  So when, and
      only when, the eighth rung was refused for colouring, the ladder
      continues towards M -- in geometric steps, since every rung is a full
      modulo schedule of the graph and the gap can be dozens of cycles, with
@@ -608,12 +608,12 @@ lms_pipeline_loop_ladder (lms_loop_ctx &ctx)
 	}
       if (found)
 	lms_dump (";; lvx cms: fn=%s loop %d CONTINUED past II=%d:"
-		      " colourable at II=%d (lower=%d M=%d)%s\n",
+		      " colourable at II=%d (lower=%d cpl=%d)%s\n",
 		      current_function_name (), loop->num, first_ii + 8, found,
 		      lower, m, found_borrowing ? " with a loan" : "");
       else
 	lms_dump (";; lvx cms: fn=%s loop %d CONTINUED past II=%d to %d"
-		      " (M=%d): nothing colourable below the makespan\n",
+		      " (cpl=%d): nothing colourable below the critical path\n",
 		      current_function_name (), loop->num, first_ii + 8, top_ii,
 		      m);
     }
@@ -674,7 +674,7 @@ lms_pipeline_loop_ladder (lms_loop_ctx &ctx)
   if (!found)
     {
       lms_dump (";; lvx cms: fn=%s loop %d NO schedule through II=%d"
-		    " (lower=%d delta=%d M=%d passes=%d, %u nodes %u arcs)%s%s%s\n",
+		    " (lower=%d delta=%d cpl=%d passes=%d, %u nodes %u arcs)%s%s%s\n",
 		    current_function_name (), loop->num, top_ii, lower, delta, m,
 		    passes,
 		    seq.length (), arcs.length (), hw ? " hwloop" : "",
@@ -3750,8 +3750,9 @@ lms_pipeline_loop_report (lms_loop_ctx &ctx)
      a guard.  */
 
 
-  lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d M=%d"
-		" ResMII=%d RecMII=%d span=%d spanlat=%d nstages=%d BS=%d preps=%d"
+  lms_dump (";; lvx cms: fn=%s loop %d II=%d lower=%d excess=%d cpl=%d"
+		" ResMII=%d RecMII=%d span=%d spanlat=%d makespan=%d"
+		" nstages=%d BS=%d preps=%d"
 		" mvemax=%d mvep2=%d mvelcm=%d mven=%d mvetop=%d mve2nd=%d"
 		" mvesplit0=%d mvesplit=%d mvesplitr=%d mvesplitx=%d"
 		" mvenospl=%d mvewide=%d mvewidemax=%d mvecatdq=%d"
@@ -3784,7 +3785,7 @@ lms_pipeline_loop_report (lms_loop_ctx &ctx)
 		" passes=%d tight=%s:%d/%d blamed=%s:%d, %u nodes %u arcs,"
 		" %d loads %s .s%s -- %s\n",
 		current_function_name (), loop->num, found, lower, found - lower, m,
-		r, k, span, spanlat,
+		r, k, span, spanlat, spanlat + 1,
 		nstages, bs, preps, mvemax, mvep2,
 		mvelcm_overflow ? 0 : (int) mvelcm,
 		mven, mvetop, mve2nd, mvesplit0, mvesplit, mvesplitr, mvesplitx,
@@ -4106,7 +4107,7 @@ lms_probe_ddg (struct ddg *g, int r)
     }
   int k = (int) plc.period ();
 
-  int m = lms_makespan (seq, height);
+  int m = lms_critical_path (seq, height);
 
   int delta = lms_delta (arcs);
   int lower = MAX (k, r);
@@ -4125,7 +4126,7 @@ lms_probe_ddg (struct ddg *g, int r)
   if (!found)
     {
       lms_dump (";; lvx cms-on-ddg: NO schedule through II=%d"
-		    " lower=%d ResMII=%d RecMII=%d M=%d passes=%d,"
+		    " lower=%d ResMII=%d RecMII=%d cpl=%d passes=%d,"
 		    " %u nodes %u arcs%s%s\n", lower + 8, lower, r, k, m, passes,
 		    n, arcs.length (),
 		    last_bad ? " -- converged but unverified: " : "",
@@ -4139,7 +4140,7 @@ lms_probe_ddg (struct ddg *g, int r)
   int nstages = (span + found - 1) / found;
 
   lms_dump (";; lvx cms-on-ddg: II=%d lower=%d excess=%d ResMII=%d"
-		" RecMII=%d M=%d span=%d nstages=%d delta=%d passes=%d,"
+		" RecMII=%d cpl=%d span=%d nstages=%d delta=%d passes=%d,"
 		" %u nodes %u arcs\n", found, lower, found - lower, r, k, m, span,
 		nstages, delta, passes, n, arcs.length ());
 }

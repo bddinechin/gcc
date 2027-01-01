@@ -1825,7 +1825,7 @@ lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
    This is the LATENCY-INCLUSIVE figure, SPANLAT's acyclic twin, and it is
    NOT the schedule length and NOT a stage count.  A zero-resource end task
    O_{n+1} depending at latency ZERO on every other is scheduled at the last
-   ISSUE date, and the makespan as a length is that plus the resource dangle
+   ISSUE date, and the MAKESPAN as a length is that plus the resource dangle
    of the last task, one cycle on LVX where an instruction occupies its issue
    slot and nothing more.  That quantity is lms_sigma_span (hi - lo + 1),
    and a stage count must come from it and not from here: an iteration is in
@@ -1833,25 +1833,34 @@ lms_slot_fits_p (const struct lvx_sched_resources *slot, rtx_insn *insn,
    latency still in the pipe is paid by the consumer, in the consumer's own
    stage.
 
+   WHICH IS WHY THIS IS NOT CALLED A MAKESPAN.  It was -- the function, its
+   local, the dump's `M=' and one dump line that said "below the makespan" --
+   and the documents had to carry a standing warning against what the code
+   itself asserted.  A warning in prose against the code is the weakest
+   defence there is, and it failed: a corpus census derived a makespan from
+   `M' and had to be withdrawn and recaptured.  The makespan now exists under
+   its own name, printed as `makespan=' beside `spanlat=' it is computed from,
+   so a reader who wants one no longer reaches for the nearest symbol.
+
    What THIS one is for is ALAP, where it is the right reference precisely
-   because TOSINK counts latencies too: ALAP = makespan - TOSINK is then the
+   because TOSINK counts latencies too: ALAP = cpl - TOSINK is then the
    latest start that does not delay the completion of the critical chain, and
    both sides of the subtraction are in the same units.  The formula lives
    here alone so that every consumer uses the same quantity.  */
 
 int
-lms_makespan (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap)
+lms_critical_path (const auto_vec<rtx_insn *> &seq, const auto_vec<int> &asap)
 {
-  int makespan = 1;
+  int cpl = 1;
 
   for (unsigned i = 0; i < seq.length () && i < asap.length (); i++)
-    makespan = MAX (makespan, asap[i] + lms_latency (seq[i]));
-  return makespan;
+    cpl = MAX (cpl, asap[i] + lms_latency (seq[i]));
+  return cpl;
 }
 
 /* Longest path from each node to the end over the INTRA-iteration arcs,
    counting the node's own processing time: TOSINK.  ALAP is the acyclic
-   makespan above less TOSINK, and SLACK is the room between ALAP and ASAP --
+   critical path above less TOSINK, and SLACK is the room between ALAP and ASAP --
    how many cycles a node may be delayed without lengthening one iteration.
 
    ASAP, passed in, is HEIGHT: a FORWARD relaxation, so it is the longest path
@@ -1888,9 +1897,9 @@ lms_path_metrics (const auto_vec<rtx_insn *> &seq,
 	      tosink[i] = cand;
 	  }
 
-  int makespan = lms_makespan (seq, asap);
+  int cpl = lms_critical_path (seq, asap);
   for (unsigned i = 0; i < n; i++)
-    slack[i] = (makespan - tosink[i]) - asap[i];
+    slack[i] = (cpl - tosink[i]) - asap[i];
 }
 
 /* ACCEPTANCE, WHICH EVERY ENGINE IS JUDGED BY.
@@ -3255,7 +3264,7 @@ lms_build_graph (class loop *loop, basic_block *body,
   return true;
 }
 
-/* M, R and K for a built graph: the makespan of one iteration, the resource
+/* CPL, R and K for a built graph: the critical path of one iteration, the resource
    bound and the recurrence bound.
 
    R and K bound the RATE -- both are lower bounds on II, and max (K, R) is
@@ -3287,11 +3296,11 @@ lms_bounds (class loop *loop, basic_block *body,
      issued, which understates any body ending in a load, a multiply or a
      reduction's FP add.
 
-     THE FORMULA LIVES IN lms_makespan, and this asks it rather than
+     THE FORMULA LIVES IN lms_critical_path, and this asks it rather than
      restating it: the same quantity spelled twice is how the two come to
      disagree, and M is what the ladder's lower bound and the DROP_OK gate
      are both measured against.  */
-  int m = lms_makespan (seq, height);
+  int m = lms_critical_path (seq, height);
 
   /* R, from the machine description.  */
   struct lvx_sched_resources resources;
