@@ -1797,30 +1797,15 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
      other than a rewritten reference reads them, and UFBWHY the first check
      that failed.  */
   {
-    unsigned rate = (unsigned) lvx_sched_issue_rate ();
-
-    /* Which counter attains ResMII at u = 1.  The issue rate takes part: it
-       bounds the bundle the same way and rounds the same way, and a body of
-       9 instructions against a rate of 8 is exactly the 2-for-1 case.  */
+    /* WHICH COUNTER ATTAINS ResMII AT U = 1, asked of the function that
+       computes ResMII rather than of a second walk over the same counters.
+       The issue rate takes part: it bounds the bundle the same way and rounds
+       the same way, and a body of 9 instructions against a rate of 8 is
+       exactly the 2-for-1 case -- which is why the name comes from the same
+       comparison as the bound and not from a copy of it beside it.  */
     const char *bind = "none";
-    unsigned bindmax = 0;
-    if (rate > 0 && rdem.ninsns_count > 0)
-      {
-	bindmax = (rdem.ninsns_count + rate - 1) / rate;
-	bind = "issue";
-      }
-#define LMS_UBIND(R)						\
-    {									\
-      unsigned avail = lvx_issue_availability.R;			\
-      if (avail > 0 && rdem.R##_count > 0)				\
-	{								\
-	  unsigned need = (rdem.R##_count + avail - 1) / avail;	\
-	  if (need > bindmax)						\
-	    bindmax = need, bind = #R;					\
-	}								\
-    }
-    LVX_ISSUE_RESOURCES (LMS_UBIND)
-#undef LMS_UBIND
+
+    (void) lvx_sched_resources_full_bundles_at (&rdem, 1, &bind);
     ulsu = (!strcmp (bind, "lsu") || !strcmp (bind, "memw"));
     ubind_name = bind;
 
@@ -1833,7 +1818,8 @@ lms_pipeline_loop_unfold_gain (lms_loop_ctx &ctx)
 	   than a second copy of its macro loop here -- the whole
 	   comparison IS the rounding.  */
 	unsigned resmii = lvx_sched_resources_full_bundles_at (&rdem,
-							       (unsigned) u);
+							       (unsigned) u,
+							       NULL);
 	int mii_u = MAX (u * k, (int) resmii);
 	int gain = u * lower - mii_u;
 

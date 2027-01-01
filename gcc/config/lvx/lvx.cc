@@ -9094,55 +9094,60 @@ lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn)
    C6x-style merge_unit_reqs fold over the counters must not be added on top
    of it: the same demand would be counted twice and the bound would come out
    too large.  */
-/* Declared in lms.h.  */
-unsigned
-lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources)
-{
-  unsigned issue_rate = lvx_sched_issue_rate ();
-  unsigned result = (resources->ninsns_count + issue_rate - 1) / issue_rate;
+/* RESMII AT AN UNROLL FACTOR OF U: the max-over-counters bound with every
+   demand multiplied by U, and -- where BIND_OUT is given -- the name of the
+   counter that attains it.
 
-  /* The availabilities come from Resource.yml, generated beside the vectors,
-     so they cannot drift from them.  A literal that under-states one would
-     under-estimate the bound, which for a ResMII and for the unroll factor
-     that divides by it is the dangerous direction.  */
-#define LVX_SCHED_RESOURCE_BOUND(R)					\
-  {									\
-    unsigned avail = lvx_issue_availability.R;				\
-    unsigned need = (resources->R##_count + avail - 1) / avail;		\
-    if (result < need)							\
-      result = need;							\
-  }
-  LVX_ISSUE_RESOURCES (LVX_SCHED_RESOURCE_BOUND)
-#undef LVX_SCHED_RESOURCE_BOUND
+   ONE SPELLING OF THE CEILING, AND ONE OF THE ARGMAX.  The whole point of
+   comparing two of these is the CEILING, so a second spelling of it is how
+   the comparison goes wrong; lvx_sched_resources_full_bundles below is this
+   function at U = 1, and the pipeliner's unroll analysis asks here for the
+   binding counter's name rather than walking the counters again to find it.
+   That walk WAS a second copy (lms-unfold.cc's LMS_UBIND), and it could not
+   simply be deleted because its by-product is read: `bind' decides ULSU, so
+   the name has to come out of the same comparison that decides the bound or
+   the two can disagree about which resource is tight.
 
-  return result;
-}
+   TIES GO TO THE EARLIER COUNTER, `issue' first, which is what the strict
+   `<' gives and what the name is read as: the resource to relieve.
 
-/* RESMII AT AN UNROLL FACTOR OF U: the same max-over-counters bound as
-   lvx_sched_resources_full_bundles above, with every demand multiplied by U.
-   Kept beside it because the two must round the same way -- the whole point
-   of comparing them is the CEILING, and a second spelling of the ceiling is
-   how that goes wrong -- which is why the pipeliner's unroll analysis calls
-   this rather than computing the scaled ceiling itself.  */
+   The availabilities come from Resource.yml, generated beside the vectors, so
+   they cannot drift from them.  A literal that under-states one would
+   under-estimate the bound, which for a ResMII and for the unroll factor that
+   divides by it is the dangerous direction.  */
 
 unsigned
 lvx_sched_resources_full_bundles_at (const struct lvx_sched_resources *r,
-				     unsigned u)
+				     unsigned u, const char **bind_out)
 {
   unsigned issue_rate = lvx_sched_issue_rate ();
   unsigned result = (u * r->ninsns_count + issue_rate - 1) / issue_rate;
 
+  if (bind_out)
+    *bind_out = result > 0 ? "issue" : "none";
+
 #define LVX_SCHED_RESOURCE_BOUND_AT(R)					\
   {									\
     unsigned avail = lvx_issue_availability.R;				\
-    unsigned need = (u * r->R##_count + avail - 1) / avail;		\
+    unsigned need = avail > 0 ? (u * r->R##_count + avail - 1) / avail : 0; \
     if (result < need)							\
-      result = need;							\
+      {									\
+	result = need;							\
+	if (bind_out)							\
+	  *bind_out = #R;						\
+      }									\
   }
   LVX_ISSUE_RESOURCES (LVX_SCHED_RESOURCE_BOUND_AT)
 #undef LVX_SCHED_RESOURCE_BOUND_AT
 
   return result;
+}
+
+/* Declared in lms.h.  */
+unsigned
+lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources)
+{
+  return lvx_sched_resources_full_bundles_at (resources, 1, NULL);
 }
 
 /* Utils }}} */

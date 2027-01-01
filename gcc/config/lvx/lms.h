@@ -415,15 +415,20 @@ lvx_sched_resources_add (struct lvx_sched_resources *resources, rtx_insn *insn);
 extern rtx
 lms_borrow_slot_mem (int k);
 
-extern unsigned
-lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources);
-
-/* The same bound with every demand multiplied by U: ResMII for a body
-   unrolled U times.  One spelling of the scaled ceiling, shared by the
-   pipeliner's unroll analysis.  */
+/* ResMII for a body unrolled U times: the max over counters of
+   ceil(U * demand / availability), and -- where BIND_OUT is given -- the name
+   of the counter that attains it, which is the resource to relieve.  One
+   spelling of the scaled ceiling AND of the argmax, so a caller cannot reach
+   a different answer about which resource is tight than about how tight it
+   is.  BIND_OUT is a string literal or "none"; the caller does not own it.  */
 extern unsigned
 lvx_sched_resources_full_bundles_at (const struct lvx_sched_resources *r,
-				     unsigned u);
+				     unsigned u, const char **bind_out);
+
+/* The same at U = 1, which is what every caller but the unroll analysis
+   wants.  */
+extern unsigned
+lvx_sched_resources_full_bundles (struct lvx_sched_resources *resources);
 
 extern bool
 lvx_speculatable_p (rtx_insn *insn);
