@@ -877,9 +877,7 @@ lms_pipeline_loop_shape (lms_loop_ctx &ctx)
 	 quad two CATDQ.  */
       sp_nregs.safe_push (lms_def_nregs (seq[i]));
       sp_ec.safe_push (lvx_insn_dest_earlyclobber_p (seq[i]) ? 1 : 0);
-      int p2 = 1;
-      while (p2 < m_i)
-	p2 <<= 1;
+      int p2 = lms_round_p2 (m_i);
       if (m_i > mvemax)
 	{
 	  if (mvemax > mve2nd)
@@ -1246,14 +1244,12 @@ lms_pipeline_loop_pressure (lms_loop_ctx &ctx)
 	{
 	  int h1 = bestt >= 0 ? (bestt - d + found - 1) / found : deg;
 	  int h2 = bestt >= 0 ? (last - bestt + found - 1) / found : 0;
-	  int p1 = 1, p2b = 1;
-	  while (p1 < MAX (h1, 1))
-	    p1 <<= 1;
-	  if (h2 > 0)
-	    while (p2b < h2)
-	      p2b <<= 1;
-	  else
-	    p2b = 0;
+	  /* ESTIMATE ONLY: p2b is deliberately 0 for an empty second piece,
+	     which is not a degree -- it feeds mveregsx, a pressure figure, and
+	     never a name.  Hence MAX/0 here rather than lms_round_p2's
+	     at-least-one contract.  */
+	  int p1 = lms_round_p2 (MAX (h1, 1));
+	  int p2b = h2 > 0 ? lms_round_p2 (h2) : 0;
 	  mveregsx += nr * (p1 + p2b);
 	}
       }

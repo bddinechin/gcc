@@ -469,6 +469,25 @@ int
 lms_last_read_date (const auto_vec<lms_arc> &arcs, const auto_vec<int> &sigma,
 		    int ii, unsigned i);
 
+/* NEED rounded UP to a power of two, at least one, UNCAPPED.  The degree of
+   an expansion must be a power of two because an instance picks its name by a
+   MASK, `(iteration + use_first - delayed) & (p2unroll - 1)', not by a
+   division -- so a degree that is not a power of two, or that does not divide
+   KUNROLL, lets a range wrap onto a name it does not own.
+
+   THE CAP IS THE CALLER'S, DELIBERATELY, and the two callers want opposite
+   things.  lms_set_lrange_dates wants a provisional figure and truncates at
+   LMS_MAX_KUNROLL, which is sound there only because nothing colours from it
+   -- its value reaches `lrmaxp2' and an XL-DISAGREE dump and no decision.
+   lms_colour_lranges wants the real one and must NOT truncate: it compares the
+   uncapped result against LMS_MAX_KUNROLL and, when it is over, holds the
+   range (p2unroll = 1, `capped', counted in `wide') rather than silently
+   under-rotating it.  Truncating there would be exactly the wrap this comment
+   opens with.  So this returns the uncapped value and each caller applies its
+   own policy, with a line saying which.  Defined in lms-liverange.cc.  */
+int
+lms_round_p2 (int need);
+
 /* CEIL (LIFE / II), the modulo-variable-expansion degree: how many names a
    value whose lifetime spans LIFE cycles needs at interval II.  At least one,
    because a value always occupies a register even when its lifetime is empty,

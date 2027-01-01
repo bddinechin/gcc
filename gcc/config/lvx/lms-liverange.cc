@@ -251,9 +251,7 @@ lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
        reach code generation.  */
     for (unsigned v = 0; v < deg.length (); v++)
       {
-	int p2 = 1;
-	while (p2 < deg[v])
-	  p2 <<= 1;
+	int p2 = lms_round_p2 (deg[v]);
 	/* lcm (kun, p2), by gcd.  Both are small and positive.  */
 	int a = kun, b = p2;
 	while (b)
@@ -313,9 +311,7 @@ lms_colour (const auto_vec<int> &def_, const auto_vec<int> &last_,
 	       not neutral when ranges are COMBINED, since p2 (a + b) can exceed
 	       p2 (a) + p2 (b) even though ceil ((a+b)/II) <= ceil (a/II) + ceil (b/II)
 	       always holds.  */
-	    int p2 = 1;
-	    while (p2 < deg[v])
-	      p2 <<= 1;
+	    int p2 = lms_round_p2 (deg[v]);
 	    /* A VALUE WHOSE ADJUSTED LIFE COLLAPSES TO ZERO IS STILL A VALUE.  It is
 	       read in the cycle after it is written, so the range the model computes
 	       is empty and it looks as if it needed no register.  It does -- it
@@ -3762,8 +3758,12 @@ lms_set_lrange_dates (const auto_vec<rtx_insn *> &seq,
 
       if (!lr[root]->renamed)
 	need = 1;
-      while (p2 < need && p2 < LMS_MAX_KUNROLL)
-	p2 <<= 1;
+      /* TRUNCATED ON PURPOSE, and sound only because this figure is
+	 PROVISIONAL: lms_colour_lranges re-sets p2unroll before anything
+	 colours from it, and between here and there the value reaches only
+	 `lrmaxp2' and an XL-DISAGREE dump.  A truncated degree must never
+	 reach a renaming -- see lms_round_p2's note.  */
+      p2 = MIN (lms_round_p2 (need), LMS_MAX_KUNROLL);
       lr[k]->p2unroll = MAX (p2, 1);
       lr[k]->use_first = lr[root]->use_first;
       lr[k]->first_date = lr[root]->first_date;
@@ -4447,6 +4447,19 @@ lms_borrowable_regs (const auto_vec<rtx_insn *> &seq, bitmap livein,
 
 /* CEIL (LIFE / II) for a modulo-variable-expansion degree; see lms-int.h for
    why there is one of these.  */
+
+/* NEED rounded up to a power of two, at least one, uncapped; see lms-int.h for
+   why the cap is the caller's.  */
+
+int
+lms_round_p2 (int need)
+{
+  int p2 = 1;
+
+  while (p2 < need)
+    p2 <<= 1;
+  return p2;
+}
 
 int
 lms_lifetime_degree (int life, int ii)
@@ -6189,6 +6202,15 @@ lms_lrange_def_of (const auto_vec<lms_lrange_part *> &lr, unsigned insn,
 int
 lms_lrange_reg (lms_lrange_part *g, int iteration, bool delayed)
 {
+  /* THE INVARIANT IS CONSUMED HERE, so it is asserted here.  The index is a
+     MASK, not a modulus, so a degree that is not a power of two makes
+     `& (p2unroll - 1)' select a name the range may not own -- silently, and
+     only for some iterations.  Establishing the property is lms_round_p2's
+     job at five call sites; this is the one place that depends on it.  */
+  gcc_checking_assert (g->p2unroll > 0
+		       && (g->p2unroll & (g->p2unroll - 1)) == 0
+		       && g->p2unroll <= LMS_MAX_KUNROLL);
+
   int index = (iteration + (g->use_first ? 1 : 0) - (delayed ? 1 : 0))
 	      & (g->p2unroll - 1);
   return g->reg[index];
