@@ -401,10 +401,7 @@ lms_rcms_model (struct lms_rcms_state *st, int ii, FILE *f,
 	&& arcs[a].src < n && arcs[a].dst < n
 	&& nregs[arcs[a].src] == 0)
       {
-	rtx ds = single_set (seq[arcs[a].src]);
-	int nr = (ds && REG_P (SET_DEST (ds))) ? REG_NREGS (SET_DEST (ds)) : 1;
-
-	nregs[arcs[a].src] = MAX (nr, 1);
+	nregs[arcs[a].src] = lms_def_nregs (seq[arcs[a].src]);
 	any_life = true;
       }
 
@@ -435,8 +432,7 @@ lms_rcms_model (struct lms_rcms_state *st, int ii, FILE *f,
     for (i = 0; i < n; i++)
       if (nregs[i] == 0 && (*p->exitlive)[i])
 	{
-	  rtx ds = single_set (seq[i]);
-	  nregs[i] = MAX (REG_NREGS (SET_DEST (ds)), 1);
+	  nregs[i] = lms_def_nregs (seq[i]);
 	  any_life = true;
 	}
 
