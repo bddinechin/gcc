@@ -321,28 +321,6 @@
    (set_attr "issue" "tiny, tiny_x")
    (set_attr "length" "     4,         8")]
 )
-(define_insn "*addx64<suffix><arith_zx><arith_sx>"
-  [(set (match_operand:SIDI 0 "register_operand" "=r,r")
-        (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
-                                (const_int 6))
-                   (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  ""
-  "addx64<suffix><_sx> %0 = %1, %2"
-  [(set_attr "type" "alu, alu")
-   (set_attr "issue" "tiny, tiny_x")
-   (set_attr "length" "     4,         8")]
-)
-(define_insn "*addx32<suffix><arith_zx><arith_sx>"
-  [(set (match_operand:SIDI 0 "register_operand" "=r,r")
-        (plus:SIDI (ashift:SIDI (match_operand:SIDI 1 "register_operand" "r,r")
-                                (const_int 5))
-                   (match_operand:SIDI 2 "<imm32pred>" "r,<imm32cons>")))]
-  ""
-  "addx32<suffix><_sx> %0 = %1, %2"
-  [(set_attr "type" "alu, alu")
-   (set_attr "issue" "tiny, tiny_x")
-   (set_attr "length" "     4,         8")]
-)
 ;; multiplicative version of addx32<suffix>
 
 (define_insn "*addx32<suffix>_m<arith_zx><arith_sx>"

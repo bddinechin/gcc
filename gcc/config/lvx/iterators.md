@@ -99,11 +99,6 @@
   us_ashift
 ])
 
-(define_code_attr binshlrl [
-  (ss_ashift "SS_ASHIFT")
-  (us_ashift "US_ASHIFT")
-])
-
 ;; Code attribute for mapping ALU code to prefix of pattern name.
 (define_code_attr prefix [
   (bswap "bswap")
@@ -141,36 +136,6 @@
   (lshiftrt "lshr")
   (rotate "rotl")
   (rotatert "rotr")
-])
-
-;; Code attribute for mapping ALU code to instruction mnemonic stem.
-(define_code_attr stem [
-  (neg "neg")
-  (ss_neg "negs")
-  (abs "abs")
-  (ss_abs "abss")
-  (clrsb "cls")
-  (clz "clz")
-  (ctz "ctz")
-  (popcount "cbs")
-  (not "not")
-  (plus "add")
-  (ss_plus "adds")
-  (us_plus "addus")
-  (minus "sbf")
-  (ss_minus "sbfs")
-  (us_minus "sbfus")
-  (smin "min")
-  (smax "max")
-  (umin "minu")
-  (umax "maxu")
-  (ashift "sll")
-  (ss_ashift "sls")
-  (us_ashift "slus")
-  (ashiftrt "sra")
-  (lshiftrt "srl")
-  (rotate "rol")
-  (rotatert "ror")
 ])
 
 ;; Iterator for SI, QI and HI modes
@@ -710,13 +675,6 @@
   (V16HF "ho") (V8SF "wq") (V4DF "dp")
 ])
 
-;; A float SIMD mode's integer sibling of the same lane width, for the bitcast
-;; that lets a float select reuse the integer BLEND* (a lane bit-select).
-(define_mode_attr vintmode [
-  (V8HF "V8HI") (V4SF "V4SI") (V2DF "V2DI")
-  (V16HF "V16HI") (V8SF "V8SI") (V4DF "V4DI")
-])
-
 (define_mode_attr WIDE [
   (V8QI    "V8HI")
   (V4HI    "V4SI")
@@ -911,27 +869,6 @@
   (V2SI     "DI")
 ])
 
-;; Attribute to get the half wide mode of a vector mode.
-(define_mode_attr hwide [
-  (V8QI    "v4hi")
-  (V4HI    "v2si")
-  (V4HF    "v2sf")
-  (V2SI    "di")
-  (V2SF    "df")
-  (V16QI   "v8hi")
-  (V32QI   "v16hi")
-  (V64QI   "v32hi")
-  (V8HI    "v4si")
-  (V8HF    "v4sf")
-  (V4SI    "v2di")
-  (V4SF    "v2df")
-  (V32QI   "v16hi")
-  (V16HI   "v8si")
-  (V16HF   "v8sf")
-  (V8SI    "v4di")
-  (V8SF    "v4df")
-])
-
 ;; Attribute to get the half widening suffix of a vector mode.
 (define_mode_attr hwidenx [
   (V8QI    "bhq")
@@ -1083,39 +1020,6 @@
   (V32OI   "V1OI")
 ])
 
-;; Attribute to get the chunk mode of a vector mode.
-(define_mode_attr chunk [
-  (V8QI    "v8qi")
-  (V4HI    "v4hi")
-  (V4HF    "v4hf")
-  (V2SI    "v2si")
-  (V2SF    "v2sf")
-  (V1DI    "v1di")
-  (DI      "di")
-  (DF      "df")
-  (V16QI   "v8qi")
-  (V8HI    "v4hi")
-  (V8HF    "v4hf")
-  (V4SI    "v2si")
-  (V4SF    "v2sf")
-  (V2DI    "di")
-  (V2DF    "df")
-  (V32QI   "v8qi")
-  (V16HI   "v4hi")
-  (V16HF   "v4hf")
-  (V8SI    "v2si")
-  (V8SF    "v2sf")
-  (V4DI    "di")
-  (V4DF    "df")
-  (V64QI   "v8qi")
-  (V32HI   "v4hi")
-  (V32HF   "v4hf")
-  (V16SI   "v2si")
-  (V16SF   "v2sf")
-  (V8DI    "di")
-  (V8DF    "df")
-])
-
 ;; Attribute to get the chunk suffix of a vector mode.
 (define_mode_attr chunkx [
   (V8QI    "bo")
@@ -1226,14 +1130,10 @@
   V16QI V8HI V4SI V2DI
 ])
 
-;; V128J minus V2DI: the 128-bit integer vector modes whose element add/sub/etc.
-;; has a scalar-broadcast form (addho/addwq broadcast a sub-64-bit scalar from a
-;; single register).  V2DI is excluded: a 64-bit element fills a whole register,
-;; so adddp/subdp have no single-register broadcast -- a V2DI broadcast splats to
-;; a pair first and uses the regular pair/pair form.
-(define_mode_iterator V128JB [
-  V8HI V4SI
-])
+;; (There is no iterator here for "V128J minus V2DI".  It existed for the
+;; retired scalar-broadcast forms -- a packed op reading a sub-64-bit scalar
+;; from a single register.  LVX has no register-splat encoding at all, so a
+;; broadcast goes through SPLAT*Q and the regular pair/pair form.)
 
 ;; Iterator V128L.
 (define_mode_iterator V128K [

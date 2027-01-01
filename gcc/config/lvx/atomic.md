@@ -493,7 +493,6 @@
 ;; each half are compared and written (the byteMask), so the bits above are
 ;; immaterial and need no masking.
 (define_mode_attr ACSWAP_EX [(QI "TI") (HI "TI") (SI "TI") (DI "TI") (TI "OI")])
-(define_mode_attr ACSWAP_RET [(QI "QI") (HI "HI") (SI "SI") (DI "DI") (TI "TI")])
 (define_mode_attr acswap_reg [(QI "x") (HI "x") (SI "x") (DI "x") (TI "q")])
 
 (define_expand "lvx_acswap<lsusize>"
