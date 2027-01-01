@@ -445,20 +445,6 @@
    (set_attr "length" "8")]
 )
 
-(define_insn "*compdq_s2"
-  [(set (match_operand:V4DI 0 "register_operand" "=r")
-        (neg:V4DI (match_operator:V4DI 1 "comparison_operator"
-                   [(vec_duplicate:V4DI (match_operand:DI 2 "nonmemory_operand" "r"))
-                    (match_operand:V4DI 3 "reg_zero_mone_operand" "rS01")])))]
-  "LVX_2"
-  {
-    return "compdp.%1 %L0 = %2, %L3\n\tcompdp.%1 %M0 = %2, %M3";
-  }
-  [(set_attr "type" "alu")
-   (set_attr "issue" "tiny2")
-   (set_attr "length" "8")]
-)
-
 ;; not selectionable
 ;; (define_insn "*compn<suffix>_s3"
 ;;   [(set (match_operand:<MASK> 0 "register_operand" "=r,r")

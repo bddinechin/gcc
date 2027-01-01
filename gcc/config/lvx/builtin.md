@@ -1706,32 +1706,6 @@
    (set_attr "length" "8")]
 )
 
-(define_insn "*sbmm8dq_s1"
-  [(set (match_operand:ALL256 0 "register_operand" "=r")
-        (unspec:ALL256 [(vec_duplicate:V4DI (match_operand:DI 1 "register_operand" "r"))
-                        (match_operand:SIMD256 2 "register_operand" "r")] UNSPEC_SBMM8D))]
-  "LVX_2"
-  {
-    return "sbmm8dp %L0 = %1, %L2\n\tsbmm8dp %M0 = %1, %M2";
-  }
-  [(set_attr "type" "alu")
-   (set_attr "issue" "lite2")
-   (set_attr "length" "8")]
-)
-
-(define_insn "*sbmm8dq_s2"
-  [(set (match_operand:ALL256 0 "register_operand" "=r")
-        (unspec:ALL256 [(match_operand:SIMD256 1 "register_operand" "r")
-                        (vec_duplicate:V4DI (match_operand:DI 2 "register_operand" "r"))] UNSPEC_SBMM8D))]
-  "LVX_2"
-  {
-    return "sbmm8dp %L0 = %L1, %2\n\tsbmm8dp %M0 = %M1, %2";
-  }
-  [(set_attr "type" "alu")
-   (set_attr "issue" "lite2")
-   (set_attr "length" "8")]
-)
-
 (define_expand "lvx_sbmm8do"
   [(set (match_operand:V8DI 0 "register_operand" "")
         (unspec:V8DI [(match_operand:V8DI 1 "register_operand" "")
