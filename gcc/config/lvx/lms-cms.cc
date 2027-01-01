@@ -229,7 +229,15 @@ lms_cms_converge (const auto_vec<rtx_insn *> &seq,
 		  const auto_vec<int> &prio,
 		  const auto_vec<int> &release,
 		  int ii, int delta, auto_vec<int> &sigma,
-		  auto_vec<int> *blame, auto_vec<int> *culprit,
+		  /* BLAME ONLY, AND THE ASYMMETRY IS THE DESIGN.  This loop
+		     produces the RESOURCE-CONTENTION signal -- the cycles a
+		     task was pushed past its earliest feasible start -- and
+		     nothing else.  CULPRIT is the REGISTER-PRESSURE signal,
+		     filled by lms_accept_p, which increments both; the
+		     parameter stood here and was never written, so the gap
+		     read as an omission rather than as a division of
+		     labour.  */
+		  auto_vec<int> *blame,
 		  unsigned vseed = 0, int *span_out = NULL)
 {
   unsigned n = seq.length ();
@@ -1132,7 +1140,7 @@ lms_cms_swo_at_ii (const auto_vec<rtx_insn *> &seq,
 	 result is taken first and tested after.  */
       int pass_span = -1;
       bool converged = lms_cms_converge (seq, arcs, prio, release, ii, delta,
-					 sigma, &blame, &culprit, vseed,
+					 sigma, &blame, vseed,
 					 &pass_span);
       if (pass_span > 0)
 	{

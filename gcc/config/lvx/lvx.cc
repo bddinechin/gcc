@@ -348,42 +348,15 @@ lvx_expand_load_multiple (rtx operands[])
   return lvx_expand_load_store_multiple (operands, true);
 }
 
-/* FIXME AUTO: revisit for LVX.  */
-/* See T7749 */
-static int
-lvx_reassociation_width (unsigned int opc, machine_mode mode) ATTRIBUTE_UNUSED;
-
-static int
-lvx_reassociation_width (unsigned int opc, machine_mode mode)
-{
-  int res = 1;
-
-  /* see tree.c:associative_tree_code  for possible values of opc. */
-
-  switch (opc)
-    {
-    case BIT_IOR_EXPR:
-    case BIT_AND_EXPR:
-    case BIT_XOR_EXPR:
-      if (mode == SImode || mode == HImode || mode == QImode
-	  || mode == DImode)
-	res = 4;
-      else if (mode == TImode)
-	res = 2;
-      break;
-    case PLUS_EXPR:
-    case MIN_EXPR:
-    case MAX_EXPR:
-      if (mode == SImode || mode == HImode || mode == QImode
-	  || mode == DImode)
-	res = 4;
-      break;
-    case MULT_EXPR:
-      break;
-    }
-
-  return res;
-}
+/* A SECOND lvx_reassociation_width SAT HERE, deleted 2027-01-01.  It was a
+   copy of lvx_sched_reassociation_width below -- same table, same comment,
+   same FIXME -- differing only in taking `unsigned int opc' where the live one
+   takes `tree_code', and it was never called or registered.  What kept it was
+   its own forward declaration marked ATTRIBUTE_UNUSED: the annotation that
+   silences the warning for a function deliberately left uncalled also
+   silences it for one nobody noticed was a duplicate.  The type difference is
+   why only the live copy emitted -Wswitch, so the noise did not point here
+   either.  */
 
 /* Utils {{{ */
 
@@ -787,7 +760,7 @@ lvx_handle_fixed_reg_option (const char *arg)
 
   if (first_reg > last_reg)
     {
-      error ("Invalid range passed to -ffixed-reg.");
+      error ("invalid range passed to %<-ffixed-reg%>");
       return false;
     }
 
@@ -9747,6 +9720,16 @@ lvx_sched_reassociation_width (tree_code opc, enum machine_mode mode)
       break;
     case MULT_EXPR:
       break;
+
+    /* EVERY OTHER TREE CODE KEEPS THE WIDTH OF 1, which means "do not
+       reassociate" and is the right answer for a code this target has nothing
+       to say about.  Spelled as a default because tree_code has some four
+       hundred values while associative_tree_code admits only the handful
+       above: without it this one switch emitted 383 -Wswitch warnings, which
+       was most of the back end's build noise -- and build noise is how five
+       real warnings in this directory went unread.  */
+    default:
+      break;
     }
 
   return res;
@@ -12962,10 +12945,11 @@ lvx_check_doloop_discoverable (void)
 	    continue;
 	  if (insn == tail && JUMP_P (insn))
 	    continue;
-	  internal_error ("LVX: doloop_end insn %d in bb%d is not the block's "
-			  "last insn (%s insn %d is), so reorg_loops cannot "
-			  "find it: it would emit neither a branch nor a "
-			  "decrement and the loop would fall through",
+	  internal_error ("LVX: %<doloop_end%> insn %d in bb%d is not the last "
+			  "insn of the block (%s insn %d is), so "
+			  "%<reorg_loops%> cannot find it: it would emit "
+			  "neither a branch nor a decrement and the loop "
+			  "would fall through",
 			  INSN_UID (insn), bb->index,
 			  tail == NULL ? "no" : JUMP_P (tail) ? "jump" : "non-jump",
 			  tail == NULL ? -1 : INSN_UID (tail));
