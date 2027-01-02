@@ -8542,15 +8542,37 @@ lvx_rtx_costs (rtx x, machine_mode mode, int outer_code,
     case MEM:
       {
 	/* A MEM read is a load and a MEM written is a store; opno is 0 only
-	   for the destination of a SET.  An uncached or preload access does
-	   not hit the L1, and the description says so: 24 cycles, not 3.  */
+	   for the destination of a SET.  An L1-bypass access does not fill
+	   the L1 and is answered by the L2, which the description prices at
+	   SR - RR = 15 against a cached CR - RR = 3.
+
+	   THIS SAID 24 UNTIL 2027-01-02, in the comment AND in the arithmetic
+	   below, so every such load was charged nine cycles too many.  24 is
+	   the MPPA3 figure quoted in CPUCore@l1BypassLoadPadding's precedent,
+	   where the KVX cores' hardware minimum was 22 and the scheduler
+	   assumed 24; it is not ours, and this is the fourth place it had
+	   reached -- the others being a comment in this file, lvx-mds'
+	   check-scheduling.py docstring, and lvx-gcc/CLAUDE.md.  The first
+	   three were prose; this one was live code.
+
+	   The padding is deliberately NOT added here: rtx_costs models what
+	   the machine does, and the padding is a scheduler's margin that the
+	   ISS does not charge either.  */
 	bool is_load = opno != 0;
 	enum lvx_variant variant = lvx_mem_variant (x);
 	enum attr_type type = is_load ? TYPE_LOAD : TYPE_STORE;
 	enum attr_issue issue = is_load ? ISSUE_LSU_AUXW : ISSUE_LSU_MEMW_AUXR;
 	*total = lvx_op_cost (type, issue, lsucount, speed);
 	if (speed && is_load && lvx_l1bypass_variant_p (variant))
-	  *total += 24 - lvx_type_latency[(int) TYPE_LOAD];
+	  /* FIXME: 15 is SR - RR and should be LVX_L1BYPASS_LOAD_LATENCY from
+	     lvx-issue-table.inc.  That constant is NOT exported: I argued
+	     against it on 2027-01-01 on the grounds that scheduling.md's
+	     variant-keyed reservations already carry both latencies, which is
+	     true only for a load whose variant is ALREADY SET.  This arm and
+	     lms_load_latency_delta's prospective case both need the absolute
+	     figure, and its absence is why a hardcoded 24 lived here.
+	     Requested from lvx-mds; swap when it lands.  */
+	  *total += 15 - lvx_type_latency[(int) TYPE_LOAD];
       }
       goto end_recurse;
 

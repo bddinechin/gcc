@@ -349,6 +349,65 @@ lms_dump (const char *fmt, ...)
    bypasses survive: a load feeding a store's data operand keeps its one-cycle
    discount rather than having it overwritten.  */
 
+/* THE LOADS THIS RUN WILL PROMOTE TO STREAMING, recorded BEFORE the graph is
+   built and consulted by the latency below.
+
+   It exists because two requirements cannot both be met by moving the
+   promotion.  The LATENCY has to be known before the graph is built:
+   lvx_arc_latency weights every arc, and lms_critical_path and TOSINK read it
+   again for the bounds.  The ADDRESS SPACE must not change until after the
+   interval search: may_alias_p answers `may alias' for any two MEMs in
+   different spaces, so a body promoted early finds every load conflicting with
+   every store -- lms.cc records the arc count growing by an order of magnitude
+   and the recurrence bound with it.  (On this target the space carries no
+   aliasing information at all, the four spaces naming one memory, and
+   lvx_addr_space_subset_p says so; alias.cc never asks.  See
+   docs/lms-load-variants.md S5 and gcc-upstream-candidates.md S12.)
+
+   So the KNOWLEDGE is separated from the ACT: this set says which loads will
+   become `.us', and lms_force_speculative_loads still does the rewriting late.
+   Keyed by INSN_UID like lms_pipelined, and rebuilt per loop -- a stale entry
+   would charge 17 for a load that is not promoted, which is the same defect
+   in the other direction.  */
+
+static char *lms_stream_uid;
+static int lms_stream_uid_max;
+
+/* Forget the previous loop's answer.  Called at the top of lms_build_graph,
+   which is the only producer, so the set cannot outlive the graph it was
+   built for.  */
+
+static void
+lms_stream_set_clear (void)
+{
+  if (lms_stream_uid)
+    memset (lms_stream_uid, 0, lms_stream_uid_max);
+}
+
+static void
+lms_stream_set_mark (rtx_insn *insn)
+{
+  int uid = INSN_UID (insn);
+
+  if (uid >= lms_stream_uid_max)
+    {
+      int old = lms_stream_uid_max;
+
+      lms_stream_uid_max = uid + 256;
+      lms_stream_uid = XRESIZEVEC (char, lms_stream_uid, lms_stream_uid_max);
+      memset (lms_stream_uid + old, 0, lms_stream_uid_max - old);
+    }
+  lms_stream_uid[uid] = 1;
+}
+
+static bool
+lms_stream_set_has (rtx_insn *insn)
+{
+  int uid = INSN_UID (insn);
+
+  return lms_stream_uid && uid < lms_stream_uid_max && lms_stream_uid[uid];
+}
+
 int
 lms_load_latency_delta (rtx_insn *insn)
 {
@@ -392,7 +451,15 @@ lms_load_latency_delta (rtx_insn *insn)
      -mlms-stream-loads changes the emitted variant and not the interval, which
      understates it: the schedule is built as though the load still cost 3.  */
   if (lvx_l1bypass_variant_p (lvx_insn_variant (insn)))
+    /* Already `.u'/`.us', so HAVE is the description's bypass figure.  */
     want = have + LVX_L1BYPASS_LOAD_PADDING;
+  else if (lms_stream_set_has (insn))
+    /* GOING to be, so HAVE is still the CACHED figure and adding the padding
+       to it would charge 5 rather than 17.  The absolute bypass latency is
+       what is wanted and is not exported -- see the FIXME in lvx_rtx_costs --
+       so the same 15 appears here, for the same reason and with the same
+       obligation to become LVX_L1BYPASS_LOAD_LATENCY.  */
+    want = 15 + LVX_L1BYPASS_LOAD_PADDING;
 
   /* And the measurement lever, which overrides upward only.  */
   if ((int) lms_load_latency > want)
@@ -2243,6 +2310,8 @@ lms_build_graph (class loop *loop, basic_block *body,
      in the caller: a bucket that cannot be attributed cannot be sized.  */
   if (why)
     *why = "the body graph cannot be built";
+
+  lms_stream_set_clear ();
   /* The weakest safelen of any memory arc dropped below, or 0 if none was.
      The caller must check it against the converged NSTAGES: dropping is sound
      only while safelen >= nstages.  */
@@ -2303,6 +2372,33 @@ lms_build_graph (class loop *loop, basic_block *body,
 
   /* Addresses as affine functions of the iteration, for the stride test that
      the memory arcs below use to disprove what the alias oracle cannot.  */
+  /* THE PROSPECTIVE STREAMING SET, AS SOON AS SEQ EXISTS AND BEFORE ANY ARC IS
+     WEIGHTED.  lvx_arc_latency adds lms_load_latency_delta on every flow arc
+     below, and lms_critical_path and TOSINK read the latency again for the
+     bounds, so a load destined for `.us' has to be known by now or the whole
+     graph is built as though it still cost 3.  The promotion itself cannot
+     move earlier -- see the note on lms_stream_uid.
+
+     AT THIS POINT AND NOT AT THE FUNCTION'S ENTRY: SEQ is an OUTPUT of this
+     function, filled by the walk just above, so a loop over it at entry
+     iterates nothing and leaves the set silently empty -- which is exactly
+     what the first attempt did, with cpl unchanged at 7 and no diagnostic.  */
+  if (lms_force_spec_loads && lms_stream_loads)
+    {
+      auto_bitmap pbody;
+
+      for (unsigned i = 0; i < seq.length (); i++)
+	{
+	  df_ref bd;
+
+	  FOR_EACH_INSN_DEF (bd, seq[i])
+	    bitmap_set_bit (pbody, DF_REF_REGNO (bd));
+	}
+      for (unsigned i = 0; i < seq.length (); i++)
+	if (lms_speculated_load_p (seq[i], pbody))
+	  lms_stream_set_mark (seq[i]);
+    }
+
   auto_vec<lvx_mem_iv> mivs;
   lms_collect_mem_ivs (loop, seq, mivs);
 
