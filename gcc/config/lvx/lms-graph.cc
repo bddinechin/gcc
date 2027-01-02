@@ -352,12 +352,53 @@ lms_dump (const char *fmt, ...)
 int
 lms_load_latency_delta (rtx_insn *insn)
 {
-  if (lms_load_latency == 0 || recog_memoized (insn) < 0)
+  if (recog_memoized (insn) < 0)
     return 0;
   if (!lvx_load_class_p (get_attr_type (insn)))
     return 0;
+
   int have = insn_default_latency (insn);
-  return (int) lms_load_latency > have ? (int) lms_load_latency - have : 0;
+  int want = 0;
+
+  /* THE SCHEDULER-ONLY MARGIN, ON THE VARIANTS IT IS DEFINED FOR.
+     CPUCore@l1BypassLoadPadding is what a scheduler adds to the machine's
+     minimum to get the latency it should schedule to: the machine delivers
+     SR - RR = 15 and memory bank conflicts expose a cycle or two often enough
+     that a schedule built on the minimum stalls on the common case.  The ISS
+     must NOT charge it -- assumed 17, charged 15, differing by exactly this.
+
+     PER VARIANT, NOT GLOBAL, and that is the whole point: the same 2 on a
+     cached load's CR - RR = 3 would be 67% and would wreck every tight
+     schedule, which is why CPUCore.yml marks the padding L1-BYPASS ONLY.  A
+     single global load-latency override cannot express this whatever value it
+     is given -- the variant and the latency are one decision taken per load.
+     Read from the generated header, so the description stays the one source;
+     until this line there was no consumer of that constant at all.
+
+     AND IT DOES NOT YET REACH A PROMOTED LOAD, which is an ORDERING gap and is
+     measured rather than suspected.  lvx_insn_variant reads the MEM's address
+     space, and lms_force_speculative_loads sets that AFTER the II search, so
+     while the bounds are being computed a load destined for `.us' still looks
+     CACHED here and is charged 3.  Measured on one streaming loop: declaring
+     the pointer __streaming in the source gives cpl=21, while letting
+     -mlms-stream-loads promote the same load gives cpl=7 -- the emitted
+     mnemonic is `.us' either way, so only the SCHEDULE differs.
+
+     This is the same ordering that lms_promotable_load_p exists to paper over
+     for the taint fixpoint, and the fix is the same shape: ask "is this load
+     GOING to be promoted", which needs BODYDEF, which lms_latency's callers do
+     not carry.  Closing it means either threading the body through lms_latency
+     or recording the prospective set once where the graph is built.  Until then
+     -mlms-stream-loads changes the emitted variant and not the interval, which
+     understates it: the schedule is built as though the load still cost 3.  */
+  if (lvx_l1bypass_variant_p (lvx_insn_variant (insn)))
+    want = have + LVX_L1BYPASS_LOAD_PADDING;
+
+  /* And the measurement lever, which overrides upward only.  */
+  if ((int) lms_load_latency > want)
+    want = (int) lms_load_latency;
+
+  return want > have ? want - have : 0;
 }
 
 /* Declared here, defined with the rest of the promotion machinery: a load LMS
@@ -1017,7 +1058,25 @@ lms_force_speculative_loads (const auto_vec<rtx_insn *> &seq,
 	if (MEM_P (**iter)
 	    && MEM_ADDR_SPACE (**iter) == ADDR_SPACE_GENERIC)
 	  {
-	    set_mem_addr_space (**iter, LVX_ADDR_SPACE_SPECULATE);
+	    /* DISMISSIBLE IS THE REQUIREMENT; STREAMING IS A CHOICE ON TOP.
+	       `.s' is what legality needs -- the graph already let this load
+	       cross its guarding branch, so it must not fault.  `.us' is that
+	       plus MemoryLevel=2, which bypasses the L1 for data the loop
+	       streams through and is priced at 15 rather than 3 by the
+	       variant-keyed reservations in scheduling.md.
+
+	       The SET is the same either way: a load whose address base is
+	       written in the body, which is what lms_speculated_load_p above
+	       selects and what a loop streaming an array looks like.  What the
+	       option buys is the cache-level half, and it is off by default
+	       because loop-VARIANT is not loop-NOT-REUSED: a stencil reading
+	       a[i-1], a[i], a[i+1] has a variant address and genuine reuse,
+	       and bypassing the L1 for it trades 3 cycles for 15.  Telling
+	       those apart wants a reuse distance, which GCC computes in
+	       tree-ssa-loop-prefetch.cc and spends only on stores.  */
+	    set_mem_addr_space (**iter,
+				lms_stream_loads ? LVX_ADDR_SPACE_STREAMING
+						 : LVX_ADDR_SPACE_SPECULATE);
 	    if (changed_mems)
 	      changed_mems->safe_push (**iter);
 	    changed = true;

@@ -177,6 +177,10 @@ mlms-force-speculative-loads
 Target Var(lms_force_spec_loads) Init(0) Optimization
 Emit loop-variant-address loads in pipelined inner loops as their dismissible variant.
 
+mlms-stream-loads
+Target Var(lms_stream_loads) Init(0) Optimization
+Promote those same loads to the STREAMING variant (`.us') rather than merely the dismissible one (`.s'), so the L1 is bypassed for data the loop streams through.  Requires -mlms-force-speculative-loads, which is what selects the set.  OFF by default because loop-variant is not the same as not-reused: a stencil or a gather revisits lines it would rather find in the L1, and bypassing costs it 15 cycles against 3.  Settling the default needs a reuse criterion -- GCC computes one in tree-ssa-loop-prefetch.cc but only under -fprefetch-loop-arrays, and has no non-temporal LOAD to spend it on -- and an instrument that can express memory-level parallelism.
+
 mlms-assume-ivdep
 Target Var(lms_assume_ivdep) Init(0) Optimization
 Assume every inner loop carries #pragma GCC ivdep; for measurement only, not a legal transformation, and rejected without -mlms-probe.

@@ -10749,6 +10749,16 @@ lvx_option_override (void)
 	   "dependences and is for measurement only; it requires "
 	   "%<-mlms-probe%>");
 
+  /* STREAMING IS A CHOICE MADE ON A SET SOMETHING ELSE SELECTS.  The promoter
+     that rewrites a loop-variant-address load's address space runs only under
+     -mlms-force-speculative-loads; without it -mlms-stream-loads rewrites
+     nothing and reports nothing, which is an option that silently does not
+     apply rather than one that is off.  Refused rather than ignored.  */
+  if (lms_stream_loads && !lms_force_spec_loads)
+    error ("%<-mlms-stream-loads%> chooses the variant for the loads "
+	   "%<-mlms-force-speculative-loads%> promotes, and does nothing "
+	   "without it");
+
   /* AND THEY ARE INCOMPATIBLE WITH EMISSION, which `requires -mlms-probe'
      does not say: -mlms-codegen and -mlms-pipeline are used ALONGSIDE
      -mlms-probe, so the tests above accept the combination while emission
