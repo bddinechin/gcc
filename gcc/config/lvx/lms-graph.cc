@@ -455,11 +455,10 @@ lms_load_latency_delta (rtx_insn *insn)
     want = have + LVX_L1BYPASS_LOAD_PADDING;
   else if (lms_stream_set_has (insn))
     /* GOING to be, so HAVE is still the CACHED figure and adding the padding
-       to it would charge 5 rather than 17.  The absolute bypass latency is
-       what is wanted and is not exported -- see the FIXME in lvx_rtx_costs --
-       so the same 15 appears here, for the same reason and with the same
-       obligation to become LVX_L1BYPASS_LOAD_LATENCY.  */
-    want = 15 + LVX_L1BYPASS_LOAD_PADDING;
+       to it would charge 5 rather than 17.  Both parts come from the
+       description: the machine's minimum and the scheduler's margin, combined
+       here because this is the one consumer that wants them together.  */
+    want = LVX_L1BYPASS_LOAD_LATENCY + LVX_L1BYPASS_LOAD_PADDING;
 
   /* And the measurement lever, which overrides upward only.  */
   if ((int) lms_load_latency > want)

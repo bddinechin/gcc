@@ -8564,15 +8564,8 @@ lvx_rtx_costs (rtx x, machine_mode mode, int outer_code,
 	enum attr_issue issue = is_load ? ISSUE_LSU_AUXW : ISSUE_LSU_MEMW_AUXR;
 	*total = lvx_op_cost (type, issue, lsucount, speed);
 	if (speed && is_load && lvx_l1bypass_variant_p (variant))
-	  /* FIXME: 15 is SR - RR and should be LVX_L1BYPASS_LOAD_LATENCY from
-	     lvx-issue-table.inc.  That constant is NOT exported: I argued
-	     against it on 2027-01-01 on the grounds that scheduling.md's
-	     variant-keyed reservations already carry both latencies, which is
-	     true only for a load whose variant is ALREADY SET.  This arm and
-	     lms_load_latency_delta's prospective case both need the absolute
-	     figure, and its absence is why a hardcoded 24 lived here.
-	     Requested from lvx-mds; swap when it lands.  */
-	  *total += 15 - lvx_type_latency[(int) TYPE_LOAD];
+	  *total += (LVX_L1BYPASS_LOAD_LATENCY
+		     - lvx_type_latency[(int) TYPE_LOAD]);
       }
       goto end_recurse;
 
